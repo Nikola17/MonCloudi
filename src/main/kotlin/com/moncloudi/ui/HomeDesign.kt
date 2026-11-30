@@ -177,7 +177,7 @@ fun Top10Row(title: String, items: List<SearchResponse>, onOpen: (SearchResponse
     if (items.size < 5) return
     val posterHeight = posterWidth * 1.5f
     MediaRow(title, spacing = 10.dp) {
-        itemsIndexed(items.take(10), key = { _, it -> "top/" + it.url }) { index, item ->
+        itemsIndexed(items.take(10), key = { i, it -> "top/$i/" + it.url }) { index, item ->
             Box(Modifier.width(posterWidth + 82.dp).height(posterHeight + 56.dp)) {
                 Text(
                     "${index + 1}",
@@ -244,7 +244,7 @@ fun TopRecentRow(
 fun ContinueWatchingRow(entries: List<HistoryEntry>) {
     if (entries.isEmpty()) return
     MediaRow("Continuer à regarder") {
-        items(entries, key = { "cw/" + it.item.apiName + it.item.url }) { entry -> ContinueCard(entry) }
+        itemsIndexed(entries, key = { i, it -> "cw/$i/" + it.item.apiName + it.item.url }) { _, entry -> ContinueCard(entry) }
     }
 }
 

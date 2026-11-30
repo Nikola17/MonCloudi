@@ -20,7 +20,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.FilledTonalIconButton
@@ -134,7 +134,7 @@ fun LibraryScreen() {
         when {
             section == "tracking" -> TrackerLists()
             section == "new" -> grid {
-                items(library.newEpisodes, key = { "new:" + it.item.apiName + it.item.url }) { release ->
+                itemsIndexed(library.newEpisodes, key = { i, it -> "new:$i/" + it.item.apiName + it.item.url }) { _, release ->
                     PosterCard(
                         release.item.name, release.item.posterUrl,
                         badge = release.label.ifBlank { "NOUVEAU" },
@@ -146,7 +146,7 @@ fun LibraryScreen() {
                 val entries = library.statuses.values.filter { it.status == statusSection }.sortedByDescending { it.updatedAt }
                 val items = arranged(entries.map { it.item })
                 grid {
-                    items(items, key = { it.apiName + it.url }) { item ->
+                    itemsIndexed(items, key = { i, it -> "$i/" + it.apiName + it.url }) { _, item ->
                         PosterCard(item.name, item.posterUrl, subtitle = item.year?.toString() ?: item.apiName, onDismiss = { Store.setStatus(item, null) }) {
                             nav.open(item)
                         }
@@ -158,7 +158,7 @@ fun LibraryScreen() {
                 if (items.isEmpty()) {
                     MessageBox("Collection vide", "Ajoutez des titres depuis leur fiche avec le bouton « Collections ».")
                 } else grid {
-                    items(items, key = { it.apiName + it.url }) { item ->
+                    itemsIndexed(items, key = { i, it -> "$i/" + it.apiName + it.url }) { _, item ->
                         PosterCard(item.name, item.posterUrl, subtitle = item.year?.toString(), onDismiss = { Store.toggleInCollection(collection.id, item) }) {
                             nav.open(item)
                         }
@@ -170,7 +170,7 @@ fun LibraryScreen() {
                 if (library.favorites.isEmpty()) {
                     MessageBox("Ma liste est vide", "Ajoutez des titres avec « + » sur l'accueil ou « Ajouter aux favoris » sur leur fiche.")
                 } else grid {
-                    items(items, key = { it.apiName + it.url }) { item ->
+                    itemsIndexed(items, key = { i, it -> "$i/" + it.apiName + it.url }) { _, item ->
                         PosterCard(item.name, item.posterUrl, subtitle = item.year?.toString() ?: item.apiName) { nav.open(item) }
                     }
                 }
@@ -179,7 +179,7 @@ fun LibraryScreen() {
                 if (library.history.isEmpty()) {
                     MessageBox("Historique vide", "Les titres que vous lancez apparaîtront ici.")
                 } else grid {
-                    items(library.history, key = { it.item.apiName + it.item.url }) { entry ->
+                    itemsIndexed(library.history, key = { i, it -> "$i/" + it.item.apiName + it.item.url }) { _, entry ->
                         Box {
                             PosterCard(
                                 entry.item.name,

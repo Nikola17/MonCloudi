@@ -291,7 +291,7 @@ private fun MergedResults(providerOrder: List<String>, allowedTypes: Set<TvType>
             verticalArrangement = Arrangement.spacedBy(18.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
-            items(groups.size, key = { groups[it].first().apiName + groups[it].first().url }) { index ->
+            items(groups.size, key = { i -> "$i/" + groups[i].first().apiName + groups[i].first().url }) { index ->
                 val group = groups[index]
                 val first = group.first()
                 PosterCard(

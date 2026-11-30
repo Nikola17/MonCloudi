@@ -17,7 +17,10 @@ object BuiltinProviders {
     /** Re-creates the IPTV and Stremio providers from the current settings. */
     suspend fun sync() = withContext(Dispatchers.IO) {
         mutex.withLock {
-            val old = APIHolder.allProviders.filter { it.sourcePlugin == SOURCE }
+            // Lecture sous le verrou d'AtomicMutableList : iterator() n'est pas synchronisé (issue #1).
+            val old = synchronized(APIHolder.allProviders) {
+                APIHolder.allProviders.filter { it.sourcePlugin == SOURCE }
+            }
             old.forEach { APIHolder.removePluginMapping(it) }
             APIHolder.allProviders.removeAll(old.toSet())
             PluginManager.notifyProvidersChanged()

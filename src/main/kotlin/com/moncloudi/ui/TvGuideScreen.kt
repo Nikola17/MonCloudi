@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -171,7 +172,7 @@ fun TvGuideScreen() {
         TimeHeader(windowStart, windowEnd, now, timeline)
         val shown = remember(list, category) { list.filter { category == null || it.category == category } }
         LazyColumn(Modifier.fillMaxSize()) {
-            items(shown, key = { it.url }) { channel ->
+            itemsIndexed(shown, key = { i, channel -> "$i/" + channel.url }) { _, channel ->
                 val entries = channel.epgId?.lowercase()?.let { programmes[it] }.orEmpty()
                     .filter { it.stop > windowStart && it.start < windowEnd }
                 GuideRow(channel, entries, windowStart, windowEnd, now, timeline, onChannel = { play(channel) }) { programme ->

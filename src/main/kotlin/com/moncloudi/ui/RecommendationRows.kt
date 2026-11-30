@@ -6,7 +6,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -63,7 +63,8 @@ fun RecommendationRows(provider: MainAPI) {
 private fun RecRow(title: String, items: List<RecItem>) {
     val nav = LocalNavigator.current
     MediaRow(title) {
-        items(items, key = { it.apiName + it.url }) { item ->
+        // Index dans la clé : apiName + url peuvent se répéter dans une rangée (issue #2).
+        itemsIndexed(items, key = { i, item -> "$i/" + item.apiName + item.url }) { _, item ->
             PosterCard(
                 item.name,
                 item.posterUrl,
@@ -81,7 +82,7 @@ fun NewEpisodesRow() {
     if (releases.isEmpty()) return
     val nav = LocalNavigator.current
     MediaRow("Nouveaux épisodes") {
-        items(releases, key = { "new:" + it.item.apiName + it.item.url }) { release ->
+        itemsIndexed(releases, key = { i, release -> "new:$i/" + release.item.apiName + release.item.url }) { _, release ->
             PosterCard(
                 release.item.name,
                 release.item.posterUrl,

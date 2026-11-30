@@ -21,7 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
@@ -222,7 +222,10 @@ fun PosterRow(
     onOpen: (SearchResponse) -> Unit,
 ) {
     MediaRow(title, onSeeAll) {
-        items(items, key = { it.apiName + it.url }) { SearchResponseCard(it, horizontal, onOpen = onOpen) }
+        // Clé préfixée par l'index : un même titre peut apparaître deux fois (apiName + url identiques) dans une rangée (issue #2).
+        itemsIndexed(items, key = { i, it -> "$i/" + it.apiName + it.url }) { _, it ->
+            SearchResponseCard(it, horizontal, onOpen = onOpen)
+        }
     }
 }
 

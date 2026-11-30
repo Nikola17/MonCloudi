@@ -68,7 +68,10 @@ object PluginManager {
     val providers: List<MainAPI>
         get() {
             revision
-            return APIHolder.allProviders.toList().sortedBy { it.name.lowercase() }
+            // AtomicMutableList.iterator() ne prend pas son verrou : sans synchronized,
+            // la copie peut tomber sur un chargement d'extension en cours (ConcurrentModificationException, issue #1).
+            return synchronized(APIHolder.allProviders) { APIHolder.allProviders.toList() }
+                .sortedBy { it.name.lowercase() }
         }
 
     private class LoadedPlugin(val instance: BasePlugin, val loader: URLClassLoader, val file: File)
@@ -197,7 +200,9 @@ object PluginManager {
         val plugin = loaded.remove(internalName) ?: return
         runCatching { plugin.instance.beforeUnload() }
         val path = plugin.file.absolutePath
-        val providers = APIHolder.allProviders.filter { it.sourcePlugin == path }
+        val providers = synchronized(APIHolder.allProviders) {
+            APIHolder.allProviders.filter { it.sourcePlugin == path }
+        }
         providers.forEach { APIHolder.removePluginMapping(it) }
         APIHolder.allProviders.removeAll(providers.toSet())
         extractorApis.removeAll(extractorApis.filter { it.sourcePlugin == path }.toSet())

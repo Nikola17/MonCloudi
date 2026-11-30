@@ -418,7 +418,7 @@ private fun SourcesPanelContent(onPicked: () -> Unit) {
                 Text("Aucune autre source disponible.", color = CsColors.TextMuted, fontSize = 13.sp, modifier = Modifier.padding(8.dp))
             }
         } else {
-            items(sources, key = { it.url }) { link ->
+            itemsIndexed(sources, key = { i, link -> "$i/" + link.url }) { _, link ->
                 val selected = link.url == currentUrl || (currentUrl == null && link.name == currentName)
                 val quality = Qualities.getStringByInt(link.quality).ifBlank { link.type.name }
                 val host = runCatching { java.net.URI(link.url).host?.removePrefix("www.") }.getOrNull().orEmpty()
