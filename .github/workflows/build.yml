@@ -155,8 +155,6 @@ jobs:
           path: dist/*
 
   linux:
-    # For now only Windows x64 is built: remove this line to build Linux again.
-    if: false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -232,8 +230,6 @@ jobs:
           path: dist/*
 
   macos:
-    # For now only Windows x64 is built: remove this line to build macOS again.
-    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -391,6 +387,17 @@ jobs:
             **Windows :** téléchargez `MonCloudi-${{ steps.version.outputs.version }}-setup.exe` et lancez-le.
             Version sans installation : `MonCloudi-${{ steps.version.outputs.version }}-portable.zip` (décompressez puis lancez `MonCloudi.exe`).
             Si Windows affiche « Windows a protégé votre ordinateur » : « Informations complémentaires » puis « Exécuter quand même ».
+
+            **Linux :** `MonCloudi-${{ steps.version.outputs.version }}-amd64.deb` (Ubuntu, Debian, Mint… `sudo apt install ./MonCloudi-*.deb`),
+            `MonCloudi-${{ steps.version.outputs.version }}-x86_64.rpm` (Fedora, openSUSE…),
+            `MonCloudi-${{ steps.version.outputs.version }}-linux-x64.tar.xz` (toutes distributions, décompressez puis lancez `MonCloudi/bin/MonCloudi`)
+            ou `MonCloudi-${{ steps.version.outputs.version }}-x86_64.AppImage` (`chmod +x` puis lancez).
+            Installez aussi mpv : `sudo apt install mpv` (ou `sudo dnf install mpv`).
+
+            **macOS :** `MonCloudi-${{ steps.version.outputs.version }}-macos-arm64.dmg` (Apple Silicon) ou
+            `MonCloudi-${{ steps.version.outputs.version }}-macos-x64.dmg` (Intel) : glissez MonCloudi dans Applications,
+            puis installez mpv (`brew install mpv`). L'application n'est pas notariée par Apple :
+            au premier lancement, clic droit sur MonCloudi → « Ouvrir ».
 
             Les versions suivantes s'installent depuis l'application (Paramètres → Mises à jour et Sauvegarde).
             Le moteur torrent et le lecteur de bandes-annonces se téléchargent la première fois qu'on s'en sert.
