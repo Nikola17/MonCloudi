@@ -43,6 +43,14 @@ object PlayerSurface {
         private set
     var pip by mutableStateOf(false)
         private set
+    /** Last mouse movement over the video (epoch ms); the embedded bar shows itself in full screen. */
+    var mouseTick by mutableStateOf(0L)
+        private set
+
+    /** Called by the video area when the mouse moves over it. */
+    fun mouseActivity() {
+        mouseTick = System.currentTimeMillis()
+    }
     /** True while an EmbeddedPlayer side panel (Subtitles, Audio, Sources, Episodes, Settings) is open. */
     var panelOpen by mutableStateOf(false)
 

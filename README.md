@@ -98,9 +98,11 @@ bouton « +85 s ». Par-dessus, les boutons de MonCloudi :
   plein écran, avec sa meilleure source. Touche `N` ou bouton de la barre de contrôle à tout moment.
 
 **Vidéo dans la fenêtre** (Windows et Linux, expérimental, désactivé par défaut depuis la 3.0.3 : Paramètres → Lecteur) : la vidéo s'affiche dans la fenêtre de l'application, avec une
-barre en haut (retour, image dans l'image, plein écran) ; l'interface du lecteur, les boutons et le relais du
-direct restent les mêmes. Le plein écran (touche `F`, double-clic ou bouton) agrandit la fenêtre de l'application ;
-`Échap` en sort. **Image dans l'image** (bouton ou `Ctrl+P`) : la fenêtre devient un petit lecteur toujours
+barre en haut (retour, sources, audio, sous-titres, épisodes, lecture & image, image dans l'image, plein écran) ; l'interface du lecteur, les boutons et le relais du
+direct restent les mêmes. Le plein écran (touche `F`, **double-clic** sur la vidéo ou bouton) agrandit la fenêtre de l'application ;
+`Échap` en sort. En plein écran, **bouger la souris** fait revenir la barre, qui se cache après 3 s
+sans mouvement (un panneau ouvert — sources, sous-titres… — la garde affichée) ; le double-clic
+repart en sens inverse. **Image dans l'image** (bouton ou `Ctrl+P`) : la fenêtre devient un petit lecteur toujours
 au-dessus des autres, en bas à droite, déplaçable et redimensionnable. Désactivable dans Paramètres → Lecteur
 (mpv rouvre alors sa propre fenêtre). Sous macOS, mpv garde sa fenêtre ; `Ctrl+P` y fait aussi l'image dans l'image.
 

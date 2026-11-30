@@ -46,6 +46,7 @@ import androidx.compose.ui.awt.SwingPanel
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -94,125 +95,175 @@ fun EmbeddedPlayer(modifier: Modifier = Modifier) {
         if (PlayerSurface.fullscreen || PlayerSurface.pip) activePanel = null
     }
 
+    // In full screen the bar lies over the video and hides itself after 3 s without mouse movement;
+    // a move (or an open panel) shows it again.
+    var barVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(PlayerSurface.fullscreen, PlayerSurface.mouseTick, activePanel) {
+        if (!PlayerSurface.fullscreen || PlayerSurface.pip) {
+            barVisible = false
+        } else {
+            barVisible = true
+            if (activePanel == null) {
+                kotlinx.coroutines.delay(3000)
+                barVisible = false
+            }
+        }
+    }
+
     fun togglePanel(panel: PlayerPanel) {
         activePanel = if (activePanel == panel) null else panel
     }
 
     val nowPlaying = PlaybackManager.nowPlaying
     val sources = PlaybackManager.availableSources
-    val queue = nowPlaying?.request?.queue.orEmpty()
     val isLive = nowPlaying?.request?.isLive == true
+
+    Box(modifier.fillMaxSize().background(Color.Black)) {
+        Column(Modifier.fillMaxSize()) {
+            if (!PlayerSurface.fullscreen) {
+                PlayerTopBar(nowPlaying, sources, isLive, activePanel, ::togglePanel)
+            }
+            Row(Modifier.fillMaxWidth().weight(1f)) {
+                Box(Modifier.weight(1f).fillMaxHeight().background(Color.Black)) {
+                    SwingPanel(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { VideoCanvas() },
+                    )
+                }
+                val panel = activePanel
+                if (panel != null && !PlayerSurface.pip) {
+                    PlayerSidePanel(
+                        panel = panel,
+                        onClose = { activePanel = null },
+                    )
+                }
+            }
+        }
+        // Full screen: the same bar, over the video instead of above it. A mouse over it counts as
+        // activity, so it doesn't hide while the user aims at a button.
+        if (PlayerSurface.fullscreen && barVisible) {
+            PlayerTopBar(
+                nowPlaying, sources, isLive, activePanel, ::togglePanel,
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                awaitPointerEvent()
+                                PlayerSurface.mouseActivity()
+                            }
+                        }
+                    },
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlayerTopBar(
+    nowPlaying: com.moncloudi.player.NowPlaying?,
+    sources: List<com.lagradost.cloudstream3.utils.ExtractorLink>,
+    isLive: Boolean,
+    activePanel: PlayerPanel?,
+    togglePanel: (PlayerPanel) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val audioTracks = PlayerController.audioTracks
     val subTracks = PlayerController.subtitleTracks
     val activeSub = subTracks.firstOrNull { it.id == PlayerController.activeSubId && PlayerController.subVisible }
     val activeAudio = audioTracks.firstOrNull { it.id == PlayerController.activeAudioId || it.selected }
 
-    Column(modifier.fillMaxSize().background(Color.Black)) {
-        if (!PlayerSurface.fullscreen) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .height(if (PlayerSurface.pip) 36.dp else 52.dp)
-                    .background(Color(0xFF0E0E12))
-                    .padding(horizontal = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                IconButton(onClick = PlayerSurface::stop) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, I18n.tr("Fermer la vidéo"), tint = Color.White)
-                }
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = PlayerSurface.title,
-                        color = Color.White,
-                        style = if (PlayerSurface.pip) MaterialTheme.typography.labelMedium else MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (!PlayerSurface.pip && nowPlaying != null) {
-                        Text(
-                            text = nowPlaying.sourceName,
-                            color = CsColors.TextMuted,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                if (!PlayerSurface.pip) {
-                    if (sources.size > 1) {
-                        PlayerBarPill(
-                            icon = AppIcons.Tune,
-                            label = "Sources (${sources.size})",
-                            active = activePanel == PlayerPanel.SOURCES,
-                            onClick = { togglePanel(PlayerPanel.SOURCES) },
-                        )
-                    }
-                    PlayerBarPill(
-                        icon = AppIcons.GraphicEq,
-                        label = activeAudio?.lang?.takeIf { it.isNotBlank() && it != "und" }
-                            ?.let { "Audio · ${it.uppercase().take(3)}" } ?: "Audio",
-                        active = activePanel == PlayerPanel.AUDIO,
-                        onClick = { togglePanel(PlayerPanel.AUDIO) },
-                    )
-                    if (!isLive) {
-                        PlayerBarPill(
-                            icon = AppIcons.Subtitles,
-                            label = if (activeSub != null) {
-                                "ST · ${(activeSub.lang ?: "ON").uppercase().take(3)}"
-                            } else if (subTracks.isNotEmpty()) {
-                                "ST (${subTracks.size})"
-                            } else {
-                                "Sous-titres"
-                            },
-                            active = activePanel == PlayerPanel.SUBTITLES,
-                            highlight = activeSub != null,
-                            onClick = { togglePanel(PlayerPanel.SUBTITLES) },
-                        )
-                    }
-                    if (!isLive && queue.size > 1) {
-                        PlayerBarPill(
-                            icon = AppIcons.PlaylistPlay,
-                            label = "Épisodes",
-                            active = activePanel == PlayerPanel.EPISODES,
-                            onClick = { togglePanel(PlayerPanel.EPISODES) },
-                        )
-                    }
-                    IconButton(onClick = { togglePanel(PlayerPanel.SETTINGS) }) {
-                        Icon(
-                            AppIcons.AspectRatio,
-                            I18n.tr("Lecture & Image"),
-                            tint = if (activePanel == PlayerPanel.SETTINGS) CsColors.Primary else Color.White,
-                        )
-                    }
-                }
-                IconButton(onClick = { PlayerSurface.switchPip(!PlayerSurface.pip) }) {
-                    Icon(
-                        if (PlayerSurface.pip) AppIcons.OpenInFull else AppIcons.PictureInPicture,
-                        I18n.tr(if (PlayerSurface.pip) "Agrandir" else "Image dans l'image"),
-                        tint = Color.White,
-                    )
-                }
-                if (!PlayerSurface.pip) {
-                    IconButton(onClick = { PlayerSurface.switchFullscreen(true) }) {
-                        Icon(AppIcons.Fullscreen, I18n.tr("Plein écran"), tint = Color.White)
-                    }
-                }
-            }
+    Row(
+        modifier
+            .fillMaxWidth()
+            .height(if (PlayerSurface.pip) 36.dp else 52.dp)
+            .background(Color(0xFF0E0E12))
+            .padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        IconButton(onClick = PlayerSurface::stop) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, I18n.tr("Fermer la vidéo"), tint = Color.White)
         }
-        Row(Modifier.fillMaxWidth().weight(1f)) {
-            Box(Modifier.weight(1f).fillMaxHeight().background(Color.Black)) {
-                SwingPanel(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { VideoCanvas() },
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = PlayerSurface.title,
+                color = Color.White,
+                style = if (PlayerSurface.pip) MaterialTheme.typography.labelMedium else MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!PlayerSurface.pip && nowPlaying != null) {
+                Text(
+                    text = nowPlaying.sourceName,
+                    color = CsColors.TextMuted,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            val panel = activePanel
-            if (panel != null && !PlayerSurface.fullscreen && !PlayerSurface.pip) {
-                PlayerSidePanel(
-                    panel = panel,
-                    onClose = { activePanel = null },
+        }
+        if (!PlayerSurface.pip) {
+            if (sources.size > 1) {
+                PlayerBarPill(
+                    icon = AppIcons.Tune,
+                    label = "Sources (${sources.size})",
+                    active = activePanel == PlayerPanel.SOURCES,
+                    onClick = { togglePanel(PlayerPanel.SOURCES) },
+                )
+            }
+            PlayerBarPill(
+                icon = AppIcons.GraphicEq,
+                label = activeAudio?.lang?.takeIf { it.isNotBlank() && it != "und" }
+                    ?.let { "Audio · ${it.uppercase().take(3)}" } ?: "Audio",
+                active = activePanel == PlayerPanel.AUDIO,
+                onClick = { togglePanel(PlayerPanel.AUDIO) },
+            )
+            if (!isLive) {
+                PlayerBarPill(
+                    icon = AppIcons.Subtitles,
+                    label = if (activeSub != null) {
+                        "ST · ${(activeSub.lang ?: "ON").uppercase().take(3)}"
+                    } else if (subTracks.isNotEmpty()) {
+                        "ST (${subTracks.size})"
+                    } else {
+                        "Sous-titres"
+                    },
+                    active = activePanel == PlayerPanel.SUBTITLES,
+                    highlight = activeSub != null,
+                    onClick = { togglePanel(PlayerPanel.SUBTITLES) },
+                )
+            }
+            if (!isLive && PlaybackManager.nowPlaying?.request?.queue?.size?.let { it > 1 } == true) {
+                PlayerBarPill(
+                    icon = AppIcons.PlaylistPlay,
+                    label = "Épisodes",
+                    active = activePanel == PlayerPanel.EPISODES,
+                    onClick = { togglePanel(PlayerPanel.EPISODES) },
+                )
+            }
+            IconButton(onClick = { togglePanel(PlayerPanel.SETTINGS) }) {
+                Icon(
+                    AppIcons.AspectRatio,
+                    I18n.tr("Lecture & Image"),
+                    tint = if (activePanel == PlayerPanel.SETTINGS) CsColors.Primary else Color.White,
+                )
+            }
+        }
+        IconButton(onClick = { PlayerSurface.switchPip(!PlayerSurface.pip) }) {
+            Icon(
+                if (PlayerSurface.pip) AppIcons.OpenInFull else AppIcons.PictureInPicture,
+                I18n.tr(if (PlayerSurface.pip) "Agrandir" else "Image dans l'image"),
+                tint = Color.White,
+            )
+        }
+        if (!PlayerSurface.pip) {
+            IconButton(onClick = { PlayerSurface.switchFullscreen(!PlayerSurface.fullscreen) }) {
+                Icon(
+                    if (PlayerSurface.fullscreen) AppIcons.FullscreenExit else AppIcons.Fullscreen,
+                    I18n.tr(if (PlayerSurface.fullscreen) "Quitter le plein écran" else "Plein écran"),
+                    tint = Color.White,
                 )
             }
         }
@@ -577,6 +628,17 @@ private class VideoCanvas : NativeCanvas() {
         addMouseListener(object : java.awt.event.MouseAdapter() {
             override fun mousePressed(e: java.awt.event.MouseEvent) {
                 requestFocusInWindow()
+            }
+
+            // Double-click toggles full screen, like any video player.
+            override fun mouseClicked(e: java.awt.event.MouseEvent) {
+                if (e.clickCount >= 2) PlayerSurface.switchFullscreen(!PlayerSurface.fullscreen)
+            }
+        })
+        // In full screen, moving the mouse shows the app's bar again.
+        addMouseMotionListener(object : java.awt.event.MouseMotionAdapter() {
+            override fun mouseMoved(e: java.awt.event.MouseEvent) {
+                PlayerSurface.mouseActivity()
             }
         })
     }
