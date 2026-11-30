@@ -8,7 +8,7 @@ plugins {
 }
 
 group = "com.moncloudi"
-version = "3.4.1"
+version = "3.4.2"
 
 // Commit of recloudstream/cloudstream whose `library` (the extension API) we embed.
 val cloudstreamLibrary = "4846fbacd2"
@@ -59,6 +59,12 @@ dependencies {
 tasks.test {
     useJUnitPlatform()
     systemProperty("moncloudi.home", layout.buildDirectory.dir("test-home").get().asFile.absolutePath)
+    // The GitHub Linux runner's virtual screen (Xvfb) has no OpenGL: mpv cannot configure a video
+    // output inside the window there. The CI passes -PskipEmbeddedPlayerTest=true for that job
+    // (the test runs for real on Windows and on machines with a GL display).
+    if (project.hasProperty("skipEmbeddedPlayerTest")) {
+        exclude("com/moncloudi/EmbeddedPlayerTest.class")
+    }
     listOf("test.network", "test.search", "test.repo", "test.tasteOut", "test.trailerVideo", "test.mpv", "test.browser", "test.soak", "test.soak.sources", "test.soak.channels", "test.soak.buffer", "test.soak.iptv", "test.soak.iptv.ids", "test.fstv", "test.fstv.page", "test.fstv.referer").forEach { key ->
         System.getProperty(key)?.let { systemProperty(key, it) }
     }

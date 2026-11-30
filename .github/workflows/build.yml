@@ -179,8 +179,9 @@ jobs:
       - name: Tests and app
         run: |
           # The extensions' WebView is tested with the runner's Chrome; the video inside the window
-          # with mpv on a virtual screen.
-          xvfb-run -a -s "-screen 0 1600x1000x24" ./gradlew --no-daemon test "-Dtest.browser=$(command -v google-chrome || echo none)"
+          # with mpv on a virtual screen. Xvfb has no OpenGL: the embedded-player test, which needs
+          # a real mpv video output, is skipped here (it runs on the Windows job).
+          xvfb-run -a -s "-screen 0 1600x1000x24" ./gradlew --no-daemon test -PskipEmbeddedPlayerTest=true "-Dtest.browser=$(command -v google-chrome || echo none)"
           ./gradlew --no-daemon createReleaseDistributable
           python3 scripts/slim_app.py build/compose/binaries/main-release/app/MonCloudi linux
 
