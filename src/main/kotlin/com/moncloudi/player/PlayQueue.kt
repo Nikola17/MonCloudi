@@ -61,4 +61,18 @@ object PlayQueue {
         PlaybackManager.request(PlayRequest(api, response, queue, index, autoPlay = autoPlay))
         return true
     }
+
+    /**
+     * Builds the request that plays the first title of "Lire ensuite" (null when the queue is empty,
+     * the provider is gone or the title no longer loads).
+     */
+    suspend fun nextQueued(): PlayRequest? {
+        val item = Store.library.playQueue.firstOrNull() ?: return null
+        val api = com.moncloudi.plugins.PluginManager.providers.firstOrNull { it.name == item.apiName } ?: return null
+        val response = runCatching { api.load(item.url) }.getOrNull() ?: return null
+        val queue = build(response, episodesByDub(response).values.firstOrNull().orEmpty())
+        val index = startIndex(response, queue)
+        if (index < 0) return null
+        return PlayRequest(api, response, queue, index, autoPlay = true, fromQueue = true)
+    }
 }

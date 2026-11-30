@@ -89,6 +89,9 @@ fun LibraryScreen() {
                 FilterChip(section == "new", { section = "new" }, { Text("Nouveaux épisodes (${library.newEpisodes.size})") })
             }
             FilterChip(section == "list", { section = "list" }, { Text("Ma liste (${library.favorites.size})") })
+            if (library.playQueue.isNotEmpty()) {
+                FilterChip(section == "queue", { section = "queue" }, { Text("Lire ensuite (${library.playQueue.size})") })
+            }
             com.moncloudi.core.WatchStatus.entries.forEach { status ->
                 val count = library.statuses.values.count { it.status == status }
                 if (count > 0) FilterChip(section == "s:" + status.name, { section = "s:" + status.name }, { Text(status.shown + " ($count)") })
@@ -133,6 +136,15 @@ fun LibraryScreen() {
 
         when {
             section == "tracking" -> TrackerLists()
+            section == "queue" -> grid {
+                itemsIndexed(library.playQueue, key = { i, it -> "$i/" + it.apiName + it.url }) { _, item ->
+                    PosterCard(
+                        item.name, item.posterUrl,
+                        subtitle = item.year?.toString() ?: item.apiName,
+                        onDismiss = { Store.removeQueued(item) },
+                    ) { nav.open(item) }
+                }
+            }
             section == "new" -> grid {
                 itemsIndexed(library.newEpisodes, key = { i, it -> "new:$i/" + it.item.apiName + it.item.url }) { _, release ->
                     PosterCard(

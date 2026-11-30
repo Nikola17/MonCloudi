@@ -16,7 +16,7 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.ln
 
-data class Person(val name: String, val role: String? = null, val photo: String? = null)
+data class Person(val name: String, val role: String? = null, val photo: String? = null, val tmdbId: Int? = null)
 
 data class SimilarTitle(
     val title: String,
@@ -265,6 +265,7 @@ object Enrichment {
                 it.path("name").asText(),
                 it.path("character").asText().ifBlank { null },
                 it.path("profile_path").asText().takeIf { p -> p.startsWith("/") }?.let { p -> "$IMAGES/w185$p" },
+                it.path("id").asInt(0).takeIf { id -> id > 0 },
             )
         }
         fun parseTmdbList(node: JsonNode) = node.path("results").mapNotNull {
@@ -322,6 +323,49 @@ object Enrichment {
         }
         return listOf("FR", "US", "GB", "DE").firstNotNullOfOrNull { byCountry[it] }
     }
+
+    /** What the actor page shows, from TMDB. */
+    data class PersonDetails(
+        val name: String,
+        val photo: String? = null,
+        val knownFor: String? = null,
+        val birthday: String? = null,
+        val place: String? = null,
+        val deathday: String? = null,
+        val bio: String? = null,
+        /** Filmography, most popular first. */
+        val credits: List<SimilarTitle> = emptyList(),
+    )
+
+    /** An actor's page: who they are and what they played in (needs a TMDB key). */
+    suspend fun personDetails(id: Int, key: String): PersonDetails? = runCatching {
+        val person = tmdb("person/$id", key)
+        val credits = tmdb("person/$id/combined_credits", key)
+        PersonDetails(
+            name = person.path("name").asText(),
+            photo = person.path("profile_path").asText().takeIf { it.startsWith("/") }?.let { "$IMAGES/h632$it" },
+            knownFor = person.path("known_for_department").asText().ifBlank { null },
+            birthday = person.path("birthday").asText().ifBlank { null },
+            place = person.path("place_of_birth").asText().ifBlank { null },
+            deathday = person.path("deathday").asText().ifBlank { null },
+            bio = person.path("biography").asText().ifBlank { null },
+            credits = credits.path("cast").asSequence()
+                .sortedByDescending { it.path("popularity").asDouble(0.0) }
+                .mapNotNull { c ->
+                    val title = c.path("title").asText().ifBlank { c.path("name").asText() }.ifBlank { return@mapNotNull null }
+                    SimilarTitle(
+                        title = title,
+                        posterUrl = c.path("poster_path").asText().takeIf { it.startsWith("/") }?.let { "$IMAGES/w342$it" },
+                        year = (c.path("release_date").asText().ifBlank { c.path("first_air_date").asText() }).take(4).toIntOrNull(),
+                        rating = c.path("vote_average").asDouble(0.0).takeIf { v -> v > 0.0 },
+                        genres = listOfNotNull(c.path("media_type").asText().ifBlank { null }),
+                    )
+                }
+                .distinctBy { Recommender.normalizedTitle(it.title) }
+                .take(40)
+                .toList(),
+        )
+    }.getOrNull()
 
     fun clear() {
         synchronized(cache) { cache.clear() }

@@ -453,7 +453,12 @@ fun IptvSettings() {
             Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
                 Text(account.name, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
                 Text(
-                    (if (account.type == IptvType.XTREAM) "Xtream Codes · ${account.username} · " else "Playlist M3U · ") + account.url,
+                    (if (account.type == IptvType.XTREAM) "Xtream Codes · ${account.username} · " else "Playlist M3U · ") + account.url +
+                        " · " + listOfNotNull(
+                            if (account.showLive) "TV" else null,
+                            if (account.showMovies) "Films" else null,
+                            if (account.showSeries) "Séries" else null,
+                        ).joinToString(" + ").ifBlank { "aucun contenu" },
                     color = CsColors.TextMuted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 accountInfoLine(account)?.let { Text(it, color = CsColors.TextMuted, fontSize = 13.sp) }
@@ -492,6 +497,10 @@ private fun IptvAccountDialog(account: IptvAccount, onDismiss: () -> Unit, onSav
     var user by remember { mutableStateOf(account.username) }
     var pass by remember { mutableStateOf(account.password) }
     var userAgent by remember { mutableStateOf(account.userAgent) }
+    var showLive by remember { mutableStateOf(account.showLive) }
+    var showMovies by remember { mutableStateOf(account.showMovies) }
+    var showSeries by remember { mutableStateOf(account.showSeries) }
+    var hiddenKeywords by remember { mutableStateOf(account.hiddenKeywords) }
     var testResult by remember { mutableStateOf<String?>(null) }
     var testing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -503,8 +512,13 @@ private fun IptvAccountDialog(account: IptvAccount, onDismiss: () -> Unit, onSav
         username = user.trim(),
         password = pass,
         userAgent = userAgent.trim(),
+        showLive = showLive,
+        showMovies = showMovies,
+        showSeries = showSeries,
+        hiddenKeywords = hiddenKeywords.trim(),
     )
-    val valid = url.isNotBlank() && (type == IptvType.M3U || (user.isNotBlank() && pass.isNotBlank()))
+    val valid = url.isNotBlank() && (type == IptvType.M3U || (user.isNotBlank() && pass.isNotBlank())) &&
+        (showLive || showMovies || showSeries)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -529,6 +543,22 @@ private fun IptvAccountDialog(account: IptvAccount, onDismiss: () -> Unit, onSav
                     )
                 }
                 UserAgentChoice(userAgent) { userAgent = it }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Contenu proposé par ce compte", fontSize = 13.sp, color = CsColors.TextMuted)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(showLive, { showLive = !showLive }, { Text("Chaînes TV") })
+                        FilterChip(showMovies, { showMovies = !showMovies }, { Text("Films") })
+                        FilterChip(showSeries, { showSeries = !showSeries }, { Text("Séries") })
+                    }
+                }
+                OutlinedTextField(
+                    hiddenKeywords, { hiddenKeywords = it },
+                    label = { Text("Masquer (mots-clés, séparés par des virgules)") },
+                    supportingText = {
+                        Text("Catégories et titres contenant un de ces mots sont cachés (accueil, recherche, guide).")
+                    },
+                    singleLine = true, modifier = Modifier.fillMaxWidth(),
+                )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedButton(enabled = valid && !testing, onClick = {
                         testing = true

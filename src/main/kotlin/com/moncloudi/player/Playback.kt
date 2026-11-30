@@ -43,6 +43,8 @@ data class PlayRequest(
     val failedSources: List<String> = emptyList(),
     /** Show the source list even when the best source plays automatically. */
     val chooseManually: Boolean = false,
+    /** Built from the "Lire ensuite" queue: leaves the queue once it really starts. */
+    val fromQueue: Boolean = false,
 ) {
     val playable: Playable get() = queue[index]
     val next: PlayRequest?
@@ -463,6 +465,7 @@ object PlaybackManager {
 
     private fun started(request: PlayRequest, sourceName: String) {
         Store.addHistory(request.savedItem, request.playable.label, request.playable.data)
+        if (request.fromQueue) Store.removeQueued(request.savedItem)
         runCatching {
             com.moncloudi.core.Taste.recordPlay(request.response)
             com.moncloudi.providers.TasteEnricher.enrichSoon()
@@ -710,7 +713,15 @@ object PlaybackManager {
         val finished = Store.isWatched(request.api.name, request.playable.data)
         Logger.info("Lecteur fermé (position ${session.position?.toInt()} s / ${session.duration?.toInt()} s, terminé : $finished)")
         if (finished && Store.settings.autoPlayNextEpisode) {
-            request.next?.let { nextUp = it }
+            val next = request.next
+            if (next != null) {
+                nextUp = next
+            } else {
+                // Nothing follows this title: the "Lire ensuite" queue takes over.
+                scope.launch {
+                    runCatching { PlayQueue.nextQueued() }.getOrNull()?.let { nextUp = it }
+                }
+            }
         }
     }
 

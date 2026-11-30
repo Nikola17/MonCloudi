@@ -30,6 +30,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AssistChip
@@ -405,6 +406,20 @@ private fun DetailsContent(api: MainAPI, data: LoadResponse) {
                                 Text(if (favorite) "Favori" else "Ajouter aux favoris")
                             }
                             StatusButton(data, saved)
+                            if (data !is LiveStreamLoadResponse) {
+                                val queued = Store.isQueued(data.apiName, data.url)
+                                FilledTonalButton(onClick = {
+                                    Store.toggleQueued(saved)
+                                    nav.toast(
+                                        if (queued) "Retiré de « Lire ensuite »"
+                                        else "Ajouté à « Lire ensuite » : il se lancera quand la lecture en cours sera terminée"
+                                    )
+                                }) {
+                                    Icon(Icons.Default.List, null)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(if (queued) "Dans la file" else "Lire ensuite")
+                                }
+                            }
                             FilledTonalButton(onClick = { showCollections = true }) { Text("Collections") }
                             TextButton(onClick = { openInBrowser(data.url) }) {
                                 Icon(AppIcons.OpenInBrowser, null)
@@ -616,7 +631,12 @@ fun openInBrowser(url: String) {
 
 @Composable
 private fun PersonCard(person: com.moncloudi.providers.Person) {
-    Column(Modifier.width(110.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    val nav = LocalNavigator.current
+    val clickable = person.tmdbId != null && Store.settings.tmdbApiKey.isNotBlank()
+    Column(
+        Modifier.width(110.dp).let { if (clickable) it.clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp)).clickable { nav.push(Route.Actor(person.tmdbId!!, person.name)) } else it },
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
         Box(Modifier.size(96.dp).clip(androidx.compose.foundation.shape.CircleShape).background(CsColors.SurfaceHigh), contentAlignment = Alignment.Center) {
             RemoteImage(person.photo, Modifier.fillMaxSize()) {
                 Text(person.name.split(" ").mapNotNull { it.firstOrNull()?.uppercase() }.take(2).joinToString(""), color = CsColors.TextMuted, fontWeight = FontWeight.Bold)

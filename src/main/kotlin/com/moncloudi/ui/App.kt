@@ -106,6 +106,7 @@ fun App(nav: Navigator) {
                                 when (route) {
                                     is Route.Details -> DetailsScreen(route)
                                     is Route.Category -> CategoryScreen(route)
+                                    is Route.Actor -> ActorScreen(route)
                                     is Route.Settings -> SettingsPageScreen(route.page)
                                     Route.TvGuide -> TvGuideScreen()
                                     Route.Stats -> StatsScreen()

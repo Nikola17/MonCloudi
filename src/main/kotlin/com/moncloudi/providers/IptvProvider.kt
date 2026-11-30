@@ -78,7 +78,11 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
     override var lang = "fr"
     override val hasMainPage = true
     override val hasQuickSearch = false
-    override val supportedTypes = setOf(TvType.Live, TvType.Movie, TvType.TvSeries)
+    override val supportedTypes = buildSet {
+        if (account.showLive) add(TvType.Live)
+        if (account.showMovies) add(TvType.Movie)
+        if (account.showSeries) add(TvType.TvSeries)
+    }
 
     private val scheme = "iptv://${account.id}"
     private val mutex = Mutex()
@@ -109,11 +113,10 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
 
     override val mainPage: List<MainPageData>
         get() {
-            val pages = mutableListOf(
-                MainPageData("Chaînes TV", "recent:LIVE", true),
-                MainPageData("Films ajoutés récemment", "recent:MOVIE", false),
-                MainPageData("Séries ajoutées récemment", "recent:SERIES", false),
-            )
+            val pages = mutableListOf<MainPageData>()
+            if (account.showLive) pages += MainPageData("Chaînes TV", "recent:LIVE", true)
+            if (account.showMovies) pages += MainPageData("Films ajoutés récemment", "recent:MOVIE", false)
+            if (account.showSeries) pages += MainPageData("Séries ajoutées récemment", "recent:SERIES", false)
             categories.forEach { (kind, category) ->
                 val label = when (kind) {
                     IptvItem.Kind.LIVE -> "TV · $category"
@@ -136,10 +139,28 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
             IptvType.XTREAM -> loadXtream()
             IptvType.M3U -> loadM3u()
         }.filter { com.moncloudi.core.Parental.nsfwAllowed || !adultPattern.containsMatchIn(it.category) }
+            .filter { wantedKind(it) && !matchesHiddenKeywords(it) }
         categories = items.map { it.kind to it.category }.distinct()
         catalog = items
         Logger.info("IPTV ${account.name} : ${items.size} éléments, ${categories.size} catégories")
         items
+    }
+
+    /** Content types the user kept for this account. */
+    private fun wantedKind(item: IptvItem): Boolean = when (item.kind) {
+        IptvItem.Kind.LIVE -> account.showLive
+        IptvItem.Kind.MOVIE -> account.showMovies
+        IptvItem.Kind.SERIES -> account.showSeries
+    }
+
+    /** True when the category or the title carries one of the keywords the user wants hidden. */
+    private fun matchesHiddenKeywords(item: IptvItem): Boolean {
+        val keywords = account.hiddenKeywordList
+        if (keywords.isEmpty()) return false
+        val category = item.category.lowercase()
+        if (keywords.any { category.contains(it) }) return true
+        val name = item.name.lowercase()
+        return keywords.any { name.contains(it) }
     }
 
     // ----- Xtream Codes -----

@@ -69,6 +69,9 @@ object SearchState {
     var query by mutableStateOf("")
     var lastQuery by mutableStateOf("")
     var typeFilter by mutableStateOf<String?>(null)
+    /** Optional client-side filters: minimum year and minimum score (6, 7 or 8). */
+    var minYear by mutableStateOf<Int?>(null)
+    var minScore by mutableStateOf<Int?>(null)
     val results = mutableStateMapOf<String, ProviderResult>()
     var job: Job? = null
     /** Set by other screens to search [query] as soon as the tab opens. */
@@ -82,6 +85,20 @@ private fun yearOf(item: SearchResponse): Int? = when (item) {
     is com.lagradost.cloudstream3.TvSeriesSearchResponse -> item.year
     is com.lagradost.cloudstream3.AnimeSearchResponse -> item.year
     else -> null
+}
+
+private fun scoreOf(item: SearchResponse): Double? = item.score?.toDouble(10)?.takeIf { it > 0 }
+
+/** Year and score filters chosen with the chips; titles without a known year or score stay. */
+private fun passesExtraFilters(item: SearchResponse): Boolean {
+    val minYear = SearchState.minYear ?: run {
+        val minScore = SearchState.minScore ?: return true
+        return scoreOf(item)?.let { it >= minScore } ?: true
+    }
+    if (yearOf(item)?.let { it < minYear } == true) return false
+    val minScore = SearchState.minScore ?: return true
+    if (scoreOf(item)?.let { it < minScore } == true) return false
+    return true
 }
 
 /**
@@ -190,6 +207,22 @@ fun SearchScreen() {
                 FilterChip(SearchState.typeFilter == label, { SearchState.typeFilter = label }, { Text(label) })
             }
             Spacer(Modifier.width(24.dp))
+            listOf("2000+" to 2000, "2010+" to 2010, "2020+" to 2020).forEach { (label, year) ->
+                FilterChip(
+                    SearchState.minYear == year,
+                    { SearchState.minYear = if (SearchState.minYear == year) null else year },
+                    { Text(label) },
+                )
+            }
+            Spacer(Modifier.width(24.dp))
+            listOf("Note 6+" to 6, "Note 7+" to 7, "Note 8+" to 8).forEach { (label, score) ->
+                FilterChip(
+                    SearchState.minScore == score,
+                    { SearchState.minScore = if (SearchState.minScore == score) null else score },
+                    { Text(label) },
+                )
+            }
+            Spacer(Modifier.width(24.dp))
             FilterChip(SearchState.merged, { SearchState.merged = true }, { Text("Par titre") })
             FilterChip(!SearchState.merged, { SearchState.merged = false }, { Text("Par fournisseur") })
         }
@@ -237,7 +270,9 @@ fun SearchScreen() {
                     ProviderResult.Loading -> ProviderStatusRow(name, "Recherche…", loading = true)
                     is ProviderResult.Failed -> ProviderStatusRow(name, "Erreur : ${result.message}")
                     is ProviderResult.Done -> {
-                        val items = result.items.filter { allowedTypes == null || it.type == null || it.type in allowedTypes }
+                        val items = result.items
+                            .filter { allowedTypes == null || it.type == null || it.type in allowedTypes }
+                            .filter(::passesExtraFilters)
                         if (items.isEmpty()) {
                             ProviderStatusRow(name, "Aucun résultat")
                         } else {
@@ -272,6 +307,7 @@ private fun MergedResults(providerOrder: List<String>, allowedTypes: Set<TvType>
     val loading = results.values.count { it == ProviderResult.Loading }
     val all = providerOrder.flatMap { name -> (results[name] as? ProviderResult.Done)?.items.orEmpty() }
         .filter { allowedTypes == null || it.type == null || it.type in allowedTypes }
+        .filter(::passesExtraFilters)
     val groups = remember(all) { mergeResults(all) }
     Column(Modifier.fillMaxSize()) {
         if (loading > 0) {

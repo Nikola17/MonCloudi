@@ -171,7 +171,8 @@ Mesures (10 minutes chacune, relais + mpv) :
 **Guide TV** (bouton « Guide TV » de l'accueil) : grille des programmes des comptes IPTV (guide XMLTV du
 fournisseur, mis en cache 12 h), filtre par catégorie, ligne de l'heure actuelle, progression du programme
 en cours, jusqu'à 24 h en arrière quand le fournisseur garde des archives ; un clic lance la chaîne.
-La fiche d'une chaîne affiche « En ce moment » et « Ensuite ».
+La fiche d'une chaîne affiche « En ce moment » et « Ensuite ». Les chaînes se mettent en **favoris**
+(cœur sur leur ligne) et deux filtres montrent les chaînes favorites et les **dernières chaînes regardées**.
 
 **Nouveaux épisodes** : les séries en favoris et celles regardées ces 60 derniers jours sont vérifiées au
 démarrage puis toutes les 6 heures. Les sorties apparaissent dans une rangée « Nouveaux épisodes » de
@@ -186,7 +187,13 @@ vient de l'extension ou du catalogue Cinemeta, lue depuis YouTube grâce à [yt-
 **Fiches** : saisons, épisodes, VF/VOSTFR, progression, distribution, recommandations, favoris,
 téléchargement d'un film ou d'un épisode. Elles sont complétées par le catalogue Cinemeta (note IMDb, réalisateur, images
 des épisodes) et, avec une clé TMDB gratuite (Paramètres → Fournisseurs), par la distribution avec photos, les
-titres similaires et les résumés d'épisodes en français.
+titres similaires et les résumés d'épisodes en français. Avec cette clé, cliquer sur une photo de la distribution
+ouvre la **fiche de l'acteur** : biographie, dates et filmographie ; un titre de la filmographie lance la recherche
+dans vos fournisseurs.
+
+**« Lire ensuite »** : le bouton des fiches met un film ou une série en file (section « Lire ensuite » de la
+Bibliothèque) ; quand la lecture en cours se termine et que rien ne suit, le titre suivant de la file se lance
+avec le même compte à rebours que l'épisode suivant.
 
 **Bibliothèque** : « Ma liste » (le « + » des affiches et de la bannière), historique, nouveaux épisodes, listes
 de suivi et **collections** à vous (« Soirée SF », « À voir avec les enfants »… : bouton « Collections » des
@@ -249,7 +256,9 @@ menu des sous-titres du lecteur. Décalage des sous-titres dans mpv : `z` / `x`.
 **Discord** (Paramètres → Général) : affiche le titre et l'épisode en cours sur votre profil Discord ; il faut
 l'identifiant d'une application Discord créée une fois sur le portail développeur.
 
-**Recherche** dans tous les fournisseurs à la fois, avec filtres et historique de recherche. Certains sites
+**Recherche** dans tous les fournisseurs à la fois, avec filtres et historique de recherche. Filtres du type
+(Films, Séries, Animés, Direct), de l'**année** (2000+, 2010+, 2020+) et de la **note** (6+, 7+, 8+), appliqués
+sans relancer la recherche. Certains sites
 (French-Stream) refusent une recherche qui suit de trop près la précédente : MonCloudi n'envoie qu'une recherche
 à la fois par extension, espacées de quelques secondes, et vos recherches passent avant celles qu'il fait de lui-même
 (Top 10, fiches, recommandations). Les addons Stremio qui répondent « rien » à la première recherche d'un titre
@@ -263,6 +272,14 @@ téléchargements simultanés, lecture hors connexion.
 **IPTV** (Paramètres → Comptes et Sécurité → Comptes IPTV) : abonnement **Xtream Codes** (adresse du
 serveur + identifiant + mot de passe) ou **playlist M3U**. Chaque compte devient un fournisseur avec ses
 chaînes TV (guide des programmes), films et séries, rangés par catégorie, et recherchables.
+Par compte : les **types de contenu** à proposer (chaînes TV, films, séries) et des **mots-clés à masquer**
+(séparés par des virgules, sans casse) : toute catégorie ou tout titre contenant l'un d'eux disparaît de
+l'accueil, de la recherche et du guide — de quoi cacher les catalogues étrangers (allemand, italien…) ou les
+qualités non voulues (SD, 4K…).
+
+**« Maintenant disponible »** : les favoris dont la source a disparu (extension retirée, site en panne) sont
+recherchés dans vos autres fournisseurs ; le premier trouvé déclenche une notification du système, une seule
+fois par titre.
 
 **Stremio** (Paramètres → Extensions → Addons Stremio) : ajout d'addons par leur lien `manifest.json`
 (catalogues sur l'accueil, recherche, fiches, flux, sous-titres). Préréglages : Cinemeta, OpenSubtitles.

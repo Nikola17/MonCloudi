@@ -54,7 +54,20 @@ data class IptvAccount(
     val enabled: Boolean = true,
     /** User-Agent sent to this provider; empty = the app's default. */
     val userAgent: String = "",
-)
+    /** Content types this account offers at home, in search and in the guide. */
+    val showLive: Boolean = true,
+    val showMovies: Boolean = true,
+    val showSeries: Boolean = true,
+    /**
+     * Comma-separated keywords (case-insensitive): categories and titles containing one
+     * are hidden ("DE, IT, Allemand" to drop foreign catalogs, "4K, SD" for qualities…).
+     */
+    val hiddenKeywords: String = "",
+) {
+    /** Lowercase, trimmed keyword list. */
+    val hiddenKeywordList: List<String>
+        get() = hiddenKeywords.split(',', ';').map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+}
 
 /**
  * A tracking account (AniList, MyAnimeList, Simkl, Trakt). The client id/secret belong to the API
@@ -282,6 +295,12 @@ data class UserLibrary(
     val statusRemoved: Map<String, Long> = emptyMap(),
     /** Source that played last for a title ("apiName|url" -> source name), tried first next time. */
     val preferredSources: Map<String, String> = emptyMap(),
+    /** Live channels pinned by hand (guide TV), most recently added first. */
+    val channelFavorites: List<SavedItem> = emptyList(),
+    /** The "Lire ensuite" queue: what plays once the current episode is over. */
+    val playQueue: List<SavedItem> = emptyList(),
+    /** Favorites found on another provider after theirs went away ("apiName|url" -> epoch ms), to notify only once. */
+    val availableFound: Map<String, Long> = emptyMap(),
     /** Last change of this library, for the sync folder. */
     val modifiedAt: Long = 0,
 )
@@ -410,6 +429,50 @@ object Store {
     }
 
     fun statusOf(apiName: String, url: String): WatchStatus? = library.statuses["$apiName|$url"]?.status
+
+    fun isChannelFavorite(apiName: String, url: String) =
+        library.channelFavorites.any { it.apiName == apiName && it.url == url }
+
+    /** Pins or unpins a live channel of the TV guide. */
+    fun toggleChannelFavorite(item: SavedItem) = updateLibrary { lib ->
+        val present = lib.channelFavorites.any { it.apiName == item.apiName && it.url == item.url }
+        lib.copy(
+            channelFavorites = if (present) {
+                lib.channelFavorites.filterNot { it.apiName == item.apiName && it.url == item.url }
+            } else {
+                listOf(item) + lib.channelFavorites
+            },
+        )
+    }
+
+    /** Live channels recently watched, most recent first (history already records them). */
+    fun recentChannels(count: Int = 20): List<SavedItem> =
+        library.history.asSequence().filter { it.item.type == "Live" }
+            .map { it.item }
+            .distinctBy { it.apiName to it.url }
+            .take(count)
+            .toList()
+
+    fun isQueued(apiName: String, url: String) =
+        library.playQueue.any { it.apiName == apiName && it.url == url }
+
+    /** Adds a title at the end of "Lire ensuite", or takes it out when it is already there. */
+    fun toggleQueued(item: SavedItem) = updateLibrary { lib ->
+        val present = lib.playQueue.any { it.apiName == item.apiName && it.url == item.url }
+        lib.copy(
+            playQueue = if (present) {
+                lib.playQueue.filterNot { it.apiName == item.apiName && it.url == item.url }
+            } else {
+                lib.playQueue + item
+            },
+        )
+    }
+
+    fun removeQueued(item: SavedItem) = updateLibrary { lib ->
+        lib.copy(playQueue = lib.playQueue.filterNot { it.apiName == item.apiName && it.url == item.url })
+    }
+
+    fun clearQueue() = updateLibrary { it.copy(playQueue = emptyList()) }
 
     /** Puts a title in a library list, or takes it out (null). */
     fun setStatus(item: SavedItem, status: WatchStatus?) = updateLibrary { lib ->

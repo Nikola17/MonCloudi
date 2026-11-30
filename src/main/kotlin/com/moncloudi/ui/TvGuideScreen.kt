@@ -48,7 +48,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.IconButton
+import com.moncloudi.core.Store
 import com.moncloudi.player.PlayQueue
 import com.moncloudi.plugins.PluginManager
 import com.moncloudi.providers.IptvProvider
@@ -81,6 +86,10 @@ fun TvGuideScreen() {
     var programmes by remember(provider) { mutableStateOf<Map<String, List<Programme>>>(emptyMap()) }
     var loadingGuide by remember(provider) { mutableStateOf(true) }
     var category by remember(provider) { mutableStateOf<String?>(null) }
+    var onlyFavorites by remember(provider) { mutableStateOf(false) }
+    var onlyRecent by remember(provider) { mutableStateOf(false) }
+    /** Bumped on each pin/unpin so the rows re-read the favorites. */
+    var favoritesVersion by remember(provider) { mutableStateOf(0) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var selected by remember { mutableStateOf<Pair<IptvProvider.GuideChannel, Programme>?>(null) }
     /** How far back the guide goes: a day when the provider keeps replays, else half an hour. */
@@ -156,8 +165,28 @@ fun TvGuideScreen() {
                 }
                 item { Spacer(Modifier.width(16.dp)) }
             }
-            item { FilterChip(category == null, { category = null }, { Text("Toutes les chaînes") }) }
-            items(categories, key = { "cat:$it" }) { name -> FilterChip(category == name, { category = name }, { Text(name) }) }
+            item {
+                FilterChip(
+                    category == null && !onlyFavorites && !onlyRecent,
+                    { category = null; onlyFavorites = false; onlyRecent = false },
+                    { Text("Toutes les chaînes") },
+                )
+            }
+            item {
+                FilterChip(
+                    onlyFavorites,
+                    { onlyFavorites = !onlyFavorites; if (onlyFavorites) { category = null; onlyRecent = false } },
+                    { Text("Favoris") },
+                )
+            }
+            item {
+                FilterChip(
+                    onlyRecent,
+                    { onlyRecent = !onlyRecent; if (onlyRecent) { category = null; onlyFavorites = false } },
+                    { Text("Dernières chaînes") },
+                )
+            }
+            items(categories, key = { "cat:$it" }) { name -> FilterChip(category == name, { category = name; onlyFavorites = false; onlyRecent = false }, { Text(name) }) }
         }
         if (loadingGuide) {
             Text("Chargement du guide des programmes…", color = CsColors.TextMuted, fontSize = 13.sp, modifier = Modifier.padding(start = 24.dp, bottom = 6.dp))
@@ -170,12 +199,32 @@ fun TvGuideScreen() {
 
         LaunchedEffect(windowStart) { scrollToNow() }
         TimeHeader(windowStart, windowEnd, now, timeline)
-        val shown = remember(list, category) { list.filter { category == null || it.category == category } }
+        val api = provider
+        val recentUrls = remember(onlyRecent) { Store.recentChannels().map { it.url }.toSet() }
+        val shown = remember(list, category, onlyFavorites, onlyRecent, favoritesVersion) {
+            when {
+                onlyFavorites && api != null -> list.filter { Store.isChannelFavorite(api.name, it.url) }
+                onlyRecent -> list.filter { it.url in recentUrls }
+                else -> list.filter { category == null || it.category == category }
+            }
+        }
         LazyColumn(Modifier.fillMaxSize()) {
             itemsIndexed(shown, key = { i, channel -> "$i/" + channel.url }) { _, channel ->
                 val entries = channel.epgId?.lowercase()?.let { programmes[it] }.orEmpty()
                     .filter { it.stop > windowStart && it.start < windowEnd }
-                GuideRow(channel, entries, windowStart, windowEnd, now, timeline, onChannel = { play(channel) }) { programme ->
+                GuideRow(
+                    channel, entries, windowStart, windowEnd, now, timeline,
+                    favorite = api?.let { Store.isChannelFavorite(it.name, channel.url) } == true,
+                    onToggleFavorite = {
+                        api?.let {
+                            Store.toggleChannelFavorite(
+                                com.moncloudi.core.SavedItem(channel.name, channel.url, api.name, channel.logo, "Live")
+                            )
+                        }
+                        favoritesVersion++
+                    },
+                    onChannel = { play(channel) },
+                ) { programme ->
                     selected = channel to programme
                 }
             }
@@ -253,6 +302,8 @@ private fun GuideRow(
     windowEnd: Long,
     now: Long,
     timeline: ScrollState,
+    favorite: Boolean,
+    onToggleFavorite: () -> Unit,
     onChannel: () -> Unit,
     onProgramme: (Programme) -> Unit,
 ) {
@@ -267,7 +318,21 @@ private fun GuideRow(
                 RemoteImage(channel.logo, Modifier.fillMaxSize(), contentScale = ContentScale.Fit, placeholder = {})
             }
             Spacer(Modifier.width(10.dp))
-            Text(channel.name, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(
+                channel.name, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+            )
+            IconButton(
+                onClick = onToggleFavorite,
+                modifier = Modifier.size(30.dp),
+            ) {
+                Icon(
+                    if (favorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                    if (favorite) "Retirer des favoris" else "Ajouter aux favoris",
+                    tint = if (favorite) CsColors.Primary else CsColors.TextMuted,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
         }
         Box(Modifier.weight(1f).fillMaxHeight().horizontalScroll(timeline)) {
             Box(Modifier.width(minutesWidth(windowEnd - windowStart)).fillMaxHeight()) {

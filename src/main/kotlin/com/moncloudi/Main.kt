@@ -124,6 +124,7 @@ fun main(args: Array<String>) {
             runCatching { PluginManager.updateAll() }.onFailure { Logger.error("Mise à jour des extensions", it) }
         }
         com.moncloudi.core.EpisodeWatcher.start()
+        com.moncloudi.core.Availability.start()
         com.moncloudi.player.RemoteControl.applySettings()
         com.moncloudi.plugins.ExtensionHealth.checkIfDue()
         com.moncloudi.sync.FolderSync.start()
@@ -146,7 +147,19 @@ fun main(args: Array<String>) {
                     Notification(com.moncloudi.ui.I18n.tr("Nouvel épisode disponible"), "${release.item.name} · ${release.label}", Notification.Type.Info),
                 )
             }
-            onDispose { com.moncloudi.core.EpisodeWatcher.onNewEpisode = null }
+            com.moncloudi.core.Availability.onAvailable = { item, provider ->
+                trayState.sendNotification(
+                    Notification(
+                        com.moncloudi.ui.I18n.tr("Maintenant disponible"),
+                        "${item.name} — ${provider}",
+                        Notification.Type.Info,
+                    ),
+                )
+            }
+            onDispose {
+                com.moncloudi.core.EpisodeWatcher.onNewEpisode = null
+                com.moncloudi.core.Availability.onAvailable = null
+            }
         }
         // Hidden in the notification area: started with the computer, or window closed with "keep running".
         var windowVisible by remember { mutableStateOf(!(startHidden && isTraySupported)) }
