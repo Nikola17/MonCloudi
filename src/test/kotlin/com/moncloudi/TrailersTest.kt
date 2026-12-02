@@ -68,4 +68,49 @@ class TrailersTest {
         assertEquals("qKGgw7Ob5f4", Trailers.youtubeIdOf("https://www.youtube.com/embed/qKGgw7Ob5f4?autoplay=1"))
         assertNull(Trailers.youtubeIdOf("https://vimeo.com/123"))
     }
+
+    @Test
+    fun parsesAdaptiveTrailerTiersAndStepsDownOnSlowConnection() {
+        val json = com.moncloudi.core.mapper.readTree(
+            """{
+                "duration": 143.5,
+                "formats": [
+                    {"url":"https://cdn/360.mp4","protocol":"https","vcodec":"avc1.4d401e","acodec":"none","height":360,"tbr":250},
+                    {"url":"https://cdn/480.mp4","protocol":"https","vcodec":"avc1.4d401f","acodec":"none","height":480,"tbr":520},
+                    {"url":"https://cdn/720-av1.mp4","protocol":"https","vcodec":"av01.0.05M","acodec":"none","height":720,"tbr":900},
+                    {"url":"https://cdn/720-h264.mp4","protocol":"https","vcodec":"avc1.4d401f","acodec":"none","height":720,"tbr":850},
+                    {"url":"https://cdn/1080.mp4","protocol":"https","vcodec":"avc1.640028","acodec":"none","height":1080,"tbr":2400},
+                    {"url":"https://cdn/audio.m4a","protocol":"https","vcodec":"none","acodec":"mp4a.40.2","ext":"m4a","abr":128}
+                ]
+            }""",
+        )
+        val streams = kotlin.test.assertNotNull(Trailers.parseJsonFormats(json, "YoHD9XEInc0"))
+        assertEquals(1080, streams.height)
+        assertEquals("https://cdn/1080.mp4", streams.video)
+        assertEquals("https://cdn/audio.m4a", streams.audio)
+        assertEquals(143.5, streams.durationSeconds)
+        assertEquals(listOf(1080, 720, 480, 360), streams.availableHeights())
+
+        // Prefers H.264 avc1 over av01 for 720p tier, and degrades cleanly down to 360p on slow links.
+        val p720 = kotlin.test.assertNotNull(streams.lowerThan(1080))
+        assertEquals(720, p720.height)
+        assertEquals("https://cdn/720-h264.mp4", p720.video)
+        val p480 = kotlin.test.assertNotNull(p720.lowerThan(720))
+        assertEquals(480, p480.height)
+        val p360 = kotlin.test.assertNotNull(p480.lowerThan(480))
+        assertEquals(360, p360.height)
+        assertNull(p360.lowerThan(360))
+
+        // Adaptive bandwidth cap steps down on stalls and recovers after smooth playback.
+        Trailers.adaptiveMaxHeight = 1080
+        assertEquals(720, Trailers.reportSlowPlayback(1080))
+        assertEquals(720, Trailers.adaptiveMaxHeight)
+        Trailers.reportSmoothPlayback(720)
+        assertEquals(1080, Trailers.adaptiveMaxHeight)
+
+        // Decode profiles match adaptive resolution (HD 1440x810@30 on 1080p, light 854x480@25 on 480p).
+        assertEquals(com.moncloudi.ui.TrailerDecodeProfile(1440, 810, 30), com.moncloudi.ui.decodeProfileFor(1080))
+        assertEquals(com.moncloudi.ui.TrailerDecodeProfile(1280, 720, 30), com.moncloudi.ui.decodeProfileFor(720))
+        assertEquals(com.moncloudi.ui.TrailerDecodeProfile(854, 480, 25), com.moncloudi.ui.decodeProfileFor(480))
+    }
 }

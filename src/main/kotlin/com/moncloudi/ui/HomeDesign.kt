@@ -17,6 +17,8 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.TooltipArea
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -56,7 +58,10 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -312,10 +317,12 @@ private fun ContinueCard(entry: HistoryEntry) {
     }
 }
 
-/** Big featured title at the top of the home page, rotating every 10 s (paused on hover). */
+/** Big featured title at the top of the home page, with adaptive HD trailers, playback controls and slide previews. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun HeroCarousel(api: MainAPI, items: List<SearchResponse>, height: Dp) {
     val nav = LocalNavigator.current
+    val scope = rememberCoroutineScope()
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsActiveAsState()
     var index by remember(items) { mutableIntStateOf(0) }
@@ -324,25 +331,46 @@ fun HeroCarousel(api: MainAPI, items: List<SearchResponse>, height: Dp) {
     LaunchedEffect(item.url) {
         if (details == null) details = runCatching { DetailsCache.load(api, item.url) }.getOrNull()
     }
-    // Trailer after a few seconds on the same title, like the streaming platforms: in the interface
-    // language when one exists (original version otherwise), muted unless the speaker button says so.
+    // Preload the next featured slide in background so pressing Next is instantaneous.
+    LaunchedEffect(index, items) {
+        if (items.size > 1) {
+            val nextItem = items[(index + 1) % items.size]
+            if (DetailsCache.cached(api.name, nextItem.url) == null) {
+                runCatching { DetailsCache.load(api, nextItem.url) }
+            }
+        }
+    }
+
+    // Adaptive HD trailer (1080p -> 720p -> 480p -> 360p depending on connection), with A/V sync, pause & replay.
     var trailer by remember(item.url) { mutableStateOf<Trailers.BannerStreams?>(null) }
+    var trailerPaused by remember(item.url) { mutableStateOf(false) }
+    var trailerTimeSec by remember(item.url) { mutableStateOf(0.0) }
+    var replayKey by remember(item.url) { mutableIntStateOf(0) }
+    var qualityOverride by remember { mutableStateOf<Int?>(null) } // null = Auto adaptive
+    var qualityMenuOpen by remember(item.url) { mutableStateOf(false) }
     val trailerAlpha = remember(item.url) { Animatable(0f) }
     val focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
     val allowTrailer = Store.settings.heroTrailers && focused && PlaybackManager.nowPlaying == null
-    LaunchedEffect(item.url, details, allowTrailer) {
+
+    LaunchedEffect(item.url, details, allowTrailer, replayKey) {
         val loaded = details
         if (!allowTrailer) {
             trailer = null
             return@LaunchedEffect
         }
-        if (loaded == null || trailer != null) return@LaunchedEffect
-        delay(4_000)
-        val id = runCatching { Trailers.localizedYoutubeId(loaded) }.getOrNull() ?: return@LaunchedEffect
-        // A dubbed version that does not play: the original version.
-        trailer = Trailers.bannerStreams(id)
-            ?: runCatching { Trailers.youtubeId(loaded) }.getOrNull()?.takeIf { it != id }?.let { Trailers.bannerStreams(it) }
+        if (loaded == null || (trailer != null && replayKey == 0)) return@LaunchedEffect
+        if (replayKey == 0) delay(2_800)
+        val localized = runCatching { Trailers.localizedTrailer(loaded) }.getOrNull() ?: return@LaunchedEffect
+        val (id, isDubbed) = localized
+        val resolved = Trailers.bannerStreams(id, preferredMaxHeight = qualityOverride)?.copy(dubbed = isDubbed)
+            ?: runCatching { Trailers.youtubeId(loaded) }.getOrNull()?.takeIf { it != id }?.let {
+                Trailers.bannerStreams(it, preferredMaxHeight = qualityOverride)?.copy(dubbed = false)
+            }
+        trailer = resolved
+        trailerPaused = false
+        trailerTimeSec = 0.0
     }
+
     val trailerPlaying = trailer != null
     val sound = Store.settings.heroTrailerSound
     fun goTo(i: Int) { index = ((i % items.size) + items.size) % items.size }
@@ -351,7 +379,6 @@ fun HeroCarousel(api: MainAPI, items: List<SearchResponse>, height: Dp) {
     val zoom = remember(item.url) { Animatable(1f) }
     val progress = remember(item.url) { Animatable(0f) }
     LaunchedEffect(item.url, hovered, trailerPlaying) {
-        // The trailer plays to its end before the next title.
         if (hovered || trailerPlaying) return@LaunchedEffect
         launch { zoom.animateTo(1.08f, tween(14_000, easing = LinearEasing)) }
         progress.animateTo(1f, tween(((1f - progress.value) * 10_000).toInt(), easing = LinearEasing))
@@ -367,19 +394,31 @@ fun HeroCarousel(api: MainAPI, items: List<SearchResponse>, height: Dp) {
                 placeholder = { Box(Modifier.fillMaxSize().background(CsColors.Surface)) })
         }
         trailer?.let { streams ->
-            val scope = rememberCoroutineScope()
             SilentVideo(
-                streams.video, Modifier.fillMaxSize().alpha(trailerAlpha.value),
+                url = streams.video,
+                modifier = Modifier.fillMaxSize().alpha(trailerAlpha.value),
                 audioUrl = streams.audio,
                 sound = sound,
-                onFirstFrame = { scope.launch { trailerAlpha.animateTo(1f, tween(900)) } },
+                sourceHeight = streams.height,
+                paused = trailerPaused,
+                replayKey = replayKey,
+                onFirstFrame = { scope.launch { trailerAlpha.animateTo(1f, tween(700)) } },
+                onProgress = { sec -> trailerTimeSec = sec },
+                onSmoothPlayback = { Trailers.reportSmoothPlayback(streams.height) },
+                onStallFallback = {
+                    val lower = streams.lowerThan(streams.height)
+                    if (lower != null) {
+                        Trailers.reportSlowPlayback(streams.height)
+                        trailer = lower
+                        nav.toast("Débit faible : bande-annonce passée en ${lower.height}p")
+                    }
+                },
                 onEnded = {
                     scope.launch {
-                        // Played to the end: next title. Failed to start: back to the picture.
                         val played = trailerAlpha.value > 0f
                         trailerAlpha.animateTo(0f, tween(600))
                         trailer = null
-                        if (played) index = (index + 1) % items.size
+                        if (played && !hovered && !trailerPaused) index = (index + 1) % items.size
                     }
                 },
             )
@@ -388,13 +427,31 @@ fun HeroCarousel(api: MainAPI, items: List<SearchResponse>, height: Dp) {
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to background.copy(alpha = 0.5f), 0.18f to Color.Transparent, 0.62f to Color.Transparent, 1f to background)))
 
         Column(Modifier.align(Alignment.BottomStart).padding(start = HomeInset, bottom = 64.dp).widthIn(max = 620.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(Modifier.width(4.dp).height(16.dp).background(CsColors.Primary))
                 Text(
                     listOfNotNull(typeLabel(response?.type ?: item.type), api.name.uppercase()).joinToString("   ·   "),
                     style = MaterialTheme.typography.labelMedium, color = SoftWhite,
-                    letterSpacing = 0.22.em, modifier = Modifier.padding(start = 10.dp),
+                    letterSpacing = 0.22.em,
                 )
+                if (trailerPlaying && trailerAlpha.value > 0.1f) {
+                    val cur = trailer
+                    val langTag = if (cur?.dubbed == true) "VF" else "VO"
+                    val timeLabel = cur?.durationSeconds?.let { dur ->
+                        " · ${formatHeroTime(trailerTimeSec)} / ${formatHeroTime(dur)}"
+                    }.orEmpty()
+                    Text(
+                        (if (trailerPaused) "PAUSE" else "BANDE-ANNONCE $langTag") + " · ${cur?.height ?: 720}p$timeLabel",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color.Black.copy(alpha = 0.55f))
+                            .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                }
             }
             Spacer(Modifier.height(14.dp))
             val logo = response?.logoUrl
@@ -463,38 +520,144 @@ fun HeroCarousel(api: MainAPI, items: List<SearchResponse>, height: Dp) {
             }
         }
 
-        // Sound of the trailer, previous / next title, and one indicator per title (the current one
-        // fills up). Each indicator has a large click area around its thin bar.
+        // Bottom-right controls: trailer playback (pause, replay, sound, adaptive quality, fullscreen) + carousel navigation.
         Row(
             Modifier.align(Alignment.BottomEnd).padding(end = HomeInset, bottom = 60.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (trailerPlaying) {
-                HeroRoundButton(if (sound) AppIcons.VolumeUp else AppIcons.VolumeOff, if (sound) "Couper le son" else "Activer le son") {
+            val activeTrailer = trailer
+            if (activeTrailer != null) {
+                HeroRoundButton(
+                    if (trailerPaused) Icons.Default.PlayArrow else AppIcons.Pause,
+                    if (trailerPaused) "Reprendre la bande-annonce" else "Mettre en pause",
+                ) { trailerPaused = !trailerPaused }
+
+                HeroRoundButton(Icons.Default.Refresh, "Rejouer depuis le début") {
+                    trailerPaused = false
+                    trailerTimeSec = 0.0
+                    replayKey++
+                }
+
+                HeroRoundButton(
+                    if (sound) AppIcons.VolumeUp else AppIcons.VolumeOff,
+                    if (sound) "Couper le son" else "Activer le son",
+                ) {
                     Store.updateSettings { it.copy(heroTrailerSound = !it.heroTrailerSound) }
                 }
-                Spacer(Modifier.width(6.dp))
+
+                // Adaptive quality badge + manual selector (Auto / 1080p / 720p / 480p / 360p)
+                val heights = activeTrailer.availableHeights()
+                if (heights.isNotEmpty()) {
+                    Box {
+                        val pillLabel = if (qualityOverride == null) "Auto · ${activeTrailer.height}p" else "${activeTrailer.height}p"
+                        Box(
+                            Modifier
+                                .height(40.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .border(1.5.dp, Color.White.copy(alpha = 0.6f), RoundedCornerShape(20.dp))
+                                .background(Color.Black.copy(alpha = 0.42f))
+                                .clickable { qualityMenuOpen = true }
+                                .padding(horizontal = 12.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(pillLabel, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                        }
+                        DropdownMenu(expanded = qualityMenuOpen, onDismissRequest = { qualityMenuOpen = false }) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        "Auto (adaptatif)",
+                                        fontWeight = if (qualityOverride == null) FontWeight.Bold else null,
+                                        color = if (qualityOverride == null) CsColors.Primary else Color.White,
+                                    )
+                                },
+                                onClick = {
+                                    qualityOverride = null
+                                    qualityMenuOpen = false
+                                    trailer = activeTrailer.selectMaxHeight(Trailers.adaptiveMaxHeight)
+                                },
+                            )
+                            heights.forEach { h ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "${h}p" + if (h >= 1080) " (Full HD)" else if (h >= 720) " (HD)" else "",
+                                            fontWeight = if (qualityOverride == h) FontWeight.Bold else null,
+                                            color = if (qualityOverride == h) CsColors.Primary else Color.White,
+                                        )
+                                    },
+                                    onClick = {
+                                        qualityOverride = h
+                                        qualityMenuOpen = false
+                                        trailer = activeTrailer.selectMaxHeight(h)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                activeTrailer.youtubeId?.let { ytId ->
+                    HeroRoundButton(AppIcons.OpenInFull, "Voir la bande-annonce en plein écran") {
+                        trailerPaused = true
+                        scope.launch {
+                            Trailers.ytDlpOrDownload()
+                            runCatching {
+                                com.moncloudi.player.ExternalPlayer.playTrailer(
+                                    Trailers.youtubeUrl(ytId),
+                                    "${item.name} · Bande-annonce",
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.width(4.dp))
             }
+
             if (items.size > 1) HeroRoundButton(AppIcons.SkipPrevious, "Titre précédent") { goTo(index - 1) }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 items.indices.forEach { i ->
                     val current = i == index % items.size
                     val dotInteraction = remember { MutableInteractionSource() }
                     val dotHovered by dotInteraction.collectIsActiveAsState()
-                    Box(
-                        Modifier.width(44.dp).height(36.dp).clip(RoundedCornerShape(6.dp))
-                            .hoverable(dotInteraction).clickable(dotInteraction, indication = null) { goTo(i) },
-                        contentAlignment = Alignment.Center,
+                    val activeFill = if (current && activeTrailer != null && (activeTrailer.durationSeconds ?: 0.0) > 0.0) {
+                        (trailerTimeSec / activeTrailer.durationSeconds!!).toFloat().coerceIn(0f, 1f)
+                    } else if (current) {
+                        progress.value
+                    } else if (i < index % items.size) {
+                        1f
+                    } else {
+                        0f
+                    }
+                    TooltipArea(
+                        tooltip = {
+                            Text(
+                                items[i].name.replace(Regex("\\s*\\[(VF|VOSTFR)]"), ""),
+                                fontSize = 12.sp,
+                                color = Color.White,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(CsColors.SurfaceHigh)
+                                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                            )
+                        },
+                        delayMillis = 200,
                     ) {
                         Box(
-                            Modifier.width(34.dp).height(if (dotHovered || current) 6.dp else 4.dp).clip(RoundedCornerShape(3.dp))
-                                .background(Color.White.copy(alpha = if (dotHovered) 0.55f else 0.3f))
+                            Modifier.width(40.dp).height(36.dp).clip(RoundedCornerShape(6.dp))
+                                .hoverable(dotInteraction).clickable(dotInteraction, indication = null) { goTo(i) },
+                            contentAlignment = Alignment.Center,
                         ) {
                             Box(
-                                Modifier.fillMaxHeight().fillMaxWidth(if (current) progress.value else if (i < index % items.size) 1f else 0f)
-                                    .background(Color.White)
-                            )
+                                Modifier.width(30.dp).height(if (dotHovered || current) 6.dp else 4.dp).clip(RoundedCornerShape(3.dp))
+                                    .background(Color.White.copy(alpha = if (dotHovered) 0.55f else 0.3f)),
+                            ) {
+                                Box(
+                                    Modifier.fillMaxHeight().fillMaxWidth(activeFill).background(Color.White),
+                                )
+                            }
                         }
                     }
                 }
@@ -502,6 +665,11 @@ fun HeroCarousel(api: MainAPI, items: List<SearchResponse>, height: Dp) {
             if (items.size > 1) HeroRoundButton(AppIcons.SkipNext, "Titre suivant") { goTo(index + 1) }
         }
     }
+}
+
+private fun formatHeroTime(seconds: Double): String {
+    val total = seconds.toInt().coerceAtLeast(0)
+    return "%d:%02d".format(total / 60, total % 60)
 }
 
 /** Round translucent button of the banner (sound, previous, next). */

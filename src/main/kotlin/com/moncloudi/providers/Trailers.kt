@@ -125,7 +125,11 @@ object Trailers {
      * Trailer in the interface language when one is found (TMDB with a key, otherwise a checked
      * YouTube search), else the original version ([youtubeId]).
      */
-    suspend fun localizedYoutubeId(response: LoadResponse, language: String = com.moncloudi.core.Store.settings.language): String? {
+    suspend fun localizedYoutubeId(response: LoadResponse, language: String = com.moncloudi.core.Store.settings.language): String? =
+        localizedTrailer(response, language)?.first
+
+    /** Same as [localizedYoutubeId], also reporting whether the trailer is dubbed in [language]. */
+    suspend fun localizedTrailer(response: LoadResponse, language: String = com.moncloudi.core.Store.settings.language): Pair<String, Boolean>? {
         val hints = languageHints[language]
         if (hints != null) {
             val key = "$language:" + Recommender.normalizedTitle(response.name) + "|" + (response.year ?: "")
@@ -138,9 +142,9 @@ object Trailers {
                 Logger.info("Bande-annonce ($language) introuvable pour ${response.name} : ${t.message}")
                 ""
             }
-            if (found.isNotEmpty()) return found
+            if (found.isNotEmpty()) return found to true
         }
-        return youtubeId(response)
+        return youtubeId(response)?.let { it to false }
     }
 
     private suspend fun tmdbLocalized(response: LoadResponse, hints: LanguageHints): String? {
@@ -197,30 +201,201 @@ object Trailers {
         return runCatching { OnDemand.ensure(OnDemand.Tool.YTDLP).path }.onFailure { Logger.info("yt-dlp : ${it.message}") }.getOrNull()
     }
 
-    /** Streams of a trailer for the home banner: the picture, and its sound played aside when wanted. */
-    data class BannerStreams(val video: String, val audio: String?)
+    /** One adaptive video quality tier available for a trailer. */
+    data class VideoVariant(
+        val height: Int,
+        val bitrateKbps: Int,
+        val url: String,
+        val hasAudio: Boolean = false,
+    )
 
-    /** Direct streams (720p at most) of a YouTube trailer, for the home banner. */
-    suspend fun bannerStreams(youtubeId: String): BannerStreams? = withContext(Dispatchers.IO) {
-        synchronized(streams) { streams[youtubeId] }?.takeIf { System.currentTimeMillis() - it.second < 3600_000L }?.let { return@withContext it.first }
-        val ytDlp = ytDlpOrDownload() ?: return@withContext null
-        // Separate video and audio (two URLs), or one file with both (one URL, used for both).
-        val process = ProcessBuilder(
-            ytDlp, "-g", "--no-warnings", "--no-playlist",
-            "-f", "bv*[height<=720][vcodec^=avc1]+ba[ext=m4a]/bv*[height<=720]+ba/b[height<=720]/b",
-            youtubeUrl(youtubeId),
-        ).redirectError(ProcessBuilder.Redirect.DISCARD).start()
-        // The output is a couple of URLs: it fits in the pipe buffer, so wait first (with a timeout).
-        if (!process.waitFor(45, TimeUnit.SECONDS)) {
-            process.destroyForcibly()
-            return@withContext null
+    /** Streams of a trailer for the home banner: adaptive video tiers, separate audio, and duration. */
+    data class BannerStreams(
+        val video: String,
+        val audio: String?,
+        val height: Int = 720,
+        val durationSeconds: Double? = null,
+        val variants: List<VideoVariant> = emptyList(),
+        val youtubeId: String? = null,
+        val dubbed: Boolean = false,
+    ) {
+        /** Picks the highest available tier up to [maxHeight] (or lowest available if all exceed it). */
+        fun selectMaxHeight(maxHeight: Int): BannerStreams {
+            if (variants.isEmpty()) return this
+            val chosen = variants.filter { it.height <= maxHeight }.maxByOrNull { it.height }
+                ?: variants.minByOrNull { it.height }
+                ?: return this
+            return copy(
+                video = chosen.url,
+                height = chosen.height,
+                audio = audio ?: if (chosen.hasAudio) chosen.url else null,
+            )
         }
-        val urls = process.inputStream.bufferedReader().readText().lineSequence().map { it.trim() }.filter { it.startsWith("http") }.toList()
-        if (urls.isEmpty()) {
+
+        /** Next lower quality tier for automatic slow-connection fallback, or null if already at lowest. */
+        fun lowerThan(currentHeight: Int): BannerStreams? {
+            val lower = variants.filter { it.height < currentHeight }.maxByOrNull { it.height } ?: return null
+            return copy(
+                video = lower.url,
+                height = lower.height,
+                audio = audio ?: if (lower.hasAudio) lower.url else null,
+            )
+        }
+
+        /** Available height options for the banner quality picker (highest first). */
+        fun availableHeights(): List<Int> = variants.map { it.height }.distinct().sortedDescending()
+    }
+
+    /**
+     * Adaptive quality cap (1080 -> 720 -> 480 -> 360) automatically stepped down on slow connections
+     * so trailers always start and play smoothly, and stepped back up when playback is rock-solid.
+     */
+    @Volatile
+    var adaptiveMaxHeight: Int = 1080
+        internal set
+
+    fun reportSlowPlayback(currentHeight: Int): Int? {
+        val next = listOf(1080, 720, 480, 360).firstOrNull { it < currentHeight } ?: return null
+        adaptiveMaxHeight = minOf(adaptiveMaxHeight, next)
+        Logger.info("Bande-annonce : débit faible détecté, bascule automatique en ${next}p")
+        return next
+    }
+
+    fun reportSmoothPlayback(currentHeight: Int) {
+        if (currentHeight >= adaptiveMaxHeight && adaptiveMaxHeight < 1080) {
+            adaptiveMaxHeight = when {
+                adaptiveMaxHeight < 480 -> 480
+                adaptiveMaxHeight < 720 -> 720
+                else -> 1080
+            }
+        }
+    }
+
+    /** Parses all adaptive HTTPS video tiers (1080p/720p/480p/360p) + best audio from `yt-dlp -J` JSON. */
+    internal fun parseJsonFormats(root: com.fasterxml.jackson.databind.JsonNode, youtubeId: String): BannerStreams? {
+        val formats = root.path("formats").toList()
+        if (formats.isEmpty()) return null
+        val duration = root.path("duration").asDouble(0.0).takeIf { it > 0.0 }
+
+        fun bucketOf(height: Int): Int = when {
+            height >= 900 -> 1080
+            height >= 640 -> 720
+            height >= 420 -> 480
+            else -> 360
+        }
+
+        fun codecRank(vcodec: String): Int = when {
+            vcodec.startsWith("avc1") -> 3 // H.264: fast decode everywhere
+            vcodec.startsWith("vp9") || vcodec.startsWith("vp09") -> 2
+            else -> 1
+        }
+
+        val httpFormats = formats.filter { f ->
+            val url = f.path("url").asText()
+            val proto = f.path("protocol").asText().lowercase()
+            url.startsWith("http") && (proto.isEmpty() || proto == "https" || proto == "http")
+        }
+
+        val bestAudio = httpFormats
+            .filter { it.path("vcodec").asText("none") == "none" && it.path("acodec").asText("none") != "none" }
+            .sortedWith(
+                compareByDescending<com.fasterxml.jackson.databind.JsonNode> {
+                    val ext = it.path("ext").asText().lowercase()
+                    val acodec = it.path("acodec").asText().lowercase()
+                    when {
+                        ext == "m4a" || acodec.startsWith("mp4a") -> 3
+                        acodec.startsWith("opus") -> 2
+                        else -> 1
+                    }
+                }.thenByDescending { it.path("abr").asDouble(it.path("tbr").asDouble(0.0)) },
+            )
+            .firstOrNull()?.path("url")?.asText()
+
+        val videoCandidates = httpFormats.filter { f ->
+            val vc = f.path("vcodec").asText("none")
+            val h = f.path("height").asInt(0)
+            vc != "none" && h in 240..1080
+        }
+
+        val variants = videoCandidates
+            .groupBy { bucketOf(it.path("height").asInt()) }
+            .mapNotNull { (bucket, group) ->
+                val chosen = group.sortedWith(
+                    compareByDescending<com.fasterxml.jackson.databind.JsonNode> { codecRank(it.path("vcodec").asText()) }
+                        .thenByDescending { it.path("height").asInt(0) }
+                        .thenByDescending { it.path("tbr").asDouble(0.0) },
+                ).firstOrNull() ?: return@mapNotNull null
+                VideoVariant(
+                    height = bucket,
+                    bitrateKbps = chosen.path("tbr").asInt(0),
+                    url = chosen.path("url").asText(),
+                    hasAudio = chosen.path("acodec").asText("none") != "none",
+                )
+            }
+            .sortedByDescending { it.height }
+
+        if (variants.isEmpty()) return null
+        val top = variants.first()
+        return BannerStreams(
+            video = top.url,
+            audio = bestAudio ?: if (top.hasAudio) top.url else null,
+            height = top.height,
+            durationSeconds = duration,
+            variants = variants,
+            youtubeId = youtubeId,
+        )
+    }
+
+    /** Direct adaptive streams (up to 1080p, auto-scaling down to 360p on slow connections) for the home banner. */
+    suspend fun bannerStreams(youtubeId: String, preferredMaxHeight: Int? = null): BannerStreams? = withContext(Dispatchers.IO) {
+        val targetHeight = preferredMaxHeight ?: adaptiveMaxHeight
+        synchronized(streams) { streams[youtubeId] }
+            ?.takeIf { System.currentTimeMillis() - it.second < 3600_000L }
+            ?.let { return@withContext it.first.selectMaxHeight(targetHeight) }
+        val ytDlp = ytDlpOrDownload() ?: return@withContext null
+
+        // Single `-J` call returns all quality tiers (1080p/720p/480p/360p) + best audio + duration.
+        val parsed = runCatching {
+            val process = ProcessBuilder(
+                ytDlp, "-J", "--no-warnings", "--no-playlist", "--skip-download",
+                youtubeUrl(youtubeId),
+            ).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+            val out = process.inputStream.bufferedReader().readText()
+            if (!process.waitFor(45, TimeUnit.SECONDS)) {
+                process.destroyForcibly()
+                null
+            } else {
+                out.takeIf { it.startsWith("{") }?.let { parseJsonFormats(mapper.readTree(it), youtubeId) }
+            }
+        }.getOrNull()
+
+        val result = parsed ?: fallbackDirectStreams(ytDlp, youtubeId, targetHeight)
+        if (result == null) {
             Logger.info("yt-dlp n'a pas trouvé la bande-annonce $youtubeId")
             return@withContext null
         }
-        BannerStreams(urls[0], urls.getOrNull(1) ?: urls[0])
-            .also { synchronized(streams) { streams[youtubeId] = it to System.currentTimeMillis() } }
+        synchronized(streams) { streams[youtubeId] = result to System.currentTimeMillis() }
+        result.selectMaxHeight(targetHeight)
+    }
+
+    private fun fallbackDirectStreams(ytDlp: String, youtubeId: String, maxHeight: Int): BannerStreams? {
+        val process = ProcessBuilder(
+            ytDlp, "-g", "--no-warnings", "--no-playlist",
+            "-f", "bv*[height<=$maxHeight][vcodec^=avc1]+ba[ext=m4a]/bv*[height<=$maxHeight]+ba/b[height<=$maxHeight]/b",
+            youtubeUrl(youtubeId),
+        ).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+        if (!process.waitFor(45, TimeUnit.SECONDS)) {
+            process.destroyForcibly()
+            return null
+        }
+        val urls = process.inputStream.bufferedReader().readText().lineSequence().map { it.trim() }.filter { it.startsWith("http") }.toList()
+        if (urls.isEmpty()) return null
+        return BannerStreams(
+            video = urls[0],
+            audio = urls.getOrNull(1) ?: urls[0],
+            height = maxHeight,
+            variants = listOf(VideoVariant(maxHeight, 0, urls[0], urls.size == 1)),
+            youtubeId = youtubeId,
+        )
     }
 }
