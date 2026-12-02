@@ -127,4 +127,64 @@ class IptvProviderTest {
         val series = assertIs<TvSeriesLoadResponse>(provider.load(provider.search("ma série").single().url))
         assertEquals(listOf(1, 2), series.episodes.map { it.episode })
     }
+
+    @Test
+    fun xtreamArrayEpisodesSkipDisabledEndpointsAndDynamicKidsFilter() = runBlocking {
+        val actionsCalled = mutableListOf<String>()
+        val extraServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val extraBase = "http://127.0.0.1:${extraServer.address.port}"
+        extraServer.createContext("/") { exchange ->
+            val action = Regex("action=([a-z_]+)").find(exchange.requestURI.rawQuery.orEmpty())?.groupValues?.get(1)
+            if (action != null) actionsCalled += action
+            val body = when (action) {
+                "get_live_categories" -> """[{"category_id":"1","category_name":"France"},{"category_id":"2","category_name":"Adults 18+"}]"""
+                "get_live_streams" -> """[{"stream_id":10,"name":"TF1","category_id":"1"},{"stream_id":11,"name":"AdultCh","category_id":"2"}]"""
+                "get_series_categories" -> """[{"category_id":"3","category_name":"Séries"}]"""
+                "get_series" -> """[{"series_id":99,"name":"ArraySeries","category_id":"3"}]"""
+                // Real-world Xtream quirk: episodes as JSON array & backdrop_path as plain String & unsorted episodes.
+                "get_series_info" -> """{"info":{"name":"ArraySeries","backdrop_path":"http://img/bg.jpg"},"episodes":[[{"id":"202","episode_num":2,"title":"Ep 2","container_extension":"mkv","season":1,"info":{}},{"id":"201","episode_num":1,"title":"Ep 1","container_extension":"mkv","season":1,"info":{}}]]}"""
+                else -> """{"user_info":{"auth":1}}"""
+            }.toByteArray()
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        extraServer.start()
+        try {
+            // Disabled showMovies must NOT fetch get_vod_streams or get_vod_categories!
+            val provider = IptvProvider(
+                IptvAccount("x2", "Custom", IptvType.XTREAM, extraBase, "u", "p", showLive = true, showMovies = false, showSeries = true),
+            )
+            provider.prepare()
+            assertTrue("get_vod_streams" !in actionsCalled && "get_vod_categories" !in actionsCalled)
+
+            // Array-shaped episodes are parsed and sorted properly; String backdrop_path is kept.
+            val seriesSearch = provider.search("ArraySeries").single()
+            val loaded = assertIs<TvSeriesLoadResponse>(provider.load(seriesSearch.url))
+            assertEquals("http://img/bg.jpg", loaded.backgroundPosterUrl)
+            assertEquals(listOf(1, 2), loaded.episodes.map { it.episode })
+
+            // Dynamic NSFW filtering when switching between adult & kids profiles without stale catalog cache.
+            val prevSettings = com.moncloudi.core.Store.settings
+            try {
+                com.moncloudi.core.Store.updateSettings {
+                    it.copy(
+                        nsfw = true,
+                        profiles = listOf(
+                            com.moncloudi.core.Profile(id = "default", name = "Adulte", kids = false),
+                            com.moncloudi.core.Profile(id = "kids", name = "Enfant", kids = true),
+                        ),
+                        currentProfile = "default",
+                    )
+                }
+                assertTrue(provider.search("AdultCh").isNotEmpty())
+                com.moncloudi.core.Store.switchProfile("kids")
+                assertTrue(provider.search("AdultCh").isEmpty(), "Le profil enfant doit masquer immédiatement les catégories adultes IPTV")
+                assertTrue(provider.mainPage.none { "18+" in it.name })
+            } finally {
+                com.moncloudi.core.Store.updateSettings { prevSettings }
+            }
+        } finally {
+            extraServer.stop(0)
+        }
+    }
 }

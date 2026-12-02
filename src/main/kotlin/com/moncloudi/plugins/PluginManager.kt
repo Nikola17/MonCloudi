@@ -201,11 +201,14 @@ object PluginManager {
         runCatching { plugin.instance.beforeUnload() }
         val path = plugin.file.absolutePath
         val providers = synchronized(APIHolder.allProviders) {
-            APIHolder.allProviders.filter { it.sourcePlugin == path }
+            val matching = APIHolder.allProviders.filter { it.sourcePlugin == path }
+            APIHolder.allProviders.removeAll(matching.toSet())
+            matching
         }
         providers.forEach { APIHolder.removePluginMapping(it) }
-        APIHolder.allProviders.removeAll(providers.toSet())
-        extractorApis.removeAll(extractorApis.filter { it.sourcePlugin == path }.toSet())
+        synchronized(extractorApis) {
+            extractorApis.removeAll(extractorApis.filter { it.sourcePlugin == path }.toSet())
+        }
         runCatching { plugin.loader.close() }
         revision++
     }

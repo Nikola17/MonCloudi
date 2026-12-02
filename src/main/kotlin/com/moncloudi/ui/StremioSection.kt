@@ -65,9 +65,15 @@ fun StremioAddonsSection() {
         scope.launch {
             try {
                 val addon = withContext(Dispatchers.IO) { StremioAddon.fetch(manifestUrl) }
-                if (addons.none { it.manifestUrl == addon.manifestUrl }) save(addons + StremioAddonEntry(addon.manifestUrl, addon.name))
+                val latest = Store.settings.stremioAddons
+                if (latest.none { it.manifestUrl.equals(addon.manifestUrl, ignoreCase = true) }) {
+                    save(latest + StremioAddonEntry(addon.manifestUrl, addon.name))
+                    nav.toast("Addon « ${addon.name} » ajouté")
+                } else {
+                    busy = false
+                    nav.toast("Addon « ${addon.name} » déjà installé")
+                }
                 url = ""
-                nav.toast("Addon « ${addon.name} » ajouté")
             } catch (t: Throwable) {
                 nav.toast("Addon invalide : ${t.message}")
                 busy = false

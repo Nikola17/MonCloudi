@@ -36,6 +36,8 @@ import kotlinx.coroutines.coroutineScope
 class StremioAddon(val manifestUrl: String, val manifest: JsonNode) {
     val base = manifestUrl.substringBefore("/manifest.json").trimEnd('/')
     val id: String = manifest.str("id") ?: manifestUrl
+    /** Unique key per configured addon instance (two configs of the same addon share [id]). */
+    val key: String = "$id#${Integer.toHexString(manifestUrl.hashCode())}"
     val name: String = manifest.str("name") ?: id
     /** "The Movie Database Addon": its search catalog answers even when its configuration hides it. */
     val isTmdb: Boolean get() = id == "tmdb-addon"
@@ -44,13 +46,15 @@ class StremioAddon(val manifestUrl: String, val manifest: JsonNode) {
         if (it.isTextual) it.asText() to null else (it.str("name") ?: "") to it
     }
 
-    /** Whether the addon answers [resource] requests for this type/id (types and id prefixes are optional). */
+    /** Whether the addon answers [resource] requests for this type/id (multiple resource entries supported). */
     fun supports(resource: String, type: String, id: String): Boolean {
-        val entry = resources.firstOrNull { it.first == resource } ?: return false
-        val node = entry.second
-        val types = (node?.get("types") ?: manifest.get("types")).items().map { it.asText() }
-        val prefixes = (node?.get("idPrefixes") ?: manifest.get("idPrefixes")).items().map { it.asText() }
-        return (types.isEmpty() || type in types) && (prefixes.isEmpty() || prefixes.any { id.startsWith(it) })
+        val entries = resources.filter { it.first == resource }
+        if (entries.isEmpty()) return false
+        return entries.any { (_, node) ->
+            val types = (node?.get("types") ?: manifest.get("types")).items().map { it.asText() }
+            val prefixes = (node?.get("idPrefixes") ?: manifest.get("idPrefixes")).items().map { it.asText() }
+            (types.isEmpty() || type in types) && (prefixes.isEmpty() || prefixes.any { id.startsWith(it) })
+        }
     }
 
     data class Catalog(
@@ -98,10 +102,15 @@ class StremioProvider(
     override val hasMainPage = true
     override val supportedTypes = setOf(TvType.Movie, TvType.TvSeries, TvType.Live, TvType.Anime)
 
-    override val mainPage: List<MainPageData> = addons.flatMap { addon ->
-        addon.catalogs.filter { !it.requiresExtra }.map { cat ->
-            val label = if (addons.size > 1) "${cat.name} · ${typeLabel(cat.type)} (${addon.name})" else "${cat.name} · ${typeLabel(cat.type)}"
-            MainPageData(label, "${addon.id}|${cat.type}|${cat.id}", false)
+    override val mainPage: List<MainPageData> = run {
+        val seen = HashSet<Triple<String, String, String>>()
+        addons.flatMap { addon ->
+            addon.catalogs.filter { !it.requiresExtra }.mapNotNull { cat ->
+                // Avoid duplicate home rows when two configs of the same addon expose the same catalog id.
+                if (!seen.add(Triple(addon.id, cat.type, cat.id))) return@mapNotNull null
+                val label = if (addons.size > 1) "${cat.name} · ${typeLabel(cat.type)} (${addon.name})" else "${cat.name} · ${typeLabel(cat.type)}"
+                MainPageData(label, "${addon.key}|${cat.type}|${cat.id}", false)
+            }
         }
     }
 
@@ -121,7 +130,11 @@ class StremioProvider(
         else -> TvType.Others
     }
 
-    private fun addon(id: String) = addons.firstOrNull { it.id == id } ?: searchOnly.firstOrNull { it.id == id }
+    private fun addon(keyOrId: String) =
+        addons.firstOrNull { it.key == keyOrId }
+            ?: searchOnly.firstOrNull { it.key == keyOrId }
+            ?: addons.firstOrNull { it.id == keyOrId }
+            ?: searchOnly.firstOrNull { it.id == keyOrId }
 
     /** Whether one of the addons gives streams of [type] ("movie", "series") for IMDb ids: a catalog alone has no video. */
     fun canStream(type: String) = addons.any { it.supports("stream", type, "tt0000000") }
@@ -130,7 +143,7 @@ class StremioProvider(
         val id = str("id") ?: return null
         val type = str("type") ?: "movie"
         val title = str("name") ?: return null
-        val url = "stremio://$type/${IptvProvider.enc(id)}?addon=${IptvProvider.enc(source.id)}"
+        val url = "stremio://$type/${IptvProvider.enc(id)}?addon=${IptvProvider.enc(source.key)}"
         val rating = double("imdbRating")?.takeIf { it > 0 }?.let { Score.from10(it) }
         val year = str("releaseInfo")?.take(4)?.toIntOrNull()
         return when (tvType(type)) {
@@ -145,10 +158,11 @@ class StremioProvider(
     }
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
-        val (addonId, type, catalogId) = request.data.split("|", limit = 3)
-        val source = addon(addonId) ?: error("Addon introuvable")
+        val (addonKey, type, catalogId) = request.data.split("|", limit = 3)
+        val source = addon(addonKey) ?: error("Addon introuvable")
         val skip = (page - 1) * 100
-        val path = if (skip > 0) "catalog/$type/$catalogId/skip=$skip.json" else "catalog/$type/$catalogId.json"
+        val encCat = IptvProvider.pathEnc(catalogId)
+        val path = if (skip > 0) "catalog/$type/$encCat/skip=$skip.json" else "catalog/$type/$encCat.json"
         val metas = source.get(path).get("metas").items()
         return newHomePageResponse(
             HomePageList(request.name, metas.mapNotNull { it.toSearchResponse(source) }, false),
@@ -165,8 +179,15 @@ class StremioProvider(
      * titles in the configured language); then Cinemeta, which the Stremio app always has.
      */
     private fun searchCatalogs(): List<SearchCatalog> {
-        val declared = addons.flatMap { addon -> addon.catalogs.filter { it.searchable }.map { SearchCatalog(addon, it.type, it.id) } }
+        val seen = HashSet<Triple<String, String, String>>()
+        val declared = addons.flatMap { addon ->
+            addon.catalogs.filter { it.searchable }.mapNotNull { cat ->
+                if (!seen.add(Triple(addon.id, cat.type, cat.id))) return@mapNotNull null
+                SearchCatalog(addon, cat.type, cat.id)
+            }
+        }
         val tmdb = addons.filter { it.isTmdb && it.catalogs.none { cat -> cat.searchable } }
+            .distinctBy { it.id }
             .flatMap { addon -> listOf("movie", "series").map { SearchCatalog(addon, it, "tmdb.search") } }
         val cinemeta = searchOnly.flatMap { addon -> addon.catalogs.filter { it.searchable }.map { SearchCatalog(addon, it.type, it.id) } }
         return declared + tmdb + cinemeta
@@ -175,13 +196,19 @@ class StremioProvider(
     override suspend fun search(query: String): List<SearchResponse> = coroutineScope {
         val answers = searchCatalogs().map { cat ->
             async {
-                val path = "catalog/${cat.type}/${cat.id}/search=${IptvProvider.pathEnc(query)}.json"
+                val path = "catalog/${cat.type}/${IptvProvider.pathEnc(cat.id)}/search=${IptvProvider.pathEnc(query)}.json"
                 // Some addons (French Stream) answer an empty list to the first search of a title
                 // while they look it up, then the results: asked again a moment later.
                 var metas = emptyList<JsonNode>()
                 for (wait in SEARCH_RETRIES_MS) {
                     if (wait > 0) kotlinx.coroutines.delay(wait)
-                    metas = runCatching { cat.addon.get(path).get("metas").items() }.getOrDefault(emptyList())
+                    metas = try {
+                        cat.addon.get(path).get("metas").items()
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        emptyList()
+                    }
                     if (metas.isNotEmpty()) break
                 }
                 cat to metas
@@ -210,7 +237,13 @@ class StremioProvider(
         val preferred = addon(IptvProvider.dec(url.substringAfter("addon=", "")))
         val sources = listOfNotNull(preferred) + (addons + searchOnly).filter { it != preferred }
         val meta = sources.filter { it.supports("meta", type, id) }.firstNotNullOfOrNull { addon ->
-            runCatching { addon.get("meta/$type/${IptvProvider.enc(id)}.json").get("meta") }.getOrNull()?.takeIf { !it.isNull }
+            try {
+                addon.get("meta/$type/${IptvProvider.pathEnc(id)}.json").get("meta")?.takeIf { !it.isNull }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
         } ?: error("Aucun addon ne fournit la fiche de ce titre (ajoutez Cinemeta).")
 
         val title = meta.str("name") ?: id
@@ -237,10 +270,13 @@ class StremioProvider(
                 val episodes = videos.sortedWith(compareBy({ it.int("season") ?: 0 }, { it.int("episode") ?: it.int("number") ?: 0 }))
                     .filter { (it.int("season") ?: 1) > 0 } // season 0 = specials
                     .map { video ->
-                        newEpisode("$type|${video.str("id")}", {
+                        val epSeason = video.int("season")
+                        val epNumber = video.int("episode") ?: video.int("number")
+                        val epId = episodeStreamId(meta, video.str("id").orEmpty(), epSeason, epNumber)
+                        newEpisode("$type|$epId", {
                             name = video.str("name") ?: video.str("title")
-                            season = video.int("season")
-                            episode = video.int("episode") ?: video.int("number")
+                            season = epSeason
+                            episode = epNumber
                             posterUrl = video.str("thumbnail")
                             this.description = video.str("overview") ?: video.str("description")
                         }, false)
@@ -258,15 +294,27 @@ class StremioProvider(
     private fun streamId(meta: JsonNode, id: String): String =
         meta.str("imdb_id")?.takeIf { !id.startsWith("tt") && Regex("tt\\d+").matches(it) } ?: id
 
+    /** Episode id for stream addons: converts `tmdb:123:1:2` / `fs:123:1:2` to `tt1234567:1:2` when `imdb_id` is known. */
+    internal fun episodeStreamId(meta: JsonNode, videoId: String, season: Int?, episode: Int?): String {
+        if (videoId.startsWith("tt")) return videoId
+        val imdb = meta.str("imdb_id")?.takeIf { Regex("tt\\d+").matches(it) }
+        if (imdb != null && season != null && episode != null) return "$imdb:$season:$episode"
+        return videoId.ifBlank { listOfNotNull(imdb, season, episode).joinToString(":") }
+    }
+
     /** Titles of the same genre from a catalog that can filter by genre (e.g. Cinemeta). */
     private suspend fun similar(type: String, id: String, genres: List<String>, preferred: StremioAddon?): List<SearchResponse> {
         val genre = genres.firstOrNull() ?: return emptyList()
         val sources = listOfNotNull(preferred) + addons.filter { it != preferred }
         for (addon in sources) {
             val catalog = addon.catalogs.firstOrNull { it.type == type && it.genres } ?: continue
-            val metas = runCatching {
-                addon.get("catalog/$type/${catalog.id}/genre=${IptvProvider.enc(genre)}.json").get("metas").items()
-            }.getOrNull() ?: continue
+            val metas = try {
+                addon.get("catalog/$type/${IptvProvider.pathEnc(catalog.id)}/genre=${IptvProvider.pathEnc(genre)}.json").get("metas").items()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            } ?: continue
             return metas.filter { it.str("id") != id }.take(20).mapNotNull { it.toSearchResponse(addon) }
         }
         return emptyList()
@@ -280,23 +328,31 @@ class StremioProvider(
     ): Boolean = coroutineScope {
         val type = data.substringBefore("|")
         val id = data.substringAfter("|")
-        val encodedId = IptvProvider.enc(id)
+        val encodedId = IptvProvider.pathEnc(id)
         val subtitleJobs = addons.filter { it.supports("subtitles", type, id) }.map { addon ->
             async {
-                runCatching {
+                try {
                     addon.get("subtitles/$type/$encodedId.json").get("subtitles").items().forEach { sub ->
                         val url = sub.str("url") ?: return@forEach
                         subtitleCallback(newSubtitleFile(sub.str("lang") ?: "?", url))
                     }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
                 }
             }
         }
         val streamJobs = addons.filter { it.supports("stream", type, id) }.map { addon ->
             async {
-                runCatching { addon.get("stream/$type/$encodedId.json").get("streams").items() }
-                    .onFailure { Logger.error("Stremio ${addon.name} : flux indisponibles", it) }
-                    .getOrDefault(emptyList())
-                    .forEach { stream -> emitStream(addon, stream, subtitleCallback, callback) }
+                val streams = try {
+                    addon.get("stream/$type/$encodedId.json").get("streams").items()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    Logger.error("Stremio ${addon.name} : flux indisponibles", t)
+                    emptyList()
+                }
+                streams.forEach { stream -> emitStream(addon, stream, subtitleCallback, callback) }
             }
         }
         (subtitleJobs + streamJobs).awaitAll()
@@ -311,9 +367,11 @@ class StremioProvider(
     ) {
         val label = listOfNotNull(stream.str("name"), stream.str("title") ?: stream.str("description"))
             .joinToString(" · ").replace('\n', ' ').take(120)
-        val text = label.lowercase()
+        val filename = stream.get("behaviorHints")?.str("filename").orEmpty()
+        val text = "$label $filename".lowercase()
         val quality = when {
-            "2160" in text || "4k" in text -> Qualities.P2160.value
+            "2160" in text || "4k" in text || "uhd" in text -> Qualities.P2160.value
+            "1440" in text -> Qualities.P1440.value
             "1080" in text -> Qualities.P1080.value
             "720" in text -> Qualities.P720.value
             "480" in text -> Qualities.P480.value
@@ -325,12 +383,19 @@ class StremioProvider(
         val url = stream.str("url")
         val infoHash = stream.str("infoHash")
         when {
-            url != null -> callback(newExtractorLink(addon.name, label.ifBlank { addon.name }, url,
-                if (url.contains(".m3u8")) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO) {
-                this.quality = quality
-                headers = stream.get("behaviorHints")?.get("proxyHeaders")?.get("request")?.fields()?.asSequence()
-                    ?.associate { it.key to it.value.asText() }.orEmpty()
-            })
+            url != null -> {
+                val linkType = when {
+                    url.startsWith("magnet:", ignoreCase = true) -> ExtractorLinkType.MAGNET
+                    url.contains(".m3u8", ignoreCase = true) -> ExtractorLinkType.M3U8
+                    url.contains(".mpd", ignoreCase = true) -> ExtractorLinkType.DASH
+                    else -> ExtractorLinkType.VIDEO
+                }
+                callback(newExtractorLink(addon.name, label.ifBlank { addon.name }, url, linkType) {
+                    this.quality = quality
+                    headers = stream.get("behaviorHints")?.get("proxyHeaders")?.get("request")?.fields()?.asSequence()
+                        ?.associate { it.key to it.value.asText() }.orEmpty()
+                })
+            }
             // Torrents play through the bundled torrent engine: the magnet carries the trackers and the file index.
             infoHash != null -> {
                 val trackers = stream.get("sources").items().mapNotNull { it.asText().removePrefix("tracker:").takeIf { t -> "://" in t } }

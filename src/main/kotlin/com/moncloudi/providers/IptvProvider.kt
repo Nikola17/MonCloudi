@@ -86,8 +86,9 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
 
     private val scheme = "iptv://${account.id}"
     private val mutex = Mutex()
-    private var catalog: List<IptvItem>? = null
-    private var categories: List<Pair<IptvItem.Kind, String>> = emptyList()
+    /** Raw items loaded from the server (after account type/keyword filters); NSFW is applied dynamically per profile. */
+    private var rawCatalog: List<IptvItem>? = null
+    private var rawCategories: List<Pair<IptvItem.Kind, String>> = emptyList()
     /** M3U series episodes, by series id. */
     private var m3uEpisodes: Map<String, List<M3uEpisode>> = emptyMap()
     /** Guide address given in the M3U header (url-tvg / x-tvg-url). */
@@ -117,7 +118,9 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
             if (account.showLive) pages += MainPageData("Chaînes TV", "recent:LIVE", true)
             if (account.showMovies) pages += MainPageData("Films ajoutés récemment", "recent:MOVIE", false)
             if (account.showSeries) pages += MainPageData("Séries ajoutées récemment", "recent:SERIES", false)
-            categories.forEach { (kind, category) ->
+            val allowNsfw = com.moncloudi.core.Parental.nsfwAllowed
+            rawCategories.forEach { (kind, category) ->
+                if (!allowNsfw && adultPattern.containsMatchIn(category)) return@forEach
                 val label = when (kind) {
                     IptvItem.Kind.LIVE -> "TV · $category"
                     IptvItem.Kind.MOVIE -> "Films · $category"
@@ -133,17 +136,24 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
         catalogOrLoad()
     }
 
-    private suspend fun catalogOrLoad(): List<IptvItem> = mutex.withLock {
-        catalog?.let { return it }
-        val items = when (account.type) {
-            IptvType.XTREAM -> loadXtream()
-            IptvType.M3U -> loadM3u()
-        }.filter { com.moncloudi.core.Parental.nsfwAllowed || !adultPattern.containsMatchIn(it.category) }
-            .filter { wantedKind(it) && !matchesHiddenKeywords(it) }
-        categories = items.map { it.kind to it.category }.distinct()
-        catalog = items
-        Logger.info("IPTV ${account.name} : ${items.size} éléments, ${categories.size} catégories")
-        items
+    private suspend fun catalogOrLoad(): List<IptvItem> {
+        val loaded = mutex.withLock {
+            rawCatalog ?: run {
+                val items = when (account.type) {
+                    IptvType.XTREAM -> loadXtream()
+                    IptvType.M3U -> loadM3u()
+                }.filter { wantedKind(it) && !matchesHiddenKeywords(it) }
+                rawCategories = items.map { it.kind to it.category }.distinct()
+                rawCatalog = items
+                Logger.info("IPTV ${account.name} : ${items.size} éléments, ${rawCategories.size} catégories")
+                items
+            }
+        }
+        return if (com.moncloudi.core.Parental.nsfwAllowed) {
+            loaded
+        } else {
+            loaded.filter { !adultPattern.containsMatchIn(it.category) }
+        }
     }
 
     /** Content types the user kept for this account. */
@@ -174,11 +184,14 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
      */
     private suspend fun xtreamEach(action: String, each: (JsonNode) -> Unit) {
         val response = app.get("$server/player_api.php?$auth&action=$action", headers = streamHeaders, timeout = 300)
-        response.body.byteStream().use { input ->
-            mapper.factory.createParser(input).use { parser ->
-                if (parser.nextToken() != com.fasterxml.jackson.core.JsonToken.START_ARRAY) return
-                while (parser.nextToken() == com.fasterxml.jackson.core.JsonToken.START_OBJECT) {
-                    each(mapper.readTree(parser))
+        response.body.use { body ->
+            if (response.code !in 200..299) error("HTTP ${response.code}")
+            body.byteStream().use { input ->
+                mapper.factory.createParser(input).use { parser ->
+                    if (parser.nextToken() != com.fasterxml.jackson.core.JsonToken.START_ARRAY) return
+                    while (parser.nextToken() == com.fasterxml.jackson.core.JsonToken.START_OBJECT) {
+                        each(mapper.readTree(parser))
+                    }
                 }
             }
         }
@@ -197,31 +210,37 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
 
         info = readAccountInfo()
         info?.let { Logger.info("IPTV ${account.name} : $it") }
-        val liveCats = categoryNames("get_live_categories")
-        runCatching { xtreamEach("get_live_streams") {
-            items += IptvItem(
-                IptvItem.Kind.LIVE, it.str("stream_id") ?: return@xtreamEach, it.str("name") ?: return@xtreamEach,
-                liveCats[it.str("category_id")] ?: "Autres", it.str("stream_icon"),
-                epgId = it.str("epg_channel_id")?.ifBlank { null },
-                archiveDays = if (it.str("tv_archive") == "1") it.str("tv_archive_duration")?.toIntOrNull() ?: 0 else 0,
-            )
-        } }.onFailure { Logger.error("IPTV ${account.name} : liste get_live_streams illisible", it) }
-        val vodCats = categoryNames("get_vod_categories")
-        runCatching { xtreamEach("get_vod_streams") {
-            items += IptvItem(
-                IptvItem.Kind.MOVIE, it.str("stream_id") ?: return@xtreamEach, it.str("name") ?: return@xtreamEach,
-                vodCats[it.str("category_id")] ?: "Autres", it.str("stream_icon"),
-                it.double("rating"), it.str("added")?.toLongOrNull() ?: 0, it.str("container_extension") ?: "mp4",
-            )
-        } }.onFailure { Logger.error("IPTV ${account.name} : liste get_vod_streams illisible", it) }
-        val seriesCats = categoryNames("get_series_categories")
-        runCatching { xtreamEach("get_series") {
-            items += IptvItem(
-                IptvItem.Kind.SERIES, it.str("series_id") ?: return@xtreamEach, it.str("name") ?: return@xtreamEach,
-                seriesCats[it.str("category_id")] ?: "Autres", it.str("cover"),
-                it.double("rating"), it.str("last_modified")?.toLongOrNull() ?: 0,
-            )
-        } }.onFailure { Logger.error("IPTV ${account.name} : liste get_series illisible", it) }
+        if (account.showLive) {
+            val liveCats = categoryNames("get_live_categories")
+            runCatching { xtreamEach("get_live_streams") {
+                items += IptvItem(
+                    IptvItem.Kind.LIVE, it.str("stream_id") ?: return@xtreamEach, it.str("name") ?: return@xtreamEach,
+                    liveCats[it.str("category_id")] ?: "Autres", it.str("stream_icon"),
+                    epgId = it.str("epg_channel_id")?.ifBlank { null },
+                    archiveDays = if (it.str("tv_archive") == "1") it.str("tv_archive_duration")?.toIntOrNull() ?: 0 else 0,
+                )
+            } }.onFailure { Logger.error("IPTV ${account.name} : liste get_live_streams illisible", it) }
+        }
+        if (account.showMovies) {
+            val vodCats = categoryNames("get_vod_categories")
+            runCatching { xtreamEach("get_vod_streams") {
+                items += IptvItem(
+                    IptvItem.Kind.MOVIE, it.str("stream_id") ?: return@xtreamEach, it.str("name") ?: return@xtreamEach,
+                    vodCats[it.str("category_id")] ?: "Autres", it.str("stream_icon"),
+                    it.double("rating"), it.str("added")?.toLongOrNull() ?: 0, it.str("container_extension") ?: "mp4",
+                )
+            } }.onFailure { Logger.error("IPTV ${account.name} : liste get_vod_streams illisible", it) }
+        }
+        if (account.showSeries) {
+            val seriesCats = categoryNames("get_series_categories")
+            runCatching { xtreamEach("get_series") {
+                items += IptvItem(
+                    IptvItem.Kind.SERIES, it.str("series_id") ?: return@xtreamEach, it.str("name") ?: return@xtreamEach,
+                    seriesCats[it.str("category_id")] ?: "Autres", it.str("cover"),
+                    it.double("rating"), it.str("last_modified")?.toLongOrNull() ?: 0,
+                )
+            } }.onFailure { Logger.error("IPTV ${account.name} : liste get_series illisible", it) }
+        }
         if (items.isEmpty()) error("Aucun contenu : vérifiez l'adresse du serveur, l'identifiant et le mot de passe.")
         return items
     }
@@ -231,51 +250,62 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
     private data class M3uEpisode(val name: String, val season: Int?, val episode: Int?, val url: String, val poster: String?)
 
     private suspend fun loadM3u(): List<IptvItem> {
-        // Playlists of big providers are often over the 5 MB the HTTP library reads as plain text.
-        val text = app.get(account.url, headers = streamHeaders, timeout = 300).body.string()
-        require(text.trimStart().startsWith("#EXTM3U") || text.contains("#EXTINF")) { "Ce lien n'est pas une playlist M3U." }
+        // Stream line by line so 50–100 MB M3U playlists don't blow up heap memory.
+        val response = app.get(account.url, headers = streamHeaders, timeout = 300)
         val items = mutableListOf<IptvItem>()
         val series = linkedMapOf<String, MutableList<M3uEpisode>>()
         val seriesInfo = mutableMapOf<String, Pair<String, String?>>()
         val episodePattern = Regex("""(?i)^(.*?)[\s._-]*S(\d{1,2})\s*E(\d{1,3})""")
         var info: String? = null
-        for (raw in text.lineSequence()) {
-            val line = raw.trim()
-            when {
-                line.startsWith("#EXTM3U") -> m3uGuideUrl =
-                    Regex("""(?:url-tvg|x-tvg-url)="([^"]+)"""").find(line)?.groupValues?.get(1)?.split(",")?.firstOrNull()?.trim()
-                line.startsWith("#EXTINF") -> info = line
-                line.isEmpty() || line.startsWith("#") -> Unit
-                info != null -> {
-                    val attrs = Regex("""([\w-]+)="([^"]*)"""").findAll(info).associate { it.groupValues[1] to it.groupValues[2] }
-                    val name = info.substringAfterLast(",").trim().ifBlank { attrs["tvg-name"] ?: line }
-                    val group = attrs["group-title"]?.ifBlank { null } ?: "Autres"
-                    val logo = attrs["tvg-logo"]?.ifBlank { null }
-                    val id = Integer.toHexString(line.hashCode())
-                    val isSeries = line.contains("/series/")
-                    val isMovie = line.contains("/movie/") || Regex("(?i)\\.(mp4|mkv|avi)(\\?|$)").containsMatchIn(line)
-                    val match = episodePattern.find(name)
+        var sawM3uHeader = false
+        response.body.use { body ->
+            if (response.code !in 200..299) error("HTTP ${response.code}")
+            body.byteStream().bufferedReader(Charsets.UTF_8).useLines { lines ->
+                for (raw in lines) {
+                    val line = raw.trim().removePrefix("\uFEFF")
                     when {
-                        isSeries || (match != null && !line.contains("/live/")) -> {
-                            val seriesName = match?.groupValues?.get(1)?.trim()?.ifBlank { null } ?: name
-                            val seriesId = Integer.toHexString("$group/$seriesName".hashCode())
-                            seriesInfo.putIfAbsent(seriesId, seriesName to logo)
-                            series.getOrPut(seriesId) { mutableListOf() } +=
-                                M3uEpisode(name, match?.groupValues?.get(2)?.toInt(), match?.groupValues?.get(3)?.toInt(), line, logo)
-                            if (series[seriesId]!!.size == 1) {
-                                items += IptvItem(IptvItem.Kind.SERIES, seriesId, seriesName, group, logo)
-                            }
+                        line.startsWith("#EXTM3U") -> {
+                            sawM3uHeader = true
+                            m3uGuideUrl = Regex("""(?:url-tvg|x-tvg-url)="([^"]+)"""").find(line)?.groupValues?.get(1)?.split(",")?.firstOrNull()?.trim()
                         }
-                        isMovie -> items += IptvItem(IptvItem.Kind.MOVIE, id, name, group, logo, extra = line)
-                        else -> items += IptvItem(
-                            IptvItem.Kind.LIVE, id, name, group, logo, extra = line,
-                            epgId = attrs["tvg-id"]?.ifBlank { null },
-                        )
+                        line.startsWith("#EXTINF") -> {
+                            sawM3uHeader = true
+                            info = line
+                        }
+                        line.isEmpty() || line.startsWith("#") -> Unit
+                        info != null -> {
+                            val attrs = Regex("""([\w-]+)="([^"]*)"""").findAll(info!!).associate { it.groupValues[1] to it.groupValues[2] }
+                            val name = info!!.substringAfterLast(",").trim().ifBlank { attrs["tvg-name"] ?: line }
+                            val group = attrs["group-title"]?.ifBlank { null } ?: "Autres"
+                            val logo = attrs["tvg-logo"]?.ifBlank { null }
+                            val id = Integer.toHexString(line.hashCode())
+                            val isSeries = line.contains("/series/")
+                            val isMovie = line.contains("/movie/") || Regex("(?i)\\.(mp4|mkv|avi)(\\?|$)").containsMatchIn(line)
+                            val match = episodePattern.find(name)
+                            when {
+                                isSeries || (match != null && !line.contains("/live/")) -> {
+                                    val seriesName = match?.groupValues?.get(1)?.trim()?.ifBlank { null } ?: name
+                                    val seriesId = Integer.toHexString("$group/$seriesName".hashCode())
+                                    seriesInfo.putIfAbsent(seriesId, seriesName to logo)
+                                    series.getOrPut(seriesId) { mutableListOf() } +=
+                                        M3uEpisode(name, match?.groupValues?.get(2)?.toInt(), match?.groupValues?.get(3)?.toInt(), line, logo)
+                                    if (series[seriesId]!!.size == 1) {
+                                        items += IptvItem(IptvItem.Kind.SERIES, seriesId, seriesName, group, logo)
+                                    }
+                                }
+                                isMovie -> items += IptvItem(IptvItem.Kind.MOVIE, id, name, group, logo, extra = line)
+                                else -> items += IptvItem(
+                                    IptvItem.Kind.LIVE, id, name, group, logo, extra = line,
+                                    epgId = attrs["tvg-id"]?.ifBlank { null },
+                                )
+                            }
+                            info = null
+                        }
                     }
-                    info = null
                 }
             }
         }
+        require(sawM3uHeader) { "Ce lien n'est pas une playlist M3U." }
         m3uEpisodes = series
         if (items.isEmpty()) error("La playlist est vide.")
         return items
@@ -399,11 +429,22 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
         if (account.type != IptvType.XTREAM) return null
         return runCatching {
             xtream("get_short_epg", "&stream_id=${item.id}&limit=3").get("epg_listings").items().mapNotNull { listing ->
-                val title = listing.str("title")?.let { String(Base64.getDecoder().decode(it)) } ?: return@mapNotNull null
+                val rawTitle = listing.str("title") ?: return@mapNotNull null
+                val title = runCatching { String(Base64.getMimeDecoder().decode(rawTitle), Charsets.UTF_8) }
+                    .getOrDefault(rawTitle).trim().ifBlank { return@mapNotNull null }
                 val start = listing.str("start")?.substringAfter(" ")?.take(5)
                 listOfNotNull(start, title).joinToString("  ")
             }.joinToString("\n").ifBlank { null }
         }.getOrNull()
+    }
+
+    private fun backdropOf(details: JsonNode?): String? {
+        val node = details?.get("backdrop_path") ?: return null
+        return when {
+            node.isTextual -> node.asText().ifBlank { null }
+            node.isArray -> node.items().firstNotNullOfOrNull { it.takeIf { it.isTextual }?.asText()?.ifBlank { null } }
+            else -> null
+        }
     }
 
     private suspend fun loadMovie(item: IptvItem, url: String): LoadResponse {
@@ -421,7 +462,7 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
         val recs = similar(item)
         return newMovieLoadResponse(details.str("name") ?: item.name, url, TvType.Movie, "movie|${item.id}.$ext") {
             posterUrl = details.str("movie_image") ?: item.poster
-            backgroundPosterUrl = details?.get("backdrop_path").items().firstOrNull()?.asText()
+            backgroundPosterUrl = backdropOf(details)
             plot = details.str("plot") ?: details.str("description")
             year = details.str("releasedate")?.take(4)?.toIntOrNull()
             duration = details.int("duration_secs")?.div(60)
@@ -433,39 +474,54 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
 
     private suspend fun loadSeries(item: IptvItem, url: String): LoadResponse {
         if (account.type == IptvType.M3U) {
-            val episodes = m3uEpisodes[item.id].orEmpty().map { ep ->
-                newEpisode("direct|${ep.url}", {
-                    name = ep.name
-                    season = ep.season
-                    episode = ep.episode
-                    posterUrl = ep.poster
-                }, false)
-            }
+            val episodes = m3uEpisodes[item.id].orEmpty()
+                .sortedWith(compareBy({ it.season ?: Int.MAX_VALUE }, { it.episode ?: Int.MAX_VALUE }))
+                .map { ep ->
+                    newEpisode("direct|${ep.url}", {
+                        name = ep.name
+                        season = ep.season
+                        episode = ep.episode
+                        posterUrl = ep.poster
+                    }, false)
+                }
             val recs = similar(item)
             return newTvSeriesLoadResponse(item.name, url, TvType.TvSeries, episodes) {
                 posterUrl = item.poster
                 recommendations = recs
             }
         }
-        val info = xtream("get_series_info", "&series_id=${item.id}")
-        val details = info.get("info")
+        val info = runCatching { xtream("get_series_info", "&series_id=${item.id}") }.getOrNull()
+        val details = info?.get("info")
         val recs = similar(item)
-        val episodes = info.get("episodes")?.fields()?.asSequence()?.flatMap { (seasonKey, list) ->
-            list.items().map { ep ->
-                val epInfo = ep.get("info")
-                newEpisode("series|${ep.str("id")}.${ep.str("container_extension") ?: "mp4"}", {
-                    name = ep.str("title")
-                    season = ep.int("season") ?: seasonKey.toIntOrNull()
-                    episode = ep.int("episode_num")
-                    posterUrl = epInfo.str("movie_image")
-                    description = epInfo.str("plot")
-                    runTime = epInfo.int("duration_secs")?.div(60)
-                }, false)
+        val episodesNode = info?.get("episodes")
+        // Real-world Xtream panels return "episodes" either as {"1": [...], "2": [...]} OR as a JSON array [[...], ...].
+        val seasonEntries: Sequence<Pair<Int?, JsonNode>> = when {
+            episodesNode == null || episodesNode.isNull -> emptySequence()
+            episodesNode.isObject -> episodesNode.fields().asSequence().flatMap { (seasonKey, list) ->
+                val sNum = seasonKey.toIntOrNull()
+                list.items().asSequence().map { sNum to it }
             }
-        }?.toList().orEmpty()
+            episodesNode.isArray -> episodesNode.items().asSequence().flatMapIndexed { idx, elem ->
+                if (elem.isArray) elem.items().asSequence().map { (idx + 1) to it }
+                else sequenceOf(null to elem)
+            }
+            else -> emptySequence()
+        }
+        val episodes = seasonEntries.mapNotNull { (fallbackSeason, ep) ->
+            val epId = ep.str("id") ?: return@mapNotNull null
+            val epInfo = ep.get("info")
+            newEpisode("series|$epId.${ep.str("container_extension") ?: "mp4"}", {
+                name = ep.str("title")
+                season = ep.int("season") ?: fallbackSeason
+                episode = ep.int("episode_num")
+                posterUrl = epInfo.str("movie_image")
+                description = epInfo.str("plot")
+                runTime = epInfo.int("duration_secs")?.div(60)
+            }, false)
+        }.sortedWith(compareBy({ it.season ?: Int.MAX_VALUE }, { it.episode ?: Int.MAX_VALUE })).toList()
         return newTvSeriesLoadResponse(details.str("name") ?: item.name, url, TvType.TvSeries, episodes) {
             posterUrl = details.str("cover") ?: item.poster
-            backgroundPosterUrl = details?.get("backdrop_path").items().firstOrNull()?.asText()
+            backgroundPosterUrl = backdropOf(details)
             plot = details.str("plot")
             year = details.str("releaseDate")?.take(4)?.toIntOrNull()
             tags = details.str("genre")?.split(",", "/")?.map { it.trim() }?.filter { it.isNotEmpty() } ?: listOf(item.category)

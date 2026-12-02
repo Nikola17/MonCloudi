@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -285,7 +286,7 @@ fun ExtensionsScreen(onBack: (() -> Unit)? = null) {
                         }
                     }
                     if (settings.stremioAddons.isNotEmpty()) {
-                        items(settings.stremioAddons, key = { "all-stremio:${it.manifestUrl}" }) { entry ->
+                        itemsIndexed(settings.stremioAddons, key = { index, entry -> "all-stremio:$index:${entry.manifestUrl}" }) { _, entry ->
                             UnifiedAddonCard(
                                 title = entry.name.ifBlank { entry.manifestUrl },
                                 subtitle = entry.manifestUrl,

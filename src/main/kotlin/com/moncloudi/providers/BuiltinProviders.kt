@@ -17,12 +17,12 @@ object BuiltinProviders {
     /** Re-creates the IPTV and Stremio providers from the current settings. */
     suspend fun sync() = withContext(Dispatchers.IO) {
         mutex.withLock {
-            // Lecture sous le verrou d'AtomicMutableList : iterator() n'est pas synchronisé (issue #1).
             val old = synchronized(APIHolder.allProviders) {
-                APIHolder.allProviders.filter { it.sourcePlugin == SOURCE }
+                val matching = APIHolder.allProviders.filter { it.sourcePlugin == SOURCE }
+                APIHolder.allProviders.removeAll(matching.toSet())
+                matching
             }
             old.forEach { APIHolder.removePluginMapping(it) }
-            APIHolder.allProviders.removeAll(old.toSet())
             PluginManager.notifyProvidersChanged()
 
             val settings = Store.settings
@@ -37,7 +37,9 @@ object BuiltinProviders {
 
     private fun register(provider: com.lagradost.cloudstream3.MainAPI) {
         provider.sourcePlugin = SOURCE
-        APIHolder.allProviders.add(provider)
+        synchronized(APIHolder.allProviders) {
+            APIHolder.allProviders.add(provider)
+        }
         APIHolder.addPluginMapping(provider)
         PluginManager.notifyProvidersChanged()
     }

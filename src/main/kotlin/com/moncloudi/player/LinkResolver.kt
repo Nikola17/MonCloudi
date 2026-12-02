@@ -29,7 +29,12 @@ object LinkResolver {
         val bucket = CopyOnWriteArrayList<ExtractorLink>()
         found.keys.removeIf { it != data }
         found[data] = bucket
-        val onLink: (ExtractorLink) -> Unit = { link -> bucket += link; onFound(link) }
+        val onLink: (ExtractorLink) -> Unit = { link ->
+            if (link.url.isNotBlank() && bucket.none { it.url == link.url }) {
+                bucket += link
+                onFound(link)
+            }
+        }
         if (data.startsWith(PlayQueue.TORRENT_DATA) || data.startsWith(PlayQueue.LEGACY_TORRENT_DATA)) {
             val torrent = data.removePrefix(PlayQueue.TORRENT_DATA).removePrefix(PlayQueue.LEGACY_TORRENT_DATA)
             val type = if (torrent.startsWith("magnet:")) com.lagradost.cloudstream3.utils.ExtractorLinkType.MAGNET else com.lagradost.cloudstream3.utils.ExtractorLinkType.TORRENT

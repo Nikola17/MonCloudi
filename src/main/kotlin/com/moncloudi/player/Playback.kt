@@ -92,6 +92,12 @@ object PlaybackManager {
         pending = request
     }
 
+    /** Clears pending source picker / next-up prompts (e.g. after switching profile). */
+    fun clearPending() {
+        pending = null
+        nextUp = null
+    }
+
     /** Position to resume from, if the movie/episode was left unfinished. */
     fun resumePosition(request: PlayRequest): Double? {
         if (request.isLive || !Store.settings.resumePlayback) return null
@@ -391,14 +397,19 @@ object PlaybackManager {
             }.awaitAll()
         }
         if (activeSession !== session) return
-        val alreadyHasSub = PlayerController.activeSubId != null
-        var autoUsed = alreadyHasSub
+        val currentSid = PlayerController.activeSubId
+            ?: MpvIpc.get(ipcPath, "sid")["sid"]?.takeIf { it.isInt || it.isLong }?.asInt()
+        val activeAudioLang = PlayerController.audioTracks.firstOrNull { it.id == PlayerController.activeAudioId || it.selected }?.lang
+        val audioIsFrench = OnlineSubtitles.inferLangCode(activeAudioLang) == "fre"
+        var selectedOne = currentSid != null || audioIsFrench
+        // In mpv: "auto" adds a subtitle passively without stealing focus; "select" activates it
+        // (whereas "cached" selects immediately and would clobber embedded French subtitles!).
         val commands = cached.map { (path, title, code) ->
-            val flag = if (!autoUsed && code in wantedLangs) {
-                autoUsed = true
-                "auto"
+            val flag = if (!selectedOne && code in wantedLangs) {
+                selectedOne = true
+                "select"
             } else {
-                "cached"
+                "auto"
             }
             listOf("sub-add", path, flag, title, code)
         }
@@ -429,25 +440,31 @@ object PlaybackManager {
             while (session.request === request && session.position == null && System.currentTimeMillis() < deadline) delay(400)
             if (session.request !== request || session.position == null) return
 
-            // Never clobber a subtitle the user or extension already selected, and don't force subs on VF audio.
-            val existingSub = PlayerController.activeSubId != null ||
-                MpvIpc.get(ipcPath, "sid")["sid"]?.takeIf { it.isInt || it.isLong } != null
+            // Never clobber an embedded/user subtitle, and don't force subs on French VF audio.
+            val currentSid = PlayerController.activeSubId
+                ?: MpvIpc.get(ipcPath, "sid")["sid"]?.takeIf { it.isInt || it.isLong }?.asInt()
+            val wantedLangs = OnlineSubtitles.wantedLanguages()
+            val primaryLang = wantedLangs.firstOrNull() ?: "fre"
+            val hasEmbeddedPreferred = PlayerController.subtitleTracks.any {
+                !it.external && OnlineSubtitles.inferLangCode(it.lang ?: it.title) in wantedLangs
+            }
             val activeAudioLang = PlayerController.audioTracks.firstOrNull { it.id == PlayerController.activeAudioId || it.selected }?.lang
             val audioIsFrench = OnlineSubtitles.inferLangCode(activeAudioLang) == "fre"
-            val primaryLang = OnlineSubtitles.wantedLanguages().firstOrNull() ?: "fre"
-            var autoSelected = existingSub || audioIsFrench
+            var selectedOne = currentSid != null || hasEmbeddedPreferred || audioIsFrench
 
             val commands = cached.map { (path, title, lang) ->
-                val flag = if (!autoSelected && lang == primaryLang) {
-                    autoSelected = true
-                    "auto"
+                val flag = if (!selectedOne && lang == primaryLang) {
+                    selectedOne = true
+                    "select"
                 } else {
-                    "cached"
+                    "auto"
                 }
                 listOf("sub-add", path, flag, title, lang)
             }
             if (commands.isNotEmpty()) {
                 MpvIpc.send(ipcPath, *commands.toTypedArray())
+                // If mpv had an explicit track active before we added passive tracks, keep it selected.
+                if (currentSid != null) MpvIpc.send(ipcPath, listOf("set_property", "sid", currentSid))
                 Logger.info("${commands.size} sous-titres en ligne ajoutés")
                 if (forceRun) MpvIpc.toScript(ipcPath, "status", "${commands.size} sous-titres OpenSubtitles ajoutés")
             }
