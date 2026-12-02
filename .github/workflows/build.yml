@@ -338,10 +338,57 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Read version
         id: version
         run: echo "version=$(sed -n 's/^version = "\(.*\)"/\1/p' build.gradle.kts)" >> "$GITHUB_OUTPUT"
+
+      - name: Generate release notes
+        run: |
+          v="${{ steps.version.outputs.version }}"
+          prev_tag=$(git tag --list 'v*' --sort=-v:refname | grep -v "^v${v}$" | head -n 1 || true)
+          if [ -n "$prev_tag" ]; then
+            changes=$(git log "${prev_tag}..HEAD" --no-merges --pretty=format:"%s" | sed -E 's/^v[0-9]+\.[0-9]+\.[0-9]+[[:space:]]*:[[:space:]]*//' | sed 's/^/- /')
+          else
+            changes="- $(git log -1 --pretty=format:'%s' | sed -E 's/^v[0-9]+\.[0-9]+\.[0-9]+[[:space:]]*:[[:space:]]*//')"
+          fi
+          {
+            echo "### Nouveautés"
+            echo ""
+            if [ -n "$changes" ]; then
+              echo "$changes"
+            else
+              echo "- Correctifs et améliorations générales."
+            fi
+            cat <<EOF
+
+          ---
+
+          ### Téléchargement manuel
+
+          **Windows :** téléchargez \`MonCloudi-${v}-setup.exe\` et lancez-le.
+          Version sans installation : \`MonCloudi-${v}-portable.zip\` (décompressez puis lancez \`MonCloudi.exe\`).
+          Si Windows affiche « Windows a protégé votre ordinateur » : « Informations complémentaires » puis « Exécuter quand même ».
+
+          **Linux :** \`MonCloudi-${v}-amd64.deb\` (Ubuntu, Debian, Mint… \`sudo apt install ./MonCloudi-*.deb\`),
+          \`MonCloudi-${v}-x86_64.rpm\` (Fedora, openSUSE…),
+          \`MonCloudi-${v}-linux-x64.tar.xz\` (toutes distributions, décompressez puis lancez \`MonCloudi/bin/MonCloudi\`)
+          ou \`MonCloudi-${v}-x86_64.AppImage\` (\`chmod +x\` puis lancez).
+          Installez aussi mpv : \`sudo apt install mpv\` (ou \`sudo dnf install mpv\`).
+
+          **macOS :** \`MonCloudi-${v}-macos-arm64.dmg\` (Apple Silicon) ou
+          \`MonCloudi-${v}-macos-x64.dmg\` (Intel) : glissez MonCloudi dans Applications,
+          puis installez mpv (\`brew install mpv\`). L'application n'est pas notariée par Apple :
+          au premier lancement, clic droit sur MonCloudi → « Ouvrir ».
+
+          Les versions suivantes s'installent depuis l'application (Paramètres → Mises à jour et Sauvegarde).
+          Le moteur torrent et le lecteur de bandes-annonces se téléchargent la première fois qu'on s'en sert.
+          Les empreintes SHA-256 des fichiers sont dans \`SHA256SUMS.txt\`.
+          EOF
+          } > release-notes.md
+          cat release-notes.md
 
       - uses: actions/download-artifact@v4
         with:
@@ -384,22 +431,4 @@ jobs:
           target_commitish: ${{ github.sha }}
           make_latest: true
           files: dist/*
-          body: |
-            **Windows :** téléchargez `MonCloudi-${{ steps.version.outputs.version }}-setup.exe` et lancez-le.
-            Version sans installation : `MonCloudi-${{ steps.version.outputs.version }}-portable.zip` (décompressez puis lancez `MonCloudi.exe`).
-            Si Windows affiche « Windows a protégé votre ordinateur » : « Informations complémentaires » puis « Exécuter quand même ».
-
-            **Linux :** `MonCloudi-${{ steps.version.outputs.version }}-amd64.deb` (Ubuntu, Debian, Mint… `sudo apt install ./MonCloudi-*.deb`),
-            `MonCloudi-${{ steps.version.outputs.version }}-x86_64.rpm` (Fedora, openSUSE…),
-            `MonCloudi-${{ steps.version.outputs.version }}-linux-x64.tar.xz` (toutes distributions, décompressez puis lancez `MonCloudi/bin/MonCloudi`)
-            ou `MonCloudi-${{ steps.version.outputs.version }}-x86_64.AppImage` (`chmod +x` puis lancez).
-            Installez aussi mpv : `sudo apt install mpv` (ou `sudo dnf install mpv`).
-
-            **macOS :** `MonCloudi-${{ steps.version.outputs.version }}-macos-arm64.dmg` (Apple Silicon) ou
-            `MonCloudi-${{ steps.version.outputs.version }}-macos-x64.dmg` (Intel) : glissez MonCloudi dans Applications,
-            puis installez mpv (`brew install mpv`). L'application n'est pas notariée par Apple :
-            au premier lancement, clic droit sur MonCloudi → « Ouvrir ».
-
-            Les versions suivantes s'installent depuis l'application (Paramètres → Mises à jour et Sauvegarde).
-            Le moteur torrent et le lecteur de bandes-annonces se téléchargent la première fois qu'on s'en sert.
-            Les empreintes SHA-256 des fichiers sont dans `SHA256SUMS.txt`.
+          body_path: release-notes.md

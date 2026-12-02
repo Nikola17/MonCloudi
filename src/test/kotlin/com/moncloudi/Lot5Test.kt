@@ -2,8 +2,17 @@ package com.moncloudi
 
 import com.moncloudi.core.CrashReport
 import com.moncloudi.core.Updates
+import com.moncloudi.ui.APP_VERSION
+import com.moncloudi.ui.CloudStreamTheme
+import com.moncloudi.ui.UpdateDialog
+import com.moncloudi.ui.formatInlineMarkdown
 import com.sun.net.httpserver.HttpServer
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.runComposeUiTest
 import kotlinx.coroutines.runBlocking
+import java.io.File
 import java.net.InetSocketAddress
 import java.net.URLDecoder
 import java.security.MessageDigest
@@ -89,5 +98,85 @@ class Lot5Test {
         assertTrue(url.length <= 7_500)
         val body = URLDecoder.decode(url.substringAfter("&body="), Charsets.UTF_8)
         assertTrue("IllegalStateException: boom" in body && "numéro 400" in body && "numéro 1 " !in body)
+    }
+
+    @Test
+    fun appVersionMatchesGradleVersion() {
+        val gradle = File("build.gradle.kts").readText()
+        val expected = Regex("""^version\s*=\s*"([^"]+)"""", RegexOption.MULTILINE)
+            .find(gradle)?.groupValues?.get(1)
+        assertNotNull(expected, "version absent de build.gradle.kts")
+        assertEquals(expected, APP_VERSION, "APP_VERSION doit toujours correspondre à build.gradle.kts")
+        assertFalse(Updates.isNewer(expected, APP_VERSION))
+    }
+
+    @Test
+    fun parseNotesExtractsChangelogAndDropsDownloadBoilerplate() {
+        val oldReleaseBody = """
+            **Windows :** téléchargez `MonCloudi-3.4.2-setup.exe` et lancez-le.
+            Version sans installation : `MonCloudi-3.4.2-portable.zip`.
+
+            **Linux :** `MonCloudi-3.4.2-amd64.deb` (`sudo apt install ./MonCloudi-*.deb`).
+            Installez aussi mpv : `sudo apt install mpv`.
+        """.trimIndent()
+        assertTrue(Updates.parseNotes(oldReleaseBody).isEmpty(), "La notice d'installation ne doit pas polluer la popup")
+
+        val richReleaseBody = """
+            ### Nouveautés
+
+            - **Mise à jour automatique** corrigée (`APP_VERSION` synchronisé avec Gradle)
+            - Fenêtre de mise à jour modernisée avec [notes propres](https://github.com/Nikola17/MonCloudi)
+
+            ---
+
+            ### Téléchargement manuel
+
+            **Windows :** téléchargez `MonCloudi-3.4.3-setup.exe` et lancez-le.
+        """.trimIndent()
+        val parsed = Updates.parseNotes(richReleaseBody)
+        assertEquals(2, parsed.size)
+        assertEquals(
+            Updates.NoteItem.Bullet("**Mise à jour automatique** corrigée (`APP_VERSION` synchronisé avec Gradle)"),
+            parsed[0],
+        )
+        assertEquals(
+            Updates.NoteItem.Bullet("Fenêtre de mise à jour modernisée avec notes propres"),
+            parsed[1],
+        )
+
+        val formatted = formatInlineMarkdown("**Mise à jour** via `setup.exe`")
+        assertEquals("Mise à jour via  setup.exe ", formatted.text)
+        assertFalse("**" in formatted.text)
+        assertFalse("`" in formatted.text)
+        assertEquals("76,8 Mo", Updates.formatSize(76_800_000L))
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun updateDialogRendersCleanlyWithoutRawMarkdown() = runComposeUiTest {
+        val release = Updates.Release(
+            version = "9.9.0",
+            url = "https://github.com/Nikola17/MonCloudi/releases/tag/v9.9.0",
+            notes = """
+                ### Nouveautés
+                - **Mise à jour automatique** fiabilisée
+                ---
+                **Linux :** `sudo apt install mpv`
+            """.trimIndent(),
+            installer = Updates.Asset("MonCloudi-9.9.0-setup.exe", "https://example.invalid/setup.exe", 76_400_000L),
+            checksums = Updates.Asset("SHA256SUMS.txt", "https://example.invalid/SHA256SUMS.txt", 128L),
+        )
+        setContent {
+            CloudStreamTheme {
+                UpdateDialog(release = release, onDismiss = {})
+            }
+        }
+        onNodeWithText("MonCloudi 9.9.0 est disponible").assertIsDisplayed()
+        onNodeWithText("v$APP_VERSION").assertIsDisplayed()
+        onNodeWithText("v9.9.0").assertIsDisplayed()
+        onNodeWithText("NOUVEAUTÉS").assertIsDisplayed()
+        onNodeWithText("Mise à jour automatique fiabilisée").assertIsDisplayed()
+        onNodeWithText("Installer maintenant").assertIsDisplayed()
+        onNodeWithText("Plus tard").assertIsDisplayed()
     }
 }

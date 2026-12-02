@@ -8,7 +8,24 @@ plugins {
 }
 
 group = "com.moncloudi"
-version = "3.4.2"
+version = "3.4.3"
+
+// Embed project.version into the classpath so APP_VERSION can never drift from build.gradle.kts.
+val generateAppVersion by tasks.registering {
+    val versionValue = project.version.toString()
+    val outDir = layout.buildDirectory.dir("generated/moncloudi-version")
+    inputs.property("version", versionValue)
+    outputs.dir(outDir)
+    doLast {
+        val dir = outDir.get().asFile
+        dir.mkdirs()
+        dir.resolve("app-version.txt").writeText(versionValue)
+    }
+}
+
+sourceSets.named("main") {
+    resources.srcDir(generateAppVersion)
+}
 
 // Commit of recloudstream/cloudstream whose `library` (the extension API) we embed.
 val cloudstreamLibrary = "4846fbacd2"
