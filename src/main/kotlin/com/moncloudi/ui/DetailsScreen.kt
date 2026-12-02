@@ -511,10 +511,10 @@ private fun DetailsContent(api: MainAPI, data: LoadResponse) {
             }
         }
 
-        enriched?.cast?.takeIf { it.any { p -> p.photo != null } && Store.settings.showCast }?.let { cast ->
+        enriched?.cast?.takeIf { it.isNotEmpty() && Store.settings.showCast }?.let { cast ->
             item(key = "cast") {
                 Spacer(Modifier.height(24.dp))
-                MediaRow("Distribution") {
+                MediaRow("Acteurs et distribution") {
                     items(cast.size, key = { "person:$it" }) { i -> PersonCard(cast[i]) }
                 }
             }
@@ -632,21 +632,63 @@ fun openInBrowser(url: String) {
 @Composable
 private fun PersonCard(person: com.moncloudi.providers.Person) {
     val nav = LocalNavigator.current
-    val clickable = person.tmdbId != null && Store.settings.tmdbApiKey.isNotBlank()
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsActiveAsState()
     Column(
-        Modifier.width(110.dp).let { if (clickable) it.clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp)).clickable { nav.push(Route.Actor(person.tmdbId!!, person.name)) } else it },
+        Modifier
+            .width(116.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (hovered) Color.White.copy(alpha = 0.07f) else Color.Transparent)
+            .hoverable(interaction)
+            .clickable(interaction, indication = null) {
+                nav.push(Route.Actor(tmdbId = person.tmdbId, name = person.name, imdbId = person.imdbId, photo = person.photo))
+            }
+            .padding(vertical = 8.dp, horizontal = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(Modifier.size(96.dp).clip(androidx.compose.foundation.shape.CircleShape).background(CsColors.SurfaceHigh), contentAlignment = Alignment.Center) {
-            RemoteImage(person.photo, Modifier.fillMaxSize()) {
-                Text(person.name.split(" ").mapNotNull { it.firstOrNull()?.uppercase() }.take(2).joinToString(""), color = CsColors.TextMuted, fontWeight = FontWeight.Bold)
+        Box(
+            Modifier
+                .size(98.dp)
+                .clip(androidx.compose.foundation.shape.CircleShape)
+                .background(CsColors.SurfaceHigh)
+                .let { mod ->
+                    if (hovered) mod.then(Modifier.background(CsColors.Primary.copy(alpha = 0.25f))) else mod
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            RemoteImage(
+                person.photo,
+                Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+                alignment = Alignment.TopCenter,
+            ) {
+                Text(
+                    person.name.split(" ").mapNotNull { it.firstOrNull()?.uppercase() }.take(2).joinToString(""),
+                    color = CsColors.TextMuted,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 20.sp,
+                )
             }
         }
-        Text(person.name, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
+        Text(
+            person.name,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = if (hovered) Color.White else Color(0xFFE6E6EC),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            modifier = Modifier.padding(top = 8.dp),
+        )
         person.role?.let {
-            Text(it, fontSize = 12.sp, color = CsColors.TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            Text(
+                it,
+                fontSize = 11.5.sp,
+                color = CsColors.TextMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            )
         }
     }
 }

@@ -16,7 +16,13 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.ln
 
-data class Person(val name: String, val role: String? = null, val photo: String? = null, val tmdbId: Int? = null)
+data class Person(
+    val name: String,
+    val role: String? = null,
+    val photo: String? = null,
+    val tmdbId: Int? = null,
+    val imdbId: String? = null,
+)
 
 data class SimilarTitle(
     val title: String,
@@ -58,6 +64,10 @@ object Enrichment {
     private val cache = mutableMapOf<String, Enriched>()
     /** Cached Cinemeta genre catalogs ("movie|Action" -> list of metas), so recommendations are fast. */
     private val genreCatalogCache = ConcurrentHashMap<String, List<JsonNode>>()
+    /** Cached actor face portraits & IMDb nm-ids ("normalized name" -> (imdbId, photoUrl)). */
+    private val personIdentityCache = ConcurrentHashMap<String, Pair<String?, String?>>()
+    /** Cached actor pages ("key" -> PersonDetails). */
+    private val personDetailsCache = ConcurrentHashMap<String, PersonDetails>()
 
     suspend fun of(response: LoadResponse): Enriched? {
         val key = response.apiName + "|" + response.url
@@ -68,6 +78,13 @@ object Enrichment {
         if (tmdbKey.isNotEmpty()) {
             enriched = runCatching { withTmdb(enriched, response, meta, tmdbKey) }
                 .onFailure { Logger.info("TMDB : ${it.message}") }.getOrDefault(enriched)
+        }
+        // Populate cast face photos & IMDb actor IDs even without a TMDB API key!
+        if (response.type != TvType.Live && (enriched.cast.isEmpty() || enriched.cast.none { it.photo != null })) {
+            val zeroConfigCast = runCatching { enrichCastWithoutTmdb(response, meta, enriched.cast) }
+                .onFailure { Logger.info("Distribution : ${it.message}") }
+                .getOrDefault(enriched.cast)
+            if (zeroConfigCast.isNotEmpty()) enriched = enriched.copy(cast = zeroConfigCast)
         }
         // Always ensure relevant similar recommendations exist even without a TMDB API key!
         if (enriched.similar.size < 6 && response.type != TvType.Live) {
@@ -324,7 +341,7 @@ object Enrichment {
         return listOf("FR", "US", "GB", "DE").firstNotNullOfOrNull { byCountry[it] }
     }
 
-    /** What the actor page shows, from TMDB. */
+    /** What the actor page shows, from TMDB or zero-config Wikidata + IMDb + Wikipedia. */
     data class PersonDetails(
         val name: String,
         val photo: String? = null,
@@ -333,11 +350,147 @@ object Enrichment {
         val place: String? = null,
         val deathday: String? = null,
         val bio: String? = null,
-        /** Filmography, most popular first. */
+        /** Filmography, newest releases first. */
         val credits: List<SimilarTitle> = emptyList(),
     )
 
-    /** An actor's page: who they are and what they played in (needs a TMDB key). */
+    private val wikidataHeaders = mapOf(
+        "User-Agent" to "MonCloudi/3.5 (https://github.com/Nikola17/MonCloudi)",
+        "Accept" to "application/sparql-results+json",
+    )
+
+    /** Expands cast & resolves real face portraits + IMDb nm-IDs with zero API key needed. */
+    private suspend fun enrichCastWithoutTmdb(response: LoadResponse, meta: JsonNode?, baseCast: List<Person>): List<Person> = coroutineScope {
+        val merged = linkedMapOf<String, Person>()
+        fun addPerson(p: Person) {
+            val clean = p.name.trim()
+            if (clean.isEmpty()) return
+            val k = Recommender.normalizedTitle(clean)
+            if (k.isEmpty()) return
+            val existing = merged[k]
+            if (existing == null) {
+                merged[k] = p.copy(name = clean)
+            } else {
+                merged[k] = existing.copy(
+                    role = existing.role ?: p.role,
+                    photo = existing.photo ?: p.photo,
+                    tmdbId = existing.tmdbId ?: p.tmdbId,
+                    imdbId = existing.imdbId ?: p.imdbId,
+                )
+            }
+        }
+
+        baseCast.forEach(::addPerson)
+        response.actors.orEmpty().forEach { actorData ->
+            addPerson(
+                Person(
+                    name = actorData.actor.name,
+                    role = actorData.roleString?.ifBlank { null },
+                    photo = actorData.actor.image?.takeIf { it.startsWith("http") },
+                ),
+            )
+        }
+
+        // Expand cast up to 14 actors via Wikidata using the IMDb title id (gives full cast + nm-ids + Wikimedia fallback).
+        val titleImdb = meta?.path("id")?.asText()?.takeIf { Regex("tt\\d+").matches(it) }
+        if (titleImdb != null) {
+            runCatching { fetchWikidataCast(titleImdb) }.getOrDefault(emptyList()).forEach(::addPerson)
+        }
+
+        val candidates = merged.values.take(14)
+        // Fetch crisp IMDb headshots + nm-IDs in parallel (cached in memory across screens).
+        candidates.map { person ->
+            async {
+                if (person.photo != null && person.imdbId != null) return@async person
+                val (nmId, imdbPhoto) = lookupPersonIdentity(person.name)
+                person.copy(
+                    photo = imdbPhoto ?: person.photo,
+                    imdbId = person.imdbId ?: nmId,
+                )
+            }
+        }.awaitAll()
+    }
+
+    private suspend fun fetchWikidataCast(titleImdbId: String): List<Person> {
+        val sparql = """
+            SELECT ?actorLabel ?nm (SAMPLE(?img) AS ?photo) WHERE {
+              ?film wdt:P345 "$titleImdbId" .
+              ?film wdt:P161 ?actor .
+              OPTIONAL { ?actor wdt:P345 ?nm }
+              OPTIONAL { ?actor wdt:P18 ?img }
+              SERVICE wikibase:label { bd:serviceParam wikibase:language "fr,en" . }
+            } GROUP BY ?actorLabel ?nm LIMIT 16
+        """.trimIndent()
+        val url = "https://query.wikidata.org/sparql?format=json&query=" + URLEncoder.encode(sparql, Charsets.UTF_8)
+        val root = mapper.readTree(app.get(url, headers = wikidataHeaders, timeout = 12).text)
+        return root.path("results").path("bindings").mapNotNull { row ->
+            val name = row.path("actorLabel").path("value").asText().trim()
+            if (name.isEmpty() || Regex("Q\\d+").matches(name)) return@mapNotNull null
+            val nm = row.path("nm").path("value").asText().takeIf { it.startsWith("nm") }
+            val wikiImg = row.path("photo").path("value").asText().takeIf { it.startsWith("http") }
+                ?.let { wikimediaThumbUrl(it, 260) }
+            Person(name = name, photo = wikiImg, imdbId = nm)
+        }
+    }
+
+    internal fun wikimediaThumbUrl(rawUrl: String, width: Int = 300): String {
+        val normalized = rawUrl.replace("http://", "https://")
+        return if ("Special:FilePath" in normalized && "width=" !in normalized) {
+            val sep = if ('?' in normalized) '&' else '?'
+            "$normalized${sep}width=$width"
+        } else normalized
+    }
+
+    internal fun resizeImdbPhoto(url: String, width: Int = 300): String =
+        if ("._V1_." in url) url.replace("._V1_.", "._V1_UX${width}_.") else url
+
+    /** Resolves an actor's IMDb `nmXXXXXXX` id and crisp portrait URL via IMDb's public suggestion endpoint (zero key). */
+    internal suspend fun lookupPersonIdentity(name: String): Pair<String?, String?> {
+        val key = Recommender.normalizedTitle(name)
+        if (key.isEmpty()) return null to null
+        personIdentityCache[key]?.let { return it }
+        val found = runCatching {
+            val encoded = URLEncoder.encode(name.trim(), Charsets.UTF_8).replace("+", "%20")
+            val root = mapper.readTree(app.get("https://v3.sg.media-imdb.com/suggestion/x/$encoded.json", timeout = 8).text)
+            val match = root.path("d").firstOrNull { node ->
+                node.path("id").asText().startsWith("nm") &&
+                    Recommender.normalizedTitle(node.path("l").asText()) == key
+            } ?: root.path("d").firstOrNull { it.path("id").asText().startsWith("nm") }
+            val nm = match?.path("id")?.asText()?.takeIf { it.startsWith("nm") }
+            val img = match?.path("i")?.path("imageUrl")?.asText()?.takeIf { it.startsWith("http") }
+                ?.let { resizeImdbPhoto(it, 320) }
+            nm to img
+        }.getOrDefault(null to null)
+        personIdentityCache[key] = found
+        return found
+    }
+
+    /** Loads an actor's profile & latest filmography — uses TMDB when a key is configured, otherwise zero-config IMDb + Wikipedia + Wikidata. */
+    suspend fun personDetailsFor(
+        name: String,
+        tmdbId: Int? = null,
+        imdbId: String? = null,
+        fallbackPhoto: String? = null,
+    ): PersonDetails? {
+        val cacheKey = "${tmdbId ?: ""}|${imdbId ?: ""}|${Recommender.normalizedTitle(name)}"
+        personDetailsCache[cacheKey]?.let { return it }
+
+        val tmdbKey = Store.settings.tmdbApiKey.trim()
+        val result = if (tmdbKey.isNotEmpty()) {
+            val resolvedId = tmdbId ?: runCatching {
+                val q = URLEncoder.encode(name, Charsets.UTF_8)
+                tmdb("search/person?query=$q", tmdbKey).path("results").firstOrNull()?.path("id")?.asInt(0)?.takeIf { it > 0 }
+            }.getOrNull()
+            resolvedId?.let { personDetails(it, tmdbKey) }
+        } else {
+            null
+        } ?: zeroConfigPersonDetails(name, imdbId, fallbackPhoto)
+
+        if (result != null) personDetailsCache[cacheKey] = result
+        return result
+    }
+
+    /** An actor's page from TMDB, sorted newest movies & series first. */
     suspend fun personDetails(id: Int, key: String): PersonDetails? = runCatching {
         val person = tmdb("person/$id", key)
         val credits = tmdb("person/$id/combined_credits", key)
@@ -350,25 +503,144 @@ object Enrichment {
             deathday = person.path("deathday").asText().ifBlank { null },
             bio = person.path("biography").asText().ifBlank { null },
             credits = credits.path("cast").asSequence()
-                .sortedByDescending { it.path("popularity").asDouble(0.0) }
                 .mapNotNull { c ->
                     val title = c.path("title").asText().ifBlank { c.path("name").asText() }.ifBlank { return@mapNotNull null }
-                    SimilarTitle(
-                        title = title,
-                        posterUrl = c.path("poster_path").asText().takeIf { it.startsWith("/") }?.let { "$IMAGES/w342$it" },
-                        year = (c.path("release_date").asText().ifBlank { c.path("first_air_date").asText() }).take(4).toIntOrNull(),
-                        rating = c.path("vote_average").asDouble(0.0).takeIf { v -> v > 0.0 },
-                        genres = listOfNotNull(c.path("media_type").asText().ifBlank { null }),
+                    val year = (c.path("release_date").asText().ifBlank { c.path("first_air_date").asText() }).take(4).toIntOrNull()
+                    val mediaType = when (c.path("media_type").asText()) {
+                        "tv" -> "Série"
+                        "movie" -> "Film"
+                        else -> null
+                    }
+                    val pop = c.path("popularity").asDouble(0.0)
+                    Triple(
+                        year ?: 0,
+                        pop,
+                        SimilarTitle(
+                            title = title,
+                            posterUrl = c.path("poster_path").asText().takeIf { it.startsWith("/") }?.let { "$IMAGES/w342$it" },
+                            year = year,
+                            rating = c.path("vote_average").asDouble(0.0).takeIf { v -> v > 0.0 },
+                            genres = listOfNotNull(mediaType, c.path("character").asText().ifBlank { null }),
+                        ),
                     )
                 }
+                .sortedWith(compareByDescending<Triple<Int, Double, SimilarTitle>> { it.first }.thenByDescending { it.second })
+                .map { it.third }
                 .distinctBy { Recommender.normalizedTitle(it.title) }
-                .take(40)
+                .take(45)
                 .toList(),
         )
     }.getOrNull()
 
+    /** Zero-config actor page (no TMDB key): IMDb portrait + French Wikipedia bio + Wikidata latest filmography + Metahub posters. */
+    private suspend fun zeroConfigPersonDetails(name: String, knownImdbId: String?, fallbackPhoto: String?): PersonDetails? = coroutineScope {
+        val identityJob = async { lookupPersonIdentity(name) }
+        val wikiJob = async { fetchWikipediaSummary(name) }
+
+        val (lookedUpNm, lookedUpPhoto) = identityJob.await()
+        val nmId = knownImdbId ?: lookedUpNm
+        val wiki = wikiJob.await()
+
+        val rawCredits = if (nmId != null) {
+            runCatching { fetchWikidataFilmography(nmId) }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+
+        // Fill in any missing titles or ratings on the most recent titles via Cinemeta in parallel.
+        val resolvedCredits = rawCredits.mapIndexed { idx, entry ->
+            async {
+                val needsMeta = entry.title.isBlank() || idx < 10
+                val meta = if (needsMeta && entry.imdbId.startsWith("tt")) {
+                    runCatching { Cinemeta.meta(if (entry.isTv) "series" else "movie", entry.imdbId) }.getOrNull()
+                } else null
+                val title = entry.title.ifBlank { meta?.path("name")?.asText().orEmpty() }.trim()
+                if (title.isEmpty()) return@async null
+                val year = entry.year ?: meta?.path("releaseInfo")?.asText()?.take(4)?.toIntOrNull()
+                val rating = meta?.path("imdbRating")?.asText()?.toDoubleOrNull()?.takeIf { it > 0.0 }
+                val poster = meta?.path("poster")?.asText()?.takeIf { it.startsWith("http") }
+                    ?: "https://images.metahub.space/poster/medium/${entry.imdbId}/img"
+                SimilarTitle(
+                    title = title,
+                    posterUrl = poster,
+                    year = year,
+                    rating = rating,
+                    genres = listOf(if (entry.isTv) "Série" else "Film"),
+                )
+            }
+        }.awaitAll().filterNotNull()
+            .distinctBy { Recommender.normalizedTitle(it.title) }
+            .sortedByDescending { it.year ?: 0 }
+
+        val photo = fallbackPhoto ?: lookedUpPhoto ?: wiki?.photo
+        if (photo == null && wiki?.bio == null && resolvedCredits.isEmpty()) return@coroutineScope null
+        PersonDetails(
+            name = wiki?.title ?: name,
+            photo = photo,
+            knownFor = wiki?.description?.replaceFirstChar { it.uppercase() },
+            bio = wiki?.bio,
+            credits = resolvedCredits,
+        )
+    }
+
+    private data class WikiSummary(val title: String?, val description: String?, val bio: String?, val photo: String?)
+
+    private suspend fun fetchWikipediaSummary(name: String): WikiSummary? {
+        val slug = URLEncoder.encode(name.trim().replace(' ', '_'), Charsets.UTF_8)
+        for (lang in listOf("fr", "en")) {
+            val found = runCatching {
+                val res = app.get(
+                    "https://$lang.wikipedia.org/api/rest_v1/page/summary/$slug",
+                    headers = mapOf("User-Agent" to "MonCloudi/3.5 (https://github.com/Nikola17/MonCloudi)"),
+                    timeout = 8,
+                )
+                if (res.code !in 200..299) return@runCatching null
+                val node = mapper.readTree(res.text)
+                if (node.path("type").asText() == "disambiguation") return@runCatching null
+                WikiSummary(
+                    title = node.path("title").asText().ifBlank { null },
+                    description = node.path("description").asText().ifBlank { null },
+                    bio = node.path("extract").asText().ifBlank { null },
+                    photo = node.path("thumbnail").path("source").asText().takeIf { it.startsWith("http") },
+                )
+            }.getOrNull()
+            if (found != null) return found
+        }
+        return null
+    }
+
+    private data class WikidataCredit(val imdbId: String, val title: String, val year: Int?, val isTv: Boolean)
+
+    private suspend fun fetchWikidataFilmography(nmId: String): List<WikidataCredit> {
+        val sparql = """
+            SELECT ?film ?imdb (MIN(YEAR(?date)) AS ?year) (SAMPLE(?label) AS ?title) (SAMPLE(?isTv) AS ?tv) WHERE {
+              ?actor wdt:P345 "$nmId" .
+              ?film wdt:P161 ?actor .
+              ?film wdt:P345 ?imdb .
+              FILTER(STRSTARTS(?imdb, "tt"))
+              OPTIONAL { ?film wdt:P577 ?date }
+              BIND(EXISTS { ?film wdt:P31/wdt:P279* wd:Q5398426 } AS ?isTv)
+              OPTIONAL { ?film rdfs:label ?frLabel . FILTER(LANG(?frLabel) = "fr") }
+              OPTIONAL { ?film rdfs:label ?enLabel . FILTER(LANG(?enLabel) = "en") }
+              OPTIONAL { ?film wdt:P1476 ?origTitle }
+              BIND(COALESCE(?frLabel, ?enLabel, STR(?origTitle)) AS ?label)
+            } GROUP BY ?film ?imdb ORDER BY DESC(?year) LIMIT 40
+        """.trimIndent()
+        val url = "https://query.wikidata.org/sparql?format=json&query=" + URLEncoder.encode(sparql, Charsets.UTF_8)
+        val root = mapper.readTree(app.get(url, headers = wikidataHeaders, timeout = 12).text)
+        return root.path("results").path("bindings").mapNotNull { row ->
+            val imdb = row.path("imdb").path("value").asText().takeIf { it.startsWith("tt") } ?: return@mapNotNull null
+            val title = row.path("title").path("value").asText().trim().takeUnless { Regex("Q\\d+").matches(it) }.orEmpty()
+            val year = row.path("year").path("value").asText().take(4).toIntOrNull()
+            val isTv = row.path("tv").path("value").asText().equals("true", ignoreCase = true)
+            WikidataCredit(imdb, title, year, isTv)
+        }
+    }
+
     fun clear() {
         synchronized(cache) { cache.clear() }
         genreCatalogCache.clear()
+        personIdentityCache.clear()
+        personDetailsCache.clear()
     }
 }

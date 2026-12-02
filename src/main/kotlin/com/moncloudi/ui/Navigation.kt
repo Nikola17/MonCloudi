@@ -38,7 +38,12 @@ enum class SettingsPage(val title: String) {
 sealed interface Route {
     data class Details(val apiName: String, val url: String, val name: String, val posterUrl: String?) : Route
     data class Category(val apiName: String, val page: MainPageData) : Route
-    data class Actor(val tmdbId: Int, val name: String) : Route
+    data class Actor(
+        val tmdbId: Int? = null,
+        val name: String,
+        val imdbId: String? = null,
+        val photo: String? = null,
+    ) : Route
     data class Settings(val page: SettingsPage) : Route
     data object TvGuide : Route
     data object Stats : Route
