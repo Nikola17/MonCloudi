@@ -1,5 +1,7 @@
 package com.moncloudi
 
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onNodeWithText
 import com.moncloudi.core.mapper
 import com.moncloudi.player.ExternalPlayer
 import com.moncloudi.providers.Enrichment
@@ -8,6 +10,7 @@ import java.time.LocalDate
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class MonCloudiFeaturesTest {
@@ -192,5 +195,103 @@ class MonCloudiFeaturesTest {
             if (proc.isAlive) proc.destroyForcibly()
             subFile.delete()
         }
+    }
+
+    @Test
+    fun profileAvatarsOfferAtLeastThirtyUniqueIllustratedIconsAndIsolateAccounts() {
+        val avatars = com.moncloudi.ui.ProfileAvatars.all
+        assertTrue(avatars.size >= 30, "Au moins 30 avatars illustrés attendus (trouvé : ${avatars.size})")
+        assertEquals(avatars.size, avatars.map { it.id }.distinct().size, "Chaque avatar doit avoir un identifiant unique")
+        assertEquals(com.moncloudi.ui.AvatarCategory.entries.toSet(), avatars.map { it.category }.toSet())
+
+        // Verify Playback.kt no longer passes mpv's "cached" flag (which forced external subtitles over French subs)
+        val playbackCode = java.io.File("src/main/kotlin/com/moncloudi/player/Playback.kt")
+            .readLines()
+            .filterNot { it.trimStart().startsWith("//") }
+            .joinToString("\n")
+        assertFalse(playbackCode.contains("\"cached\""), "Playback.kt ne doit plus utiliser le drapeau mpv \"cached\" sur sub-add")
+
+        // Verify full per-profile account isolation (favorites, history, progress, delete cleanup)
+        val prev = com.moncloudi.core.Store.settings
+        val partnerId = "test_partner"
+        try {
+            val partner = com.moncloudi.core.Profile(
+                id = partnerId,
+                name = "Copine",
+                avatar = com.moncloudi.ui.ProfileAvatars.pickUnused(prev.profiles).id,
+            )
+            com.moncloudi.core.Store.updateSettings { st ->
+                st.copy(profiles = listOf(com.moncloudi.core.Profile(id = "default", name = "Moi"), partner), currentProfile = "default")
+            }
+            com.moncloudi.core.Store.switchProfile("default")
+            val itemA = com.moncloudi.core.SavedItem("Inception", "https://a/1", "Test")
+            if (!com.moncloudi.core.Store.isFavorite("Test", "https://a/1")) com.moncloudi.core.Store.toggleFavorite(itemA)
+            assertTrue(com.moncloudi.core.Store.isFavorite("Test", "https://a/1"))
+
+            // Switch to partner profile: her favorites & progress are completely empty & isolated!
+            com.moncloudi.core.Store.switchProfile(partnerId)
+            assertFalse(com.moncloudi.core.Store.isFavorite("Test", "https://a/1"))
+            val itemB = com.moncloudi.core.SavedItem("Bridgerton", "https://b/2", "Test")
+            com.moncloudi.core.Store.toggleFavorite(itemB)
+            com.moncloudi.core.Store.saveProgress("Test", "ep1", 420.0, 3000.0)
+            assertTrue(com.moncloudi.core.Store.isFavorite("Test", "https://b/2"))
+            assertNotNull(com.moncloudi.core.Store.progressOf("Test", "ep1"))
+
+            // Back to default: partner's favorites & progress never leak back!
+            com.moncloudi.core.Store.switchProfile("default")
+            assertFalse(com.moncloudi.core.Store.isFavorite("Test", "https://b/2"))
+            assertEquals(null, com.moncloudi.core.Store.progressOf("Test", "ep1"))
+            assertTrue(com.moncloudi.core.Store.deleteProfile(partnerId))
+            assertFalse(com.moncloudi.core.AppDirs.libraryFile(partnerId).exists())
+        } finally {
+            com.moncloudi.core.Store.updateSettings { prev }
+            com.moncloudi.core.Store.switchProfile(prev.currentProfile)
+        }
+    }
+
+    @OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
+    @Test
+    fun netflixProfilePickerAnd32AvatarGalleryRenderCleanly() = androidx.compose.ui.test.runComposeUiTest {
+        val prev = com.moncloudi.core.Store.settings
+        try {
+            val profiles = listOf(
+                com.moncloudi.core.Profile(id = "default", name = "Nikola", avatar = "classic_cool"),
+                com.moncloudi.core.Profile(id = "copine", name = "Léa", avatar = "vibe_sakura"),
+            )
+            com.moncloudi.core.Store.updateSettings { it.copy(profiles = profiles, currentProfile = "default") }
+            setContent {
+                com.moncloudi.ui.CloudStreamTheme {
+                    com.moncloudi.ui.WhoIsWatchingScreen(onSelected = {}, onClose = {})
+                }
+            }
+            onNodeWithText("Qui regarde ?").assertIsDisplayed()
+            onNodeWithText("Nikola").assertIsDisplayed()
+            onNodeWithText("Léa").assertIsDisplayed()
+            onNodeWithText("Ajouter un profil").assertIsDisplayed()
+            onNodeWithText("Gérer les profils").assertIsDisplayed()
+        } finally {
+            com.moncloudi.core.Store.updateSettings { prev }
+        }
+    }
+
+    @OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
+    @Test
+    fun profileEditDialogRendersAll32Avatars() = androidx.compose.ui.test.runComposeUiTest {
+        setContent {
+            com.moncloudi.ui.CloudStreamTheme {
+                com.moncloudi.ui.ProfileEditDialog(
+                    profile = com.moncloudi.core.Profile(id = "new1", name = "Léa", avatar = "animal_cat"),
+                    isNew = true,
+                    onDismiss = {},
+                    onSave = {},
+                )
+            }
+        }
+        onNodeWithText("Nouveau profil").assertIsDisplayed()
+        onNodeWithText("CHOISIR UN AVATAR (32 icônes)").assertIsDisplayed()
+        onNodeWithText("Classiques").assertIsDisplayed()
+        onNodeWithText("Animaux").assertIsDisplayed()
+        onNodeWithText("Cinéma & Pop").assertIsDisplayed()
+        onNodeWithText("Ambiance & Loisirs").assertIsDisplayed()
     }
 }

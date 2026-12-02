@@ -73,18 +73,73 @@ fun UpdateSettings() {
     val nav = LocalNavigator.current
     val scope = rememberCoroutineScope()
     var update by remember { mutableStateOf<Updates.Release?>(null) }
+    var availableRelease by remember { mutableStateOf<Updates.Release?>(null) }
+    var checking by remember { mutableStateOf(false) }
+    var checkMessage by remember { mutableStateOf<String?>(null) }
+    var checkIsError by remember { mutableStateOf(false) }
     var logs by remember { mutableStateOf(false) }
     var report by remember { mutableStateOf(false) }
     var androidImport by remember { mutableStateOf<com.moncloudi.core.AndroidImport.Imported?>(null) }
 
-    SettingsCategory("Mises à jour de l'application")
-    SettingsItem("Vérifier les mises à jour", "Version installée : $APP_VERSION") {
+    fun runUpdateCheck() {
+        if (checking) return
+        checking = true
+        checkMessage = "Vérification sur GitHub…"
+        checkIsError = false
         scope.launch {
-            val release = runCatching { withContext(Dispatchers.IO) { Updates.check(APP_VERSION) } }.getOrElse {
-                nav.toast("Impossible de vérifier : ${it.message}"); return@launch
+            val result = runCatching { withContext(Dispatchers.IO) { Updates.checkStatus(APP_VERSION) } }
+            checking = false
+            result.onFailure { err ->
+                val msg = "Impossible de vérifier : ${err.message ?: err.javaClass.simpleName}"
+                checkMessage = msg
+                checkIsError = true
+                nav.toast(msg)
+            }.onSuccess { status ->
+                val time = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date())
+                if (status.update == null) {
+                    availableRelease = null
+                    checkMessage = "✓ MonCloudi $APP_VERSION est à jour (dernière version : v${status.latestVersion} · $time)"
+                    checkIsError = false
+                    nav.toast("MonCloudi $APP_VERSION est à jour")
+                } else {
+                    availableRelease = status.update
+                    checkMessage = "Nouvelle version v${status.update.version} disponible !"
+                    checkIsError = false
+                    update = status.update
+                }
             }
-            if (release == null) nav.toast("MonCloudi est à jour") else update = release
         }
+    }
+
+    SettingsCategory("Mises à jour de l'application")
+    SettingsItem(
+        title = "Vérifier les mises à jour",
+        subtitle = buildString {
+            append("Version installée : v$APP_VERSION")
+            checkMessage?.let { append("  ·  ").append(it) }
+        },
+        trailing = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (checking) {
+                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                } else if (availableRelease != null) {
+                    Button(onClick = { update = availableRelease }) {
+                        Text("Installer v${availableRelease!!.version}")
+                    }
+                } else {
+                    OutlinedButton(onClick = ::runUpdateCheck) { Text("Vérifier") }
+                }
+            }
+        },
+        onClick = ::runUpdateCheck,
+    )
+    if (checkIsError && checkMessage != null) {
+        Text(
+            checkMessage!!,
+            color = CsColors.Error,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+        )
     }
     SettingsSwitch("Afficher les mises à jour de l'application", "Vérifie au démarrage", s.checkAppUpdates) { v ->
         Store.updateSettings { it.copy(checkAppUpdates = v) }
@@ -242,157 +297,92 @@ private fun PinSetupDialog(current: String?, onDismiss: () -> Unit, onSave: (Str
     )
 }
 
-private val avatarColors = listOf(0xFF3D50FA, 0xFFE91E63, 0xFF4CAF50, 0xFFFF9800, 0xFF7B61FF, 0xFF00BCD4, 0xFFF44336, 0xFF9E9E9E)
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ProfileSettings() {
     val s = Store.settings
     val nav = LocalNavigator.current
     var editing by remember { mutableStateOf<Profile?>(null) }
+    var editingIsNew by remember { mutableStateOf(false) }
     var unlocking by remember { mutableStateOf<Profile?>(null) }
     SettingsCategory("Profils")
     Text(
-        "Chaque profil a ses propres favoris, historique et progression, comme les comptes de l'application Android.",
+        "Chaque profil dispose de son propre compte comme sur Netflix : favoris, historique, reprises, statistiques et recommandations indépendants.",
         color = CsColors.TextMuted, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
     )
+    SettingsSwitch("Choisir le profil au démarrage", "Affiche l'écran « Qui regarde ? » dès qu'il y a plusieurs profils", s.askProfileAtStartup) { v ->
+        Store.updateSettings { it.copy(askProfileAtStartup = v) }
+    }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(24.dp), verticalArrangement = Arrangement.spacedBy(24.dp), modifier = Modifier.padding(8.dp)) {
         s.profiles.forEach { profile ->
-            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(130.dp)) {
+            val isActive = profile.id == s.currentProfile
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(134.dp)) {
                 Box(
-                    Modifier.clip(CircleShape)
-                        .border(3.dp, if (profile.id == s.currentProfile) Color.White else Color.Transparent, CircleShape)
+                    Modifier
+                        .clip(RoundedCornerShape(percent = 18))
+                        .border(3.dp, if (isActive) Color.White else Color.White.copy(alpha = 0.08f), RoundedCornerShape(percent = 18))
                         .clickable {
-                            if (profile.id == s.currentProfile) return@clickable
+                            if (isActive) return@clickable
                             if (com.moncloudi.core.Parental.codeFor(profile) != null) unlocking = profile else {
-                                Store.switchProfile(profile.id); nav.toast("Profil : ${profile.name}")
+                                switchToProfile(profile, nav)
                             }
-                        }
-                ) { Avatar(profile, 96) }
-                Text(profile.name, fontSize = 16.sp, modifier = Modifier.padding(top = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        },
+                ) { Avatar(profile, 100) }
+                Text(
+                    profile.name,
+                    fontSize = 16.sp,
+                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+                    modifier = Modifier.padding(top = 8.dp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 Row {
-                    IconButton(onClick = { editing = profile }) { Icon(Icons.Default.Edit, "Modifier", tint = CsColors.TextMuted) }
-                    if (profile.id != "default" && profile.id != s.currentProfile) {
-                        IconButton(onClick = {
-                            Store.updateSettings { st -> st.copy(profiles = st.profiles - profile) }
-                            com.moncloudi.core.AppDirs.libraryFile(profile.id).delete()
-                        }) { Icon(Icons.Default.Delete, "Supprimer", tint = CsColors.TextMuted) }
+                    IconButton(onClick = { editing = profile; editingIsNew = false }) { Icon(Icons.Default.Edit, "Modifier", tint = CsColors.TextMuted) }
+                    if (profile.id != "default" && !isActive) {
+                        IconButton(onClick = { Store.deleteProfile(profile.id) }) { Icon(Icons.Default.Delete, "Supprimer", tint = CsColors.TextMuted) }
                     }
                 }
             }
         }
-        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(130.dp)) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(134.dp)) {
             Box(
-                Modifier.size(96.dp).clip(CircleShape).background(CsColors.SurfaceHigh)
-                    .clickable { editing = Profile(id = UUID.randomUUID().toString().take(8), name = "", color = avatarColors.random()) },
+                Modifier.size(100.dp).clip(RoundedCornerShape(percent = 18)).background(CsColors.SurfaceHigh)
+                    .clickable {
+                        val next = ProfileAvatars.pickUnused(s.profiles)
+                        editing = Profile(id = UUID.randomUUID().toString().take(8), name = "", color = next.bgTop, avatar = next.id)
+                        editingIsNew = true
+                    },
                 contentAlignment = Alignment.Center,
             ) { Icon(Icons.Default.Add, "Ajouter", modifier = Modifier.size(40.dp)) }
             Text("Ajouter", fontSize = 16.sp, modifier = Modifier.padding(top = 8.dp))
         }
     }
     editing?.let { profile ->
-        ProfileEditDialog(profile, onDismiss = { editing = null }) { updated ->
+        val canDelete = !editingIsNew && profile.id != "default" && profile.id != s.currentProfile
+        ProfileEditDialog(
+            profile = profile,
+            isNew = editingIsNew,
+            canDelete = canDelete,
+            onDismiss = { editing = null },
+            onDelete = if (canDelete) { { Store.deleteProfile(profile.id); editing = null } } else null,
+        ) { updated ->
             Store.updateSettings { st ->
                 val exists = st.profiles.any { it.id == updated.id }
-                st.copy(profiles = if (exists) st.profiles.map { if (it.id == updated.id) updated else it } else st.profiles + updated)
+                val newList = if (exists) st.profiles.map { if (it.id == updated.id) updated else it } else st.profiles + updated
+                st.copy(
+                    profiles = newList,
+                    askProfileAtStartup = if (!exists && newList.size >= 2) true else st.askProfileAtStartup,
+                )
             }
             editing = null
         }
     }
     unlocking?.let { profile ->
         PinCheckDialog(com.moncloudi.core.Parental.codeFor(profile)!!, "Code du profil ${profile.name}", onDismiss = { unlocking = null }) {
-            Store.switchProfile(profile.id)
+            switchToProfile(profile, nav)
             unlocking = null
         }
     }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun ProfileEditDialog(profile: Profile, onDismiss: () -> Unit, onSave: (Profile) -> Unit) {
-    var name by remember { mutableStateOf(profile.name) }
-    var color by remember { mutableStateOf(profile.color) }
-    var pin by remember { mutableStateOf(profile.pin.orEmpty()) }
-    var kids by remember { mutableStateOf(profile.kids) }
-    var maxAge by remember { mutableStateOf(profile.maxAge) }
-    var blockUnrated by remember { mutableStateOf(profile.blockUnrated) }
-    var hidden by remember { mutableStateOf(profile.hiddenProviders) }
-    val needsParentalCode = kids && Store.settings.parentalPin == null
-    var parentalCode by remember { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (profile.name.isEmpty()) "Nouveau profil" else "Modifier le profil") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(name, { name = it.take(24) }, label = { Text("Nom") }, singleLine = true)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    avatarColors.forEach { c ->
-                        Box(
-                            Modifier.size(36.dp).clip(CircleShape).background(Color(c))
-                                .border(3.dp, if (c == color) Color.White else Color.Transparent, CircleShape)
-                                .clickable { color = c }
-                        )
-                    }
-                }
-                OutlinedTextField(
-                    pin, { pin = it.filter(Char::isDigit).take(8) }, label = { Text("Code du profil (facultatif)") },
-                    singleLine = true, visualTransformation = PasswordVisualTransformation(),
-                )
-                // Parental control.
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Profil enfant")
-                        Text(
-                            "Titres trop âgés et contenu NSFW cachés ; pour en sortir ou ouvrir les paramètres, il faut le code parental",
-                            color = CsColors.TextMuted, fontSize = 12.sp,
-                        )
-                    }
-                    Switch(kids, { kids = it })
-                }
-                if (kids) {
-                    Text("Âge maximum", color = CsColors.TextMuted, fontSize = 13.sp)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(6, 10, 12, 14, 16).forEach { age ->
-                            FilterChip(maxAge == age, { maxAge = age }, { Text(I18n.tr("{} ans").replace("{}", age.toString())) })
-                        }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Bloquer les titres sans âge connu", Modifier.weight(1f), fontSize = 14.sp)
-                        Switch(blockUnrated, { blockUnrated = it })
-                    }
-                    val providers = com.moncloudi.plugins.PluginManager.providers.map { it.name }.distinct().sorted()
-                    if (providers.isNotEmpty()) {
-                        Text("Extensions masquées dans ce profil", color = CsColors.TextMuted, fontSize = 13.sp)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            providers.forEach { p -> FilterChip(p in hidden, { hidden = if (p in hidden) hidden - p else hidden + p }, { Text(p) }) }
-                        }
-                    }
-                    if (needsParentalCode) {
-                        OutlinedTextField(
-                            parentalCode, { parentalCode = it.filter(Char::isDigit).take(8) },
-                            label = { Text("Code parental (4 à 8 chiffres)") }, singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
-                            supportingText = { Text("Demandé pour quitter un profil enfant et ouvrir les paramètres") },
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(enabled = name.isNotBlank() && (!needsParentalCode || parentalCode.length >= 4), onClick = {
-                if (needsParentalCode) Store.updateSettings { it.copy(parentalPin = parentalCode) }
-                onSave(
-                    profile.copy(
-                        name = name.trim(), color = color, pin = pin.ifBlank { null },
-                        kids = kids, maxAge = maxAge, blockUnrated = blockUnrated, hiddenProviders = hidden,
-                    ),
-                )
-            }) {
-                Text("Enregistrer")
-            }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Annuler") } },
-    )
 }
 
 @Composable

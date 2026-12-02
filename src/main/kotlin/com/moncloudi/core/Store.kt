@@ -23,12 +23,14 @@ data class InstalledPlugin(
 
 enum class PlayerKind { MPV, VLC, CUSTOM }
 
-/** A user profile: its own favorites, history and progress, like CloudStream's accounts. */
+/** A user profile: its own favorites, history, progress, taste recommendations and stats (like Netflix). */
 data class Profile(
     val id: String = "default",
     val name: String = "Défaut",
-    /** ARGB color of the avatar. */
+    /** ARGB color fallback when [avatar] is set to "initial" or unknown. */
     val color: Long = 0xFF3D50FA,
+    /** Illustrated avatar id from `ProfileAvatars` (32 icons), or `"initial"` for a color monogram. */
+    val avatar: String = "classic_smile",
     /** Optional 4-digit code asked when switching to this profile. */
     val pin: String? = null,
     /** Child profile: titles above [maxAge] and NSFW hidden; leaving it asks for the parental code. */
@@ -226,7 +228,7 @@ data class Settings(
     val parentalPin: String? = null,
     val profiles: List<Profile> = listOf(Profile()),
     val currentProfile: String = "default",
-    val askProfileAtStartup: Boolean = false,
+    val askProfileAtStartup: Boolean = true,
     /** Code asked when the app starts. */
     val appPin: String? = null,
     val iptvAccounts: List<IptvAccount> = emptyList(),
@@ -345,7 +347,7 @@ data class NewEpisode(
     val foundAt: Long = 0,
 )
 
-private const val SETTINGS_VERSION = 3
+private const val SETTINGS_VERSION = 4
 
 /** Persistent app state, observable from Compose. */
 object Store {
@@ -357,6 +359,10 @@ object Store {
     val profile: Profile
         get() = settings.profiles.firstOrNull { it.id == settings.currentProfile } ?: settings.profiles.first()
 
+    /** Called after switching profiles so UI caches (search, home, details) refresh cleanly. */
+    @Volatile
+    var onProfileSwitched: (() -> Unit)? = null
+
     private fun migrate(loaded: Settings): Settings {
         var s = loaded
         if (s.settingsVersion < 2) {
@@ -367,6 +373,10 @@ object Store {
             // v3: stabilized integrated player inside MonCloudi's window enabled by default.
             s = s.copy(playerInWindow = true)
         }
+        if (s.settingsVersion < 4) {
+            // v4: Netflix-style "Qui regarde ?" enabled by default whenever 2+ profiles exist.
+            s = s.copy(askProfileAtStartup = true)
+        }
         if (s.profiles.isEmpty()) s = s.copy(profiles = listOf(Profile()), currentProfile = "default")
         return s.copy(settingsVersion = SETTINGS_VERSION)
     }
@@ -376,6 +386,19 @@ object Store {
         Parental.unlocked = false
         updateSettings { it.copy(currentProfile = id) }
         library = readJsonFile(AppDirs.libraryFile(id)) { UserLibrary() }
+        runCatching { Taste.current() }
+        runCatching { onProfileSwitched?.invoke() }
+    }
+
+    /** Deletes a non-default, non-active profile along with its isolated library, taste and stats files. */
+    @Synchronized
+    fun deleteProfile(id: String): Boolean {
+        if (id == "default" || id == settings.currentProfile) return false
+        updateSettings { st -> st.copy(profiles = st.profiles.filterNot { it.id == id }) }
+        runCatching { AppDirs.libraryFile(id).delete() }
+        runCatching { java.io.File(AppDirs.root, "taste-$id.json").delete() }
+        runCatching { java.io.File(AppDirs.root, "stats-$id.json").delete() }
+        return true
     }
 
     /** Reloads everything from disk (after restoring a backup). */

@@ -57,7 +57,7 @@ import com.moncloudi.core.Store
  */
 val APP_VERSION: String = System.getProperty("jpackage.app-version")?.trim()?.takeIf { it.isNotEmpty() }
     ?: object {}.javaClass.getResourceAsStream("/app-version.txt")?.bufferedReader()?.use { it.readText().trim() }?.takeIf { it.isNotEmpty() }
-    ?: "3.4.3"
+    ?: "3.5.0"
 
 /** Main settings page, laid out like the Android app (profile, then categories). */
 @Composable
@@ -68,11 +68,14 @@ fun SettingsScreen() {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 32.dp)) {
         Spacer(Modifier.height(120.dp))
         Row(
-            Modifier.clip(RoundedCornerShape(12.dp)).clickable { nav.push(Route.Settings(SettingsPage.Profiles)) }.padding(8.dp),
+            Modifier.clip(RoundedCornerShape(14.dp)).clickable { nav.push(Route.Settings(SettingsPage.Profiles)) }.padding(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Avatar(profile, 72)
-            Text(profile.name, fontSize = 26.sp, modifier = Modifier.padding(start = 18.dp))
+            Column(Modifier.padding(start = 18.dp)) {
+                Text(profile.name, fontSize = 26.sp, fontWeight = FontWeight.SemiBold)
+                Text("Changer ou gérer les profils", fontSize = 13.sp, color = CsColors.TextMuted)
+            }
         }
         Spacer(Modifier.height(28.dp))
         listOf(
@@ -114,12 +117,13 @@ private fun CategoryRow(title: String, onClick: () -> Unit) {
 
 @Composable
 fun Avatar(profile: Profile, sizeDp: Int) {
-    Box(
-        Modifier.size(sizeDp.dp).clip(CircleShape).background(Color(profile.color)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(profile.name.take(1).uppercase(), fontSize = (sizeDp * 0.42).sp, fontWeight = FontWeight.Bold, color = Color.White)
-    }
+    ProfileAvatarTile(
+        avatarId = profile.avatar,
+        fallbackColor = profile.color,
+        fallbackName = profile.name,
+        sizeDp = sizeDp,
+        cornerPercent = 18,
+    )
 }
 
 /** A settings sub-page with its back button. */

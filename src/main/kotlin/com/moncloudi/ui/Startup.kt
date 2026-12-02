@@ -44,7 +44,12 @@ fun StartupGate(nav: Navigator) {
             !unlocked -> Box(Modifier.fillMaxSize().background(CsColors.Background)) {
                 PinCheckDialog(Store.settings.appPin!!, "MonCloudi est verrouillé", onDismiss = null) { unlocked = true }
             }
-            !profileChosen -> WhoIsWatching { profileChosen = true }
+            !profileChosen -> WhoIsWatchingScreen(
+                onSelected = { profile ->
+                    switchToProfile(profile)
+                    profileChosen = true
+                },
+            )
             else -> {
                 App(nav)
                 if (!Store.settings.firstLaunchDone) SetupDialog()
@@ -52,40 +57,6 @@ fun StartupGate(nav: Navigator) {
             }
         }
     } }
-}
-
-@Composable
-private fun WhoIsWatching(onDone: () -> Unit) {
-    var unlocking by remember { mutableStateOf<Profile?>(null) }
-    Column(
-        Modifier.fillMaxSize().background(CsColors.Background),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text("Qui regarde ?", fontSize = 40.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(40.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(32.dp)) {
-            Store.settings.profiles.forEach { profile ->
-                Column(
-                    Modifier.clip(RoundedCornerShape(12.dp)).clickable {
-                        if (com.moncloudi.core.Parental.codeFor(profile) != null) unlocking = profile else {
-                            Store.switchProfile(profile.id); onDone()
-                        }
-                    }.padding(12.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Avatar(profile, 120)
-                    Text(profile.name, fontSize = 20.sp, modifier = Modifier.padding(top = 12.dp))
-                }
-            }
-        }
-    }
-    unlocking?.let { profile ->
-        PinCheckDialog(com.moncloudi.core.Parental.codeFor(profile)!!, "Code du profil ${profile.name}", onDismiss = { unlocking = null }) {
-            Store.switchProfile(profile.id)
-            onDone()
-        }
-    }
 }
 
 /**

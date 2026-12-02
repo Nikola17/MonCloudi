@@ -58,6 +58,9 @@ class Lot5Test {
 
     @Test
     fun downloadsAndChecksTheInstaller() = runBlocking {
+        val upToDate = Updates.checkStatus("9.9.0")
+        assertEquals("9.9.0", upToDate.latestVersion)
+        assertNull(upToDate.update)
         assertNull(Updates.check("9.9.0"))
         val release = assertNotNull(Updates.check("2.5.0"))
         assertEquals("9.9.0", release.version)
@@ -71,6 +74,31 @@ class Lot5Test {
         served = installer.copyOf().also { it[1000] = 42 }
         assertFailsWith<IllegalStateException> { Updates.download(release) }
         assertFalse(file.exists())
+    }
+
+    @Test
+    fun actorImageHelpersAndZeroConfigEnrichment() = runBlocking {
+        assertEquals(
+            "https://m.media-amazon.com/images/M/abc._V1_UX300_.jpg",
+            com.moncloudi.providers.Enrichment.resizeImdbPhoto("https://m.media-amazon.com/images/M/abc._V1_.jpg", 300),
+        )
+        assertEquals(
+            "https://commons.wikimedia.org/wiki/Special:FilePath/Actor.jpg?width=260",
+            com.moncloudi.providers.Enrichment.wikimediaThumbUrl("http://commons.wikimedia.org/wiki/Special:FilePath/Actor.jpg", 260),
+        )
+        if (System.getProperty("test.network") == "true") {
+            val prevKey = com.moncloudi.core.Store.settings.tmdbApiKey
+            try {
+                com.moncloudi.core.Store.updateSettings { it.copy(tmdbApiKey = "") }
+                val actor = assertNotNull(com.moncloudi.providers.Enrichment.personDetailsFor("Leonardo DiCaprio"))
+                assertNotNull(actor.photo, "La photo de l'acteur doit être trouvée sans clé TMDB")
+                assertTrue(actor.credits.size >= 5, "La filmographie doit contenir les derniers films sans clé TMDB")
+                val years = actor.credits.mapNotNull { it.year }
+                assertTrue(years.first() >= 2020, "Les films les plus récents doivent apparaître en premier ($years)")
+            } finally {
+                com.moncloudi.core.Store.updateSettings { it.copy(tmdbApiKey = prevKey) }
+            }
+        }
     }
 
     @Test

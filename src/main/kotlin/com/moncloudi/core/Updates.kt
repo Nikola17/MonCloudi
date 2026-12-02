@@ -30,7 +30,13 @@ object Updates {
         data class Paragraph(val text: String) : NoteItem()
     }
 
+    data class CheckResult(
+        val latestVersion: String,
+        val update: Release?,
+    )
+
     internal var api = "https://api.github.com/repos/Nikola17/MonCloudi/releases/latest"
+    internal var webLatestUrl = "https://github.com/Nikola17/MonCloudi/releases/latest"
 
     private val os = System.getProperty("os.name").lowercase()
     private val isWindows = "win" in os
@@ -40,18 +46,67 @@ object Updates {
     val supportsAutoRestart: Boolean get() = isWindows
 
     /** Latest MonCloudi release on GitHub, if newer than [current]. */
-    suspend fun check(current: String): Release? {
-        val node = mapper.readTree(app.get(api, cacheTime = 0).text)
-        val tag = node.get("tag_name")?.asText()?.removePrefix("v") ?: return null
-        if (!isNewer(tag, current)) return null
-        val assets = node.path("assets").map { Asset(it.path("name").asText(), it.path("browser_download_url").asText(), it.path("size").asLong()) }
-        return Release(
-            tag,
-            node.get("html_url")?.asText().orEmpty(),
-            node.get("body")?.asText(),
-            installerNames(tag).firstNotNullOfOrNull { name -> assets.firstOrNull { it.name == name } },
-            assets.firstOrNull { it.name == "SHA256SUMS.txt" },
-        )
+    suspend fun check(current: String): Release? = checkStatus(current).update
+
+    /**
+     * Checks GitHub for the latest release with explicit `User-Agent`, no-cache headers, HTTP status
+     * verification, and automatic redirect fallback if the GitHub REST API is rate-limited (HTTP 403).
+     */
+    suspend fun checkStatus(current: String): CheckResult {
+        val request = Request.Builder()
+            .url(api)
+            .header("User-Agent", "MonCloudi")
+            .header("Accept", "application/vnd.github+json")
+            .header("Cache-Control", "no-cache")
+            .build()
+        val response = app.baseClient.newCall(request).execute()
+        response.use { res ->
+            if (res.code == 403 && api.contains("api.github.com")) {
+                return checkViaWebRedirect(current)
+            }
+            if (!res.isSuccessful) error("HTTP ${res.code}")
+            val body = res.body.string()
+            val node = mapper.readTree(body)
+            val tag = node.get("tag_name")?.asText()?.removePrefix("v")?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: error("Réponse GitHub invalide")
+            if (!isNewer(tag, current)) return CheckResult(tag, null)
+            val assets = node.path("assets").map {
+                Asset(it.path("name").asText(), it.path("browser_download_url").asText(), it.path("size").asLong())
+            }
+            val release = Release(
+                version = tag,
+                url = node.get("html_url")?.asText().orEmpty(),
+                notes = node.get("body")?.asText(),
+                installer = installerNames(tag).firstNotNullOfOrNull { name -> assets.firstOrNull { it.name == name } },
+                checksums = assets.firstOrNull { it.name == "SHA256SUMS.txt" },
+            )
+            return CheckResult(tag, release)
+        }
+    }
+
+    /** Fallback when `api.github.com` is rate-limited: follows `/releases/latest` redirect to `/releases/tag/vX.Y.Z`. */
+    private fun checkViaWebRedirect(current: String): CheckResult {
+        val noRedirectClient = app.baseClient.newBuilder().followRedirects(false).followSslRedirects(false).build()
+        val req = Request.Builder().url(webLatestUrl).header("User-Agent", "MonCloudi").build()
+        noRedirectClient.newCall(req).execute().use { res ->
+            val location = res.header("Location") ?: error("Limite API GitHub atteinte (HTTP 403)")
+            val tag = location.substringAfterLast("/tag/").removePrefix("v").substringBefore("?").trim()
+            if (tag.isEmpty() || tag == location) error("Impossible de lire la dernière version")
+            if (!isNewer(tag, current)) return CheckResult(tag, null)
+            val installerName = installerNames(tag).firstOrNull()
+            val dlBase = "https://github.com/Nikola17/MonCloudi/releases/download/v$tag"
+            return CheckResult(
+                tag,
+                Release(
+                    version = tag,
+                    url = location,
+                    notes = null,
+                    installer = installerName?.let { Asset(it, "$dlBase/$it", 0L) },
+                    checksums = Asset("SHA256SUMS.txt", "$dlBase/SHA256SUMS.txt", 0L),
+                ),
+            )
+        }
     }
 
     /** Release files that install this version here, best first (names given by the build, see build.yml). */

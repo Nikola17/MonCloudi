@@ -9,6 +9,7 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.TooltipArea
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -17,8 +18,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -37,14 +40,18 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -66,6 +73,7 @@ fun rememberNavigator(): Navigator {
 @Composable
 fun App(nav: Navigator) {
     val tabs = rememberSaveableStateHolder()
+    var showProfileSwitcher by remember { mutableStateOf(false) }
     CloudStreamTheme {
         CompositionLocalProvider(LocalNavigator provides nav) {
             val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
@@ -73,6 +81,10 @@ fun App(nav: Navigator) {
                 // Keyboard / gamepad: the arrows move between posters, buttons and the sidebar (Enter opens).
                 Modifier.fillMaxSize().onKeyEvent { event ->
                     if (event.type != androidx.compose.ui.input.key.KeyEventType.KeyDown) return@onKeyEvent false
+                    if (showProfileSwitcher && event.key == androidx.compose.ui.input.key.Key.Escape) {
+                        showProfileSwitcher = false
+                        return@onKeyEvent true
+                    }
                     if (com.moncloudi.player.PlayerSurface.active && !com.moncloudi.player.PlayerSurface.panelOpen) return@onKeyEvent false
                     val direction = when (event.key) {
                         androidx.compose.ui.input.key.Key.DirectionLeft -> androidx.compose.ui.focus.FocusDirection.Left
@@ -88,7 +100,9 @@ fun App(nav: Navigator) {
             ) {
                 Box(Modifier.fillMaxSize()) {
                 Row(Modifier.fillMaxSize()) {
-                    if (!(HomeState.cinema && nav.tab == Tab.Home && nav.stack.isEmpty())) Sidebar(nav)
+                    if (!(HomeState.cinema && nav.tab == Tab.Home && nav.stack.isEmpty())) {
+                        Sidebar(nav, onSwitchProfile = { showProfileSwitcher = true })
+                    }
                     Box(Modifier.weight(1f).fillMaxHeight()) {
                         // The current tab stays composed under opened pages to keep its scroll position.
                         tabs.SaveableStateProvider(nav.tab) {
@@ -117,6 +131,15 @@ fun App(nav: Navigator) {
                         SnackbarHost(nav.snackbar, Modifier.align(Alignment.BottomCenter).padding(16.dp))
                     }
                 }
+                if (showProfileSwitcher) {
+                    WhoIsWatchingScreen(
+                        onSelected = { profile ->
+                            switchToProfile(profile, nav)
+                            showProfileSwitcher = false
+                        },
+                        onClose = { showProfileSwitcher = false },
+                    )
+                }
                 // The video inside the window, above everything (the pages stay as they were underneath).
                 if (com.moncloudi.player.PlayerSurface.active) EmbeddedPlayer()
                 }
@@ -125,15 +148,73 @@ fun App(nav: Navigator) {
     }
 }
 
-/** CloudStream's TV-style side bar: icons only, vertically centered. */
+/** CloudStream's TV-style side bar with 1-click Netflix profile switcher at the top. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Sidebar(nav: Navigator) {
+private fun Sidebar(nav: Navigator, onSwitchProfile: () -> Unit) {
+    val profile = com.moncloudi.core.Store.profile
+    val profileInteraction = remember { MutableInteractionSource() }
+    val profileHovered by profileInteraction.collectIsActiveAsState()
+
     Column(
-        Modifier.width(88.dp).fillMaxHeight().background(CsColors.Sidebar),
-        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+        Modifier.width(88.dp).fillMaxHeight().background(CsColors.Sidebar).padding(vertical = 18.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        // 1-click Netflix-style profile switcher button right in the sidebar.
+        TooltipArea(
+            tooltip = {
+                Text(
+                    "Profil : ${profile.name} · Changer",
+                    fontSize = 13.sp,
+                    color = Color.White,
+                    modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(CsColors.SurfaceHigh)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                )
+            },
+            delayMillis = 300,
+        ) {
+            Column(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .hoverable(profileInteraction)
+                    .clickable(profileInteraction, indication = null, onClick = onSwitchProfile)
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(percent = 20))
+                        .border(
+                            if (profileHovered) 2.5.dp else 1.5.dp,
+                            if (profileHovered) Color.White else Color.White.copy(alpha = 0.22f),
+                            RoundedCornerShape(percent = 20),
+                        ),
+                ) {
+                    ProfileAvatarTile(
+                        avatarId = profile.avatar,
+                        fallbackColor = profile.color,
+                        fallbackName = profile.name,
+                        sizeDp = 46,
+                        cornerPercent = 20,
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    profile.name,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (profileHovered) Color.White else CsColors.TextMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        Column(
+            Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
         Tab.entries.forEach { tab ->
             val selected = nav.tab == tab
             val interaction = remember { MutableInteractionSource() }
@@ -179,6 +260,7 @@ private fun Sidebar(nav: Navigator) {
                     }
                 }
             }
+        }
         }
     }
 }
