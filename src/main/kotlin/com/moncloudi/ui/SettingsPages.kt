@@ -63,6 +63,31 @@ fun GeneralSettings() {
     }
     SettingsItem("Mention légale", "MonCloudi n'héberge aucun contenu") { legal = true }
 
+    SettingsCategory("Accueil et bandes-annonces")
+    SettingsSwitch(
+        "Bandes-annonces automatiques sur l'accueil",
+        "Lance automatiquement la bande-annonce en arrière-plan de la bannière (désactivez pour garder l'image fixe)",
+        s.heroTrailers,
+    ) { v -> Store.updateSettings { it.copy(heroTrailers = v) } }
+    if (s.heroTrailers) {
+        SettingsSwitch(
+            "Son activé sur les bandes-annonces",
+            "Active automatiquement le son dès le démarrage de la bande-annonce",
+            s.heroTrailerSound,
+        ) { v -> Store.updateSettings { it.copy(heroTrailerSound = v) } }
+        SettingsChoice(
+            "Qualité des bandes-annonces",
+            listOf(
+                null to "Automatique (adaptatif)",
+                1080 to "1080p (Full HD)",
+                720 to "720p (HD)",
+                480 to "480p",
+                360 to "360p (économie de débit)",
+            ),
+            s.heroTrailerQuality,
+        ) { v -> Store.updateSettings { it.copy(heroTrailerQuality = v) } }
+    }
+
     SettingsCategory("Téléchargements")
     SettingsItem("Dossier de téléchargement", DownloadManager.folder.path) {
         chooseFolder("Dossier de téléchargement")?.let { dir -> Store.updateSettings { it.copy(downloadDir = dir) } }
@@ -362,7 +387,11 @@ fun LayoutSettings() {
 
     SettingsCategory("Fonctionnalités")
     SettingsSwitch("Bannière en haut de l'accueil", null, s.showHero) { v -> Store.updateSettings { it.copy(showHero = v) } }
-    SettingsSwitch("Bandes-annonces dans la bannière", "Lecture sans le son après quelques secondes", s.heroTrailers) { v ->
+    SettingsSwitch(
+        "Bandes-annonces automatiques sur l'accueil",
+        "Lance automatiquement la bande-annonce en arrière-plan de la bannière",
+        s.heroTrailers,
+    ) { v ->
         Store.updateSettings { it.copy(heroTrailers = v) }
     }
     SettingsSwitch("Afficher la distribution", "Sur la fiche des films et séries", s.showCast) { v -> Store.updateSettings { it.copy(showCast = v) } }

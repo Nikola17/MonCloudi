@@ -207,9 +207,10 @@ object Trailers {
         val bitrateKbps: Int,
         val url: String,
         val hasAudio: Boolean = false,
+        val fps: Double = 24.0,
     )
 
-    /** Streams of a trailer for the home banner: adaptive video tiers, separate audio, and duration. */
+    /** Streams of a trailer for the home banner: adaptive video tiers, separate audio, native fps and duration. */
     data class BannerStreams(
         val video: String,
         val audio: String?,
@@ -218,6 +219,7 @@ object Trailers {
         val variants: List<VideoVariant> = emptyList(),
         val youtubeId: String? = null,
         val dubbed: Boolean = false,
+        val fps: Double = 24.0,
     ) {
         /** Picks the highest available tier up to [maxHeight] (or lowest available if all exceed it). */
         fun selectMaxHeight(maxHeight: Int): BannerStreams {
@@ -228,6 +230,7 @@ object Trailers {
             return copy(
                 video = chosen.url,
                 height = chosen.height,
+                fps = chosen.fps,
                 audio = audio ?: if (chosen.hasAudio) chosen.url else null,
             )
         }
@@ -238,6 +241,7 @@ object Trailers {
             return copy(
                 video = lower.url,
                 height = lower.height,
+                fps = lower.fps,
                 audio = audio ?: if (lower.hasAudio) lower.url else null,
             )
         }
@@ -322,14 +326,18 @@ object Trailers {
             .mapNotNull { (bucket, group) ->
                 val chosen = group.sortedWith(
                     compareByDescending<com.fasterxml.jackson.databind.JsonNode> { codecRank(it.path("vcodec").asText()) }
+                        // Prefer <=30 fps cinema streams over 60 fps duplicates (halves decode & network load for banners).
+                        .thenByDescending { val f = it.path("fps").asDouble(24.0); if (f <= 31.0) 1 else 0 }
                         .thenByDescending { it.path("height").asInt(0) }
                         .thenByDescending { it.path("tbr").asDouble(0.0) },
                 ).firstOrNull() ?: return@mapNotNull null
+                val rawFps = chosen.path("fps").asDouble(0.0).takeIf { it in 15.0..65.0 } ?: 24.0
                 VideoVariant(
                     height = bucket,
                     bitrateKbps = chosen.path("tbr").asInt(0),
                     url = chosen.path("url").asText(),
                     hasAudio = chosen.path("acodec").asText("none") != "none",
+                    fps = rawFps,
                 )
             }
             .sortedByDescending { it.height }
@@ -343,6 +351,7 @@ object Trailers {
             durationSeconds = duration,
             variants = variants,
             youtubeId = youtubeId,
+            fps = top.fps,
         )
     }
 

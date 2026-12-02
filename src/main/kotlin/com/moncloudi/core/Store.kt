@@ -189,10 +189,12 @@ data class Settings(
     val searchHistoryEnabled: Boolean = true,
     /** "Recommandé pour vous" rows, computed from what is watched on this computer. */
     val recommendationsEnabled: Boolean = true,
-    /** Muted trailer behind the home banner. */
+    /** Automatic trailer playback behind the home banner. */
     val heroTrailers: Boolean = true,
     /** Sound of the home banner's trailer (speaker button of the banner, remembered). */
     val heroTrailerSound: Boolean = false,
+    /** Preferred trailer quality on the home banner (null = Auto adaptive, or 1080 / 720 / 480 / 360). */
+    val heroTrailerQuality: Int? = null,
 
     // Général
     /** Before v3.0.3: DNS over HTTPS provider id, "none" for the system DNS (still read when one was chosen). */

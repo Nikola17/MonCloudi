@@ -8,7 +8,7 @@ plugins {
 }
 
 group = "com.moncloudi"
-version = "3.5.0"
+version = "3.5.1"
 
 // Embed project.version into the classpath so APP_VERSION can never drift from build.gradle.kts.
 val generateAppVersion by tasks.registering {

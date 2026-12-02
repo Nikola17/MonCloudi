@@ -1,7 +1,5 @@
 package com.moncloudi.ui
 
-import androidx.compose.ui.draw.alpha
-
 import com.moncloudi.player.PlaybackManager
 
 import com.moncloudi.providers.Trailers
@@ -67,8 +65,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DoubleState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -341,21 +341,24 @@ fun HeroCarousel(api: MainAPI, items: List<SearchResponse>, height: Dp) {
         }
     }
 
-    // Adaptive HD trailer (1080p -> 720p -> 480p -> 360p depending on connection), with A/V sync, pause & replay.
+    // Adaptive HD trailer (1080p -> 720p -> 480p -> 360p depending on connection), with VSync pacing, pause & replay.
     var trailer by remember(item.url) { mutableStateOf<Trailers.BannerStreams?>(null) }
     var trailerPaused by remember(item.url) { mutableStateOf(false) }
-    var trailerTimeSec by remember(item.url) { mutableStateOf(0.0) }
+    val trailerTimeSec = remember(item.url) { mutableDoubleStateOf(0.0) }
     var replayKey by remember(item.url) { mutableIntStateOf(0) }
-    var qualityOverride by remember { mutableStateOf<Int?>(null) } // null = Auto adaptive
     var qualityMenuOpen by remember(item.url) { mutableStateOf(false) }
     val trailerAlpha = remember(item.url) { Animatable(0f) }
     val focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
-    val allowTrailer = Store.settings.heroTrailers && focused && PlaybackManager.nowPlaying == null
+    val autoTrailersEnabled = Store.settings.heroTrailers
+    val qualityOverride = Store.settings.heroTrailerQuality
+    val allowTrailer = autoTrailersEnabled && focused && PlaybackManager.nowPlaying == null
 
     LaunchedEffect(item.url, details, allowTrailer, replayKey) {
         val loaded = details
         if (!allowTrailer) {
             trailer = null
+            trailerAlpha.snapTo(0f)
+            trailerTimeSec.doubleValue = 0.0
             return@LaunchedEffect
         }
         if (loaded == null || (trailer != null && replayKey == 0)) return@LaunchedEffect
@@ -368,7 +371,7 @@ fun HeroCarousel(api: MainAPI, items: List<SearchResponse>, height: Dp) {
             }
         trailer = resolved
         trailerPaused = false
-        trailerTimeSec = 0.0
+        trailerTimeSec.doubleValue = 0.0
     }
 
     val trailerPlaying = trailer != null
@@ -396,19 +399,22 @@ fun HeroCarousel(api: MainAPI, items: List<SearchResponse>, height: Dp) {
         trailer?.let { streams ->
             SilentVideo(
                 url = streams.video,
-                modifier = Modifier.fillMaxSize().alpha(trailerAlpha.value),
+                modifier = Modifier.fillMaxSize(),
                 audioUrl = streams.audio,
                 sound = sound,
                 sourceHeight = streams.height,
+                sourceFps = streams.fps,
                 paused = trailerPaused,
                 replayKey = replayKey,
-                onFirstFrame = { scope.launch { trailerAlpha.animateTo(1f, tween(700)) } },
-                onProgress = { sec -> trailerTimeSec = sec },
+                alphaProvider = { trailerAlpha.value },
+                onFirstFrame = { scope.launch { trailerAlpha.animateTo(1f, tween(600)) } },
+                onProgress = { sec -> trailerTimeSec.doubleValue = sec },
                 onSmoothPlayback = { Trailers.reportSmoothPlayback(streams.height) },
                 onStallFallback = {
                     val lower = streams.lowerThan(streams.height)
                     if (lower != null) {
                         Trailers.reportSlowPlayback(streams.height)
+                        trailerTimeSec.doubleValue = 0.0
                         trailer = lower
                         nav.toast("Débit faible : bande-annonce passée en ${lower.height}p")
                     }
@@ -416,7 +422,7 @@ fun HeroCarousel(api: MainAPI, items: List<SearchResponse>, height: Dp) {
                 onEnded = {
                     scope.launch {
                         val played = trailerAlpha.value > 0f
-                        trailerAlpha.animateTo(0f, tween(600))
+                        trailerAlpha.animateTo(0f, tween(500))
                         trailer = null
                         if (played && !hovered && !trailerPaused) index = (index + 1) % items.size
                     }
@@ -434,22 +440,12 @@ fun HeroCarousel(api: MainAPI, items: List<SearchResponse>, height: Dp) {
                     style = MaterialTheme.typography.labelMedium, color = SoftWhite,
                     letterSpacing = 0.22.em,
                 )
-                if (trailerPlaying && trailerAlpha.value > 0.1f) {
-                    val cur = trailer
-                    val langTag = if (cur?.dubbed == true) "VF" else "VO"
-                    val timeLabel = cur?.durationSeconds?.let { dur ->
-                        " · ${formatHeroTime(trailerTimeSec)} / ${formatHeroTime(dur)}"
-                    }.orEmpty()
-                    Text(
-                        (if (trailerPaused) "PAUSE" else "BANDE-ANNONCE $langTag") + " · ${cur?.height ?: 720}p$timeLabel",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Color.Black.copy(alpha = 0.55f))
-                            .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(6.dp))
-                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                trailer?.let { cur ->
+                    HeroTrailerBadge(
+                        streams = cur,
+                        paused = trailerPaused,
+                        timeState = trailerTimeSec,
+                        alphaProvider = { trailerAlpha.value },
                     )
                 }
             }
@@ -535,7 +531,7 @@ fun HeroCarousel(api: MainAPI, items: List<SearchResponse>, height: Dp) {
 
                 HeroRoundButton(Icons.Default.Refresh, "Rejouer depuis le début") {
                     trailerPaused = false
-                    trailerTimeSec = 0.0
+                    trailerTimeSec.doubleValue = 0.0
                     replayKey++
                 }
 
@@ -573,9 +569,14 @@ fun HeroCarousel(api: MainAPI, items: List<SearchResponse>, height: Dp) {
                                     )
                                 },
                                 onClick = {
-                                    qualityOverride = null
                                     qualityMenuOpen = false
-                                    trailer = activeTrailer.selectMaxHeight(Trailers.adaptiveMaxHeight)
+                                    Store.updateSettings { it.copy(heroTrailerQuality = null) }
+                                    val next = activeTrailer.selectMaxHeight(Trailers.adaptiveMaxHeight)
+                                    if (next.video != activeTrailer.video) {
+                                        trailerPaused = false
+                                        trailerTimeSec.doubleValue = 0.0
+                                        trailer = next
+                                    }
                                 },
                             )
                             heights.forEach { h ->
@@ -588,9 +589,14 @@ fun HeroCarousel(api: MainAPI, items: List<SearchResponse>, height: Dp) {
                                         )
                                     },
                                     onClick = {
-                                        qualityOverride = h
                                         qualityMenuOpen = false
-                                        trailer = activeTrailer.selectMaxHeight(h)
+                                        Store.updateSettings { it.copy(heroTrailerQuality = h) }
+                                        val next = activeTrailer.selectMaxHeight(h)
+                                        if (next.video != activeTrailer.video) {
+                                            trailerPaused = false
+                                            trailerTimeSec.doubleValue = 0.0
+                                            trailer = next
+                                        }
                                     },
                                 )
                             }
@@ -613,56 +619,123 @@ fun HeroCarousel(api: MainAPI, items: List<SearchResponse>, height: Dp) {
                     }
                 }
                 Spacer(Modifier.width(4.dp))
+            } else if (!autoTrailersEnabled && response != null) {
+                HeroRoundButton(AppIcons.OpenInFull, "Lancer la bande-annonce") {
+                    scope.launch {
+                        val id = runCatching { Trailers.localizedYoutubeId(response) }.getOrNull()
+                        if (id == null) {
+                            nav.toast("Aucune bande-annonce trouvée")
+                        } else {
+                            Trailers.ytDlpOrDownload()
+                            runCatching {
+                                com.moncloudi.player.ExternalPlayer.playTrailer(
+                                    Trailers.youtubeUrl(id),
+                                    "${item.name} · Bande-annonce",
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.width(4.dp))
             }
 
             if (items.size > 1) HeroRoundButton(AppIcons.SkipPrevious, "Titre précédent") { goTo(index - 1) }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 items.indices.forEach { i ->
                     val current = i == index % items.size
-                    val dotInteraction = remember { MutableInteractionSource() }
-                    val dotHovered by dotInteraction.collectIsActiveAsState()
-                    val activeFill = if (current && activeTrailer != null && (activeTrailer.durationSeconds ?: 0.0) > 0.0) {
-                        (trailerTimeSec / activeTrailer.durationSeconds!!).toFloat().coerceIn(0f, 1f)
-                    } else if (current) {
-                        progress.value
-                    } else if (i < index % items.size) {
-                        1f
-                    } else {
-                        0f
-                    }
-                    TooltipArea(
-                        tooltip = {
-                            Text(
-                                items[i].name.replace(Regex("\\s*\\[(VF|VOSTFR)]"), ""),
-                                fontSize = 12.sp,
-                                color = Color.White,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(CsColors.SurfaceHigh)
-                                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(6.dp))
-                                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                            )
-                        },
-                        delayMillis = 200,
-                    ) {
-                        Box(
-                            Modifier.width(40.dp).height(36.dp).clip(RoundedCornerShape(6.dp))
-                                .hoverable(dotInteraction).clickable(dotInteraction, indication = null) { goTo(i) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Box(
-                                Modifier.width(30.dp).height(if (dotHovered || current) 6.dp else 4.dp).clip(RoundedCornerShape(3.dp))
-                                    .background(Color.White.copy(alpha = if (dotHovered) 0.55f else 0.3f)),
-                            ) {
-                                Box(
-                                    Modifier.fillMaxHeight().fillMaxWidth(activeFill).background(Color.White),
-                                )
-                            }
-                        }
-                    }
+                    HeroSlideIndicator(
+                        title = items[i].name.replace(Regex("\\s*\\[(VF|VOSTFR)]"), ""),
+                        current = current,
+                        passed = i < index % items.size,
+                        activeTrailer = activeTrailer,
+                        trailerTimeState = trailerTimeSec,
+                        backdropProgress = { progress.value },
+                        onClick = { goTo(i) },
+                    )
                 }
             }
             if (items.size > 1) HeroRoundButton(AppIcons.SkipNext, "Titre suivant") { goTo(index + 1) }
+        }
+    }
+}
+
+/** Isolated leaf composable for the trailer badge so clock ticks never recompose HeroCarousel or SilentVideo. */
+@Composable
+private fun HeroTrailerBadge(
+    streams: Trailers.BannerStreams,
+    paused: Boolean,
+    timeState: DoubleState,
+    alphaProvider: () -> Float,
+) {
+    if (alphaProvider() <= 0.1f) return
+    val langTag = if (streams.dubbed) "VF" else "VO"
+    val timeLabel = streams.durationSeconds?.let { dur ->
+        " · ${formatHeroTime(timeState.doubleValue)} / ${formatHeroTime(dur)}"
+    }.orEmpty()
+    Text(
+        (if (paused) "PAUSE" else "BANDE-ANNONCE $langTag") + " · ${streams.height}p$timeLabel",
+        fontSize = 11.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = Color.White,
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(Color.Black.copy(alpha = 0.55f))
+            .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(6.dp))
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+    )
+}
+
+/** Isolated slide dot indicator so trailer progress ticks only redraw the active dot bar. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun HeroSlideIndicator(
+    title: String,
+    current: Boolean,
+    passed: Boolean,
+    activeTrailer: Trailers.BannerStreams?,
+    trailerTimeState: DoubleState,
+    backdropProgress: () -> Float,
+    onClick: () -> Unit,
+) {
+    val dotInteraction = remember { MutableInteractionSource() }
+    val dotHovered by dotInteraction.collectIsActiveAsState()
+    val activeFill = if (current && activeTrailer != null && (activeTrailer.durationSeconds ?: 0.0) > 0.0) {
+        (trailerTimeState.doubleValue / activeTrailer.durationSeconds!!).toFloat().coerceIn(0f, 1f)
+    } else if (current) {
+        backdropProgress()
+    } else if (passed) {
+        1f
+    } else {
+        0f
+    }
+    TooltipArea(
+        tooltip = {
+            Text(
+                title,
+                fontSize = 12.sp,
+                color = Color.White,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(CsColors.SurfaceHigh)
+                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+            )
+        },
+        delayMillis = 200,
+    ) {
+        Box(
+            Modifier.width(40.dp).height(36.dp).clip(RoundedCornerShape(6.dp))
+                .hoverable(dotInteraction).clickable(dotInteraction, indication = null, onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                Modifier.width(30.dp).height(if (dotHovered || current) 6.dp else 4.dp).clip(RoundedCornerShape(3.dp))
+                    .background(Color.White.copy(alpha = if (dotHovered) 0.55f else 0.3f)),
+            ) {
+                Box(
+                    Modifier.fillMaxHeight().fillMaxWidth(activeFill).background(Color.White),
+                )
+            }
         }
     }
 }
