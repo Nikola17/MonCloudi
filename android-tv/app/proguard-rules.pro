@@ -1,0 +1,5 @@
+-dontobfuscate
+-dontwarn **
+-keep class com.lagradost.** { *; }
+-keep class com.moncloudi.** { *; }
+-keep class com.fasterxml.jackson.** { *; }

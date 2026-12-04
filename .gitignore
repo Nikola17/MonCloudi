@@ -8,3 +8,6 @@ app-resources/windows/mpv/
 dist/
 smoke/
 mpv.7z
+ios/Payload/
+ios/*.xcodeproj/
+android-tv/app/build/
