@@ -1,423 +1,207 @@
+<div align="center">
+
+<img src="icons/icon.png" alt="MonCloudi" width="110" />
+
 # MonCloudi
 
-**MonCloudi pour Windows, macOS et Linux.** Une application de bureau qui reprend l'interface et les fonctions de
-l'application [CloudStream](https://github.com/recloudstream/cloudstream) (version TV) et charge
-**les mêmes extensions (`.cs3`)**, plus les **comptes IPTV** (Xtream Codes / M3U) et les
-**addons Stremio**.
-
-## Installation (Windows 10/11, 64 bits)
-
-1. Ouvrez la page [Releases](../../releases/latest).
-2. Téléchargez `MonCloudi-x.y.z-setup.exe` et lancez-le.
-   Version sans installation : `MonCloudi-x.y.z-portable.zip`, à décompresser, puis lancez `MonCloudi.exe`.
-3. Si Windows affiche « Windows a protégé votre ordinateur » (l'application n'est pas signée) :
-   cliquez sur **Informations complémentaires** puis **Exécuter quand même**.
-
-Java et le lecteur vidéo [mpv](https://mpv.io) sont inclus : rien d'autre à installer.
-MonCloudi démarre vierge : au premier lancement, il propose d'ouvrir le centre Addons pour ajouter vos dépôts
-d'extensions CloudStream (adresse, lien `cloudstreamrepo://` ou code court), vos addons Stremio et vos comptes IPTV.
-
-### Linux (64 bits)
-
-Téléchargez `MonCloudi-x.y.z-amd64.deb` (Ubuntu, Debian, Mint…) ou `MonCloudi-x.y.z-x86_64.rpm`
-(Fedora, openSUSE…) et ouvrez-le, ou `sudo apt install ./MonCloudi-x.y.z-amd64.deb`. Sans paquet :
-`MonCloudi-x.y.z-linux-x64.tar.xz`, à décompresser, puis lancez `MonCloudi/bin/MonCloudi`.
-Installez aussi mpv : `sudo apt install mpv` (ou `sudo dnf install mpv`).
-**AppImage** (toutes distributions) : `MonCloudi-x.y.z-x86_64.AppImage`, puis `chmod +x` et lancez-le (mpv du système).
-**Flatpak** : le manifeste `packaging/flatpak/io.github.nikola17.MonCloudi.yml` (mpv inclus) se construit avec
-`flatpak-builder` ; il n'est pas encore publié sur Flathub (soumission à faire avec votre compte).
-
-### Windows sur ARM, winget et Scoop
-
-PC à processeur ARM (Snapdragon…) : `MonCloudi-x.y.z-arm64-setup.exe` quand la release en contient un
-(la compilation ARM est tentée à chaque version ; si elle échoue, la version x64 fonctionne aussi par émulation).
-Chaque release contient `MonCloudi-x.y.z-manifests.zip` avec les manifestes **winget** (`winget/…`) et
-**Scoop** (`scoop/MonCloudi.json`), déjà remplis avec les adresses et empreintes. Pour que
-`winget install Nikola17.MonCloudi` fonctionne, il faut les proposer une fois au dépôt
-[winget-pkgs](https://github.com/microsoft/winget-pkgs) (pull request avec votre compte GitHub, ou
-`wingetcreate submit`) ; pour Scoop, mettre `MonCloudi.json` dans un dépôt « bucket » à vous
-(`scoop bucket add MonCloudi https://github.com/<vous>/scoop-bucket`, puis `scoop install MonCloudi`).
-
-### macOS (Apple Silicon et Intel)
-
-Ouvrez `MonCloudi-x.y.z-macos-arm64.dmg` (Apple Silicon) ou `-macos-x64.dmg` (Intel) et glissez MonCloudi dans Applications, puis installez mpv
-(`brew install mpv`, ou l'application mpv dans Applications). L'application n'est pas notariée par Apple :
-au premier lancement, faites un clic droit sur MonCloudi → **Ouvrir** (ou
-`xattr -cr /Applications/MonCloudi.app`).
-
-### Mises à jour
-
-Quand une nouvelle version sort, l'application le signale au démarrage (ou Paramètres → Mises à jour et
-Sauvegarde → Vérifier les mises à jour). **Installer maintenant** télécharge l'installateur de votre système,
-vérifie son empreinte SHA-256 avec celle publiée, le lance et ferme MonCloudi ; vos données sont conservées.
-La version portable Windows reçoit l'installateur classique.
-
-### Taille
-
-L'application est faite pour être légère à télécharger : installateur compressé en LZMA2 (Windows) ou xz
-(Linux), parties inutilisées de l'interface retirées, bibliothèques natives des autres systèmes enlevées,
-et outils lourds (moteur torrent, lecteur de bandes-annonces) téléchargés seulement si vous vous en servez.
-Par rapport à la version 2.6 : paquet Linux de 142 à 50 Mo. Chaque version publiée est comparée à la précédente,
-et la publication s'arrête si un fichier grossit de plus de 10 %.
-
-## Fonctionnalités
-
-**Accueil** façon plateforme VOD : grande bannière avec le logo officiel du titre quand il existe, zoom
-lent et lecture directe, boutons titre précédent / suivant et indicateurs cliquables ; onglets Accueil / Films /
-Séries / Animés / TV. Dans l'ordre : barre de changement d'addon, « Continuer à regarder » en vignettes paysage
-(un clic reprend la lecture), **Top 10 des meilleurs films récents** et **des meilleures séries récentes**, puis les
-recommandations, puis les rangées de l'addon (défilement au survol et « Tout voir »). Affiches avec badge qualité
-et note ; bouton filtre en bas à droite pour choisir le fournisseur.
-
-**Top 10** : récence (40 %), popularité (35 %) et note (25 %), titres dans la langue de l'interface (Wikidata, ou
-TMDB avec une clé). N'y entrent que les titres trouvés dans au moins un de vos addons, et pas les films encore au
-cinéma (sortis depuis moins de 3 mois, ou à l'affiche selon TMDB). Un clic ouvre la fiche dans l'addon affiché
-quand il a le titre, sinon la recherche dans tous vos addons.
-Typographie : Outfit pour les titres et Inter pour le texte (polices libres, SIL OFL).
-
-**Recommandations** sans compte (ni Simkl ni Trakt), calculées sur le PC à partir de ce que vous
-regardez : seulement « Recommandé pour vous » et « Parce que vous avez regardé… » pour le dernier film ou la
-dernière série lancés. Rien d'avant 1990 (accueil et fiches). Un titre fini compte plus qu'un
-titre abandonné, les favoris comptent aussi, et un titre suggéré par plusieurs de vos films passe devant.
-Quand une extension ne propose pas de titres similaires, l'application cherche le même titre dans vos autres
-fournisseurs. La croix au survol d'une affiche écarte un titre. Séparées par profil, réglables dans Disposition.
-
-**Lecture** : la meilleure qualité se lance directement, sans choisir (le bouton « Sources » de la fiche
-permet de choisir à la main). Si une source ne marche pas, l'application passe à la suivante.
-Reprise à la seconde près, épisode coché « vu » à 90 %, sous-titres, langues audio/sous-titres préférées,
-vitesse de lecture.
-
-**Lecteur** : mpv avec une interface moderne ([uosc](https://github.com/tomasklaen/uosc)) : barre de
-progression avec chapitres, menus des sous-titres, de la piste audio et de la qualité, vitesse, plein écran,
-bouton « +85 s ». Par-dessus, les boutons de MonCloudi :
-- **Passer l'intro / le récap** : pour les animés, temps de la base [AniSkip](https://aniskip.com)
-  (comme CloudStream) ; pour les autres vidéos, quand leurs chapitres indiquent l'intro ou le générique.
-  Peut aussi passer l'intro automatiquement.
-- **Épisode suivant** : apparaît au générique de fin (compte à rebours de 10 s quand le générique est
-  connu, sinon à la fin de l'épisode). L'épisode suivant se charge **dans la même fenêtre**, sans quitter le
-  plein écran, avec sa meilleure source. Touche `N` ou bouton de la barre de contrôle à tout moment.
-
-**Vidéo dans la fenêtre** (Windows et Linux, expérimental, désactivé par défaut depuis la 3.0.3 : Paramètres → Lecteur) : la vidéo s'affiche dans la fenêtre de l'application, avec une
-barre en haut (retour, sources, audio, sous-titres, épisodes, lecture & image, image dans l'image, plein écran) ; l'interface du lecteur, les boutons et le relais du
-direct restent les mêmes. Le plein écran (touche `F`, **double-clic** sur la vidéo ou bouton) agrandit la fenêtre de l'application ;
-`Échap` en sort. En plein écran, **bouger la souris** fait revenir la barre, qui se cache après 3 s
-sans mouvement (un panneau ouvert — sources, sous-titres… — la garde affichée) ; le double-clic
-repart en sens inverse. **Image dans l'image** (bouton ou `Ctrl+P`) : la fenêtre devient un petit lecteur toujours
-au-dessus des autres, en bas à droite, déplaçable et redimensionnable. Désactivable dans Paramètres → Lecteur
-(mpv rouvre alors sa propre fenêtre). Sous macOS, mpv garde sa fenêtre ; `Ctrl+P` y fait aussi l'image dans l'image.
-
-**Téléchargements** : un film, un épisode ou **toute une saison** (bouton « Télécharger la saison ») ;
-sous-titres des langues préférées enregistrés à côté de la vidéo ; **limite de débit** (500 Ko/s à 10 Mo/s)
-pour ne pas gêner le reste de la maison ; **heures creuses** (par exemple 1 h → 7 h) : les téléchargements
-attendent la plage et s'arrêtent à sa fin pour reprendre ensuite là où ils en étaient.
-
-**Contrôle parental** (Profils → modifier un profil → « Profil enfant ») : âge maximum (6 à 16 ans) lu sur
-l'extension puis sur TMDB (classification française d'abord), titres sans âge connu bloqués si vous le
-choisissez, contenu NSFW et chaînes adultes cachés, extensions masquées au choix. Pour quitter le profil enfant
-ou ouvrir les paramètres, il faut le **code parental**.
-
-**Statistiques et « Ton année »** (Bibliothèque → Statistiques) : temps réellement passé devant les vidéos
-(pauses et avances rapides non comptées), films, épisodes, séries terminées, TV en direct, titres et genres
-les plus regardés, mois par mois, jours d'affilée. Gardées sur le PC, par profil.
-
-**Santé des extensions** : chaque semaine, chaque site est testé (une recherche, sinon sa page d'accueil) ; un
-site qui ne répond plus porte un badge **« En panne »** dans Extensions, avec la raison. « Tester toutes les
-extensions » (Paramètres → Fournisseurs) relance le test.
-
-**Apparence des sous-titres** (Paramètres → Lecteur) : taille, couleur, gras, contour, fond, position et décalage,
-avec un aperçu.
-
-**Télécommande avec le téléphone** (Paramètres → Lecteur) : scannez le code QR avec le téléphone, sur le même
-réseau Wi-Fi (ou ouvrez l'adresse affichée et tapez le code à 4 chiffres). Lecture/pause, ±10 s, +85 s, volume,
-sous-titres, piste audio, plein écran, épisode suivant, et en direct chaîne précédente/suivante. Rien ne passe
-par Internet. Seuls les appareils du réseau local sont acceptés, avec le code, qui change à chaque démarrage.
-Après 5 codes faux, il faut attendre une minute.
-
-**TV en direct sans coupure** : les chaînes IPTV passent par un relais intégré à l'application. Quand le flux
-du fournisseur coupe, se fige ou renvoie une erreur, le relais se reconnecte en une fraction de seconde et
-recolle le flux ; le lecteur garde quelques secondes d'avance (réglage « Tampon du direct » : 3, 8 ou 20 s)
-et l'image continue sans écran noir. Si la chaîne ne revient pas, il passe tout seul sur une source de secours :
-l'autre format du même abonnement (MPEG-TS ou HLS), les autres versions de la chaîne sur le même compte (HD, SD,
-autre catégorie : souvent sur d'autres serveurs), puis la même chaîne sur vos autres comptes IPTV. Une source qui
-se coupe 5 fois en 2 minutes laisse la place à la suivante (des coupures plus rares sont cachées par le tampon).
-Il retire aussi les secondes que le fournisseur renvoie en double à chaque reconnexion (l'image ne recule
-pas), détecte un flux figé en 2,5 s, passe tout de suite sur une source libre quand le fournisseur dit
-« connexion déjà prise », et garde le lecteur connecté pendant les reconnexions (jamais deux connexions chez
-le fournisseur).
-
-Mesures (10 minutes chacune, relais + mpv) :
-- **vraie chaîne** France 24 en direct (HLS 1080p, Internet) : aucune pause, aucune image figée ;
-- **fournisseur très instable simulé** (coupure toutes les 10 à 40 s, 15 % de flux figés, erreurs 503, place
-  gardée 2 s après chaque coupure, panne de 90 s du compte principal) : une seule image figée de 2 s hors de
-  la panne double des deux comptes, contre 5 pauses (47 s) et 5 images figées avant cette version.
-  Test reproductible : `LiveSoakTest` (`-Dtest.soak=600 -Dtest.soak.sources=…`).
-- **vrai abonnement IPTV** (6 chaînes : TF1, France 2, M6, BFM TV, beIN Sports 1, Canal+, 5 minutes chacune, avec
-  zapping) : aucune coupure hors démarrage sur 5 chaînes (jusqu'à 4 reconnexions cachées par le tampon) ; sur BFM TV,
-  dont toutes les versions se taisaient régulièrement plus de 6 s chez le fournisseur : quelques pauses avec le
-  tampon « Équilibré », aucune avec « Stabilité maximale » (9 reconnexions et un changement de source invisibles).
-  Depuis la 3.0.7, une chaîne qui se coupe 2 fois en 2 minutes reçoit d'elle-même la marge de « Stabilité
-  maximale » (20 s), sans ralentir le démarrage des autres. Fournisseur très instable simulé (90 reconnexions en
-  10 min) : plus aucune pause ni image figée hors de la panne simultanée des deux comptes.
-  Vrai abonnement, v3.0.7 (6 chaînes, 30 minutes avec zapping) : aucune coupure ni image figée après le démarrage ;
-  sur beIN Sports 1, 7 reconnexions chez le fournisseur, toutes invisibles grâce à la marge agrandie.
-  Les catalogues de ce fournisseur (14 Mo de chaînes, 90 Mo de films, 53 Mo de séries, 319 664 éléments) sont lus
-  en flux. Test : `-Dtest.soak.iptv=http://serveur|identifiant|mot de passe -Dtest.soak.iptv.ids=…`.
-- **Une seule connexion à la fois** au fournisseur (la plupart des abonnements n'en permettent qu'une) : changer de
-  chaîne réutilise la même fenêtre et ferme d'abord l'ancien flux.
-- **Zapping dans le lecteur** : `Page préc.` / `Page suiv.` (ou les gâchettes de la manette) pour la chaîne
-  précédente / suivante, `C` pour la liste des chaînes de la catégorie avec le programme en cours.
-- **Revoir** : sur les chaînes qui ont des archives (catch-up), un programme passé du guide se regarde depuis le début.
-- Date d'expiration et nombre de connexions de l'abonnement affichés dans Comptes IPTV ; identité du lecteur
-  (User-Agent : VLC, IPTV Smarters…) réglable par compte pour les fournisseurs qui l'exigent.
-
-**Guide TV** (bouton « Guide TV » de l'accueil) : grille des programmes des comptes IPTV (guide XMLTV du
-fournisseur, mis en cache 12 h), filtre par catégorie, ligne de l'heure actuelle, progression du programme
-en cours, jusqu'à 24 h en arrière quand le fournisseur garde des archives ; un clic lance la chaîne.
-La fiche d'une chaîne affiche « En ce moment » et « Ensuite ». Les chaînes se mettent en **favoris**
-(cœur sur leur ligne) et deux filtres montrent les chaînes favorites et les **dernières chaînes regardées**.
-
-**Nouveaux épisodes** : les séries en favoris et celles regardées ces 60 derniers jours sont vérifiées au
-démarrage puis toutes les 6 heures. Les sorties apparaissent dans une rangée « Nouveaux épisodes » de
-l'accueil, dans la Bibliothèque (pastille sur son icône) et en notification Windows.
-
-**Bandes-annonces** : après quelques secondes sur un titre, la bannière de l'accueil lance sa bande-annonce,
-dans la langue de l'interface quand elle existe (VF en français), sinon en version originale ; le bouton
-haut-parleur active ou coupe le son (choix retenu), le bouton « suivant » passe au titre suivant ; bouton « Bande-annonce » (avec le son) sur les fiches. La vidéo
-vient de l'extension ou du catalogue Cinemeta, lue depuis YouTube grâce à [yt-dlp](https://github.com/yt-dlp/yt-dlp)
-(téléchargé à la première bande-annonce et tenu à jour, car YouTube change souvent).
-
-**Fiches** : saisons, épisodes, VF/VOSTFR, progression, distribution, recommandations, favoris,
-téléchargement d'un film ou d'un épisode. Elles sont complétées par le catalogue Cinemeta (note IMDb, réalisateur, images
-des épisodes) et, avec une clé TMDB gratuite (Paramètres → Fournisseurs), par la distribution avec photos, les
-titres similaires et les résumés d'épisodes en français. Avec cette clé, cliquer sur une photo de la distribution
-ouvre la **fiche de l'acteur** : biographie, dates et filmographie ; un titre de la filmographie lance la recherche
-dans vos fournisseurs.
-
-**« Lire ensuite »** : le bouton des fiches met un film ou une série en file (section « Lire ensuite » de la
-Bibliothèque) ; quand la lecture en cours se termine et que rien ne suit, le titre suivant de la file se lance
-avec le même compte à rebours que l'épisode suivant.
-
-**Bibliothèque** : « Ma liste » (le « + » des affiches et de la bannière), historique, nouveaux épisodes, listes
-de suivi et **collections** à vous (« Soirée SF », « À voir avec les enfants »… : bouton « Collections » des
-fiches), avec tri (ajout récent, titre, année) et filtre (films, séries, animés).
-
-**Clavier et manette** : toute l'application se parcourt avec les flèches, `Entrée` et `Échap` (l'élément
-sélectionné est entouré). Une manette Xbox, PlayStation ou autre fait de même : croix ou stick pour se déplacer,
-A pour ouvrir, B pour revenir, X pour pause, Y pour le plein écran, gâchettes hautes pour avancer ou reculer.
-
-**Mode cinéma** (bouton de l'accueil) : la bannière et ses bandes-annonces en plein cadre, sans la barre latérale.
-
-**Thèmes** : noir (AMOLED), sombre, gris, bleu nuit, bordeaux et forêt, avec la couleur principale au choix.
-
-**Langues** : français, anglais, espagnol, allemand, italien, portugais et arabe (interface en miroir, de droite
-à gauche) — Paramètres → Général → Langue de l'application. Les traductions sont des fichiers JSON
-(`src/main/resources/i18n/`) : pour en ajouter une, copiez `en.json`, traduisez les valeurs et ajoutez son code
-dans `I18n.languages`.
-
-**Sites protégés et extensions « WebView »** : certaines extensions ont besoin d'un vrai navigateur (pages dont
-l'adresse vidéo n'apparaît qu'après leur JavaScript, vérification Cloudflare). MonCloudi pilote en arrière-plan
-le navigateur Chromium déjà installé sur l'ordinateur (Edge, présent sur tout Windows 10/11, Chrome, Brave ou
-Chromium), sans rien télécharger de plus. Si un site exige une vérification humaine (captcha), une petite fenêtre
-s'ouvre une seule fois ; les cookies obtenus servent ensuite à toutes les extensions.
-
-**Bibliothèque comme CloudStream** : bouton « Statut » des fiches (En cours, À voir, En pause, Abandonné,
-Terminé), une section par statut dans la Bibliothèque, synchronisée entre PC et envoyée à AniList, MyAnimeList,
-Simkl et Trakt (Trakt : « À voir » = sa liste de suivi).
-
-**Depuis le téléphone** : Paramètres → Mises à jour et Sauvegarde → Importer depuis CloudStream (Android) lit une
-sauvegarde de l'application Android (.json) : bibliothèque et statuts, favoris, titres en cours et dépôts
-d'extensions.
-
-**En arrière-plan** : fermer la fenêtre garde MonCloudi dans la zone de notification (nouveaux épisodes,
-téléchargements) ; option « Lancer au démarrage de l'ordinateur », discrètement.
-
-**Suivi** (Paramètres → Comptes et Sécurité → Suivi et synchronisation) : les épisodes et films vus jusqu'au
-bout sont envoyés à **AniList** et **MyAnimeList** (animés) et à **Simkl** et **Trakt** (tout). La liste « en cours /
-à voir » de chaque compte apparaît dans la Bibliothèque ; un clic cherche le titre dans vos extensions. Ces services
-demandent que chaque utilisateur déclare l'application une fois sur leur site (gratuit, une minute) : la fenêtre de
-connexion indique quoi remplir, puis la connexion se fait dans le navigateur ou avec un code.
-
-**Synchronisation entre PC** : choisissez un dossier partagé (OneDrive, Google Drive, Dropbox…) présent sur vos
-ordinateurs ; favoris, historique, progression et goûts de chaque profil y sont fusionnés automatiquement (ajouts
-et suppressions des deux côtés).
-
-**Torrents** : les liens magnet des extensions et des addons Stremio (Torrentio…) se lisent avec le moteur
-[TorrServer](https://github.com/YouROK/TorrServer) (téléchargé au premier torrent, 60 Mo, empreinte vérifiée) : la vidéo démarre pendant le téléchargement, et le bon
-épisode est choisi dans les torrents de saison complète. Les sources directes restent prioritaires.
-Au premier torrent, Windows peut demander d'autoriser TorrServer sur le réseau (nécessaire pour les pairs).
-
-**Caster** (bouton de la fiche) : envoie la meilleure source à un **Chromecast** ou à une **TV DLNA** du réseau,
-avec pause et arrêt depuis la barre en bas de l'application. L'application relaie la vidéo avec les en-têtes que
-demandent les hébergeurs (et le flux des torrents) ; Windows peut demander d'autoriser MonCloudi sur le réseau privé.
-
-**Sous-titres en ligne** : les sous-titres d'OpenSubtitles dans vos langues (Paramètres → Lecteur) sont ajoutés au
-menu des sous-titres du lecteur. Décalage des sous-titres dans mpv : `z` / `x`.
-
-**Mémoire de la source** : la source qui a fonctionné pour un titre est relancée en premier la fois suivante.
-
-**Discord** (Paramètres → Général) : affiche le titre et l'épisode en cours sur votre profil Discord ; il faut
-l'identifiant d'une application Discord créée une fois sur le portail développeur.
-
-**Recherche** dans tous les fournisseurs à la fois, avec filtres et historique de recherche. Filtres du type
-(Films, Séries, Animés, Direct), de l'**année** (2000+, 2010+, 2020+) et de la **note** (6+, 7+, 8+), appliqués
-sans relancer la recherche. Certains sites
-(French-Stream) refusent une recherche qui suit de trop près la précédente : MonCloudi n'envoie qu'une recherche
-à la fois par extension, espacées de quelques secondes, et vos recherches passent avant celles qu'il fait de lui-même
-(Top 10, fiches, recommandations). Les addons Stremio qui répondent « rien » à la première recherche d'un titre
-(le temps de le chercher) sont réinterrogés un instant après. Par défaut, un
-même titre trouvé chez plusieurs fournisseurs n'apparaît qu'une fois (« 2 sources ») ; « Par fournisseur »
-affiche les résultats rangée par rangée.
-
-**Téléchargements** : vidéos directes et flux HLS (y compris chiffrés AES-128), pause / reprise,
-téléchargements simultanés, lecture hors connexion.
-
-**IPTV** (Paramètres → Comptes et Sécurité → Comptes IPTV) : abonnement **Xtream Codes** (adresse du
-serveur + identifiant + mot de passe) ou **playlist M3U**. Chaque compte devient un fournisseur avec ses
-chaînes TV (guide des programmes), films et séries, rangés par catégorie, et recherchables.
-Par compte : les **types de contenu** à proposer (chaînes TV, films, séries) et des **mots-clés à masquer**
-(séparés par des virgules, sans casse) : toute catégorie ou tout titre contenant l'un d'eux disparaît de
-l'accueil, de la recherche et du guide — de quoi cacher les catalogues étrangers (allemand, italien…) ou les
-qualités non voulues (SD, 4K…).
-
-**« Maintenant disponible »** : les favoris dont la source a disparu (extension retirée, site en panne) sont
-recherchés dans vos autres fournisseurs ; le premier trouvé déclenche une notification du système, une seule
-fois par titre.
-
-**Stremio** (Paramètres → Extensions → Addons Stremio) : ajout d'addons par leur lien `manifest.json`
-(catalogues sur l'accueil, recherche, fiches, flux, sous-titres). Préréglages : Cinemeta, OpenSubtitles.
-Quand un titre n'a pas de source, un bouton le cherche dans les autres fournisseurs.
-La recherche Stremio interroge les catalogues de recherche de vos addons, celui de l'addon **TMDB** (titres en
-français, même si sa configuration a désactivé la recherche) et **Cinemeta**, comme l'application Stremio qui l'a
-toujours (même s'il n'est pas dans votre liste, sans ajouter ses rangées à l'accueil). Un même titre n'apparaît
-qu'une fois (même identifiant IMDb) ; les films de TMDB demandent leurs sources sous leur identifiant IMDb.
-
-**Paramètres** (mêmes rubriques que l'application Android) :
-- *Général* : langue (français, anglais), dossier et nombre de téléchargements, manette, Discord, nouveaux épisodes et notifications, **DNS over HTTPS** (« Automatique » par défaut : Cloudflare, sinon le DNS du système, pour passer les blocages des FAI)
-  (Cloudflare, Google, AdGuard, Quad9…) contre les blocages des fournisseurs d'accès, liens.
-- *Lecteur* : qualité préférée, lecteur (mpv inclus, VLC, autre), lecture directe, épisode suivant,
-  progression, plein écran, vitesse, interface du lecteur, « Passer l'intro » (manuel ou automatique),
-  bouton « +85 s », sous-titres, langues, cache.
-- *Fournisseurs* : langues des extensions, média préféré, badges VF/VOSTFR, NSFW, test de toutes les extensions, clé TMDB.
-- *Disposition* : couleur principale, thème (noir, sombre, gris, bleu nuit, bordeaux, forêt), taille des affiches, position du
-  titre, badges, bannière, bandes-annonces, distribution, bouton aléatoire, horloge, historique, confirmation avant de quitter.
-- *Mises à jour et Sauvegarde* : vérification des mises à jour, sauvegarde / restauration (manuelle
-  ou automatique), mise à jour des extensions, journaux, configuration initiale.
-- *Comptes et Sécurité* : **profils** (favoris, historique et progression séparés, code par profil,
-  « Qui regarde ? » au démarrage), comptes IPTV, addons Stremio, verrouillage de l'application par code.
-- *Extensions* : dépôts et extensions CloudStream (installation, mise à jour, désinstallation) et addons Stremio.
-
-Raccourcis : flèches et `Entrée` pour se déplacer et ouvrir ; `Échap`, `Alt+←` ou le bouton « précédent » de la
-souris pour revenir en arrière.
-Dans mpv : `Espace` pause, `F` plein écran, `←`/`→` ±5 s, `↑`/`↓` ±1 min, `J` sous-titres, `#` piste audio,
-`Entrée` « Passer l'intro » / « Épisode suivant » quand le bouton est affiché, `N` épisode suivant, `Q` quitter.
-
-Les données sont dans `%APPDATA%\MonCloudi` (macOS : `~/Library/Application Support/MonCloudi`,
-Linux : `~/.local/share/MonCloudi`) ; les téléchargements dans `Vidéos\MonCloudi` (macOS : `Films`).
-
-**En cas de problème** : Paramètres → Mises à jour et Sauvegarde → **Signaler un problème** ouvre un
-signalement GitHub prérempli (version, système, fin du journal). Si l'application plante, une fenêtre propose
-la même chose et le rapport est enregistré dans le dossier `logs`. Les mots de passe, identifiants IPTV, jetons
-et clés sont retirés du rapport avant qu'il ne quitte l'ordinateur ; relisez-le avant d'envoyer.
-
-## Signature de l'application
-
-Les versions publiées peuvent être signées (Authenticode SHA-256 horodaté) : installateur `.exe` et
-exécutable de l'application. Il faut un certificat de signature de code au nom de son
-propriétaire, délivré par une autorité reconnue par Windows (vérification d'identité obligatoire).
-Une fois le certificat obtenu, il suffit d'ajouter des secrets au dépôt GitHub (Settings → Secrets and
-variables → Actions) ; la compilation signe alors automatiquement :
-
-- **Certificat dans Azure Key Vault** (cas général : depuis 2023 les clés doivent rester dans un module
-  matériel) : `AZURE_KEY_VAULT_URI`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_TENANT_ID`, `AZURE_CERT_NAME`.
-- **Fichier .pfx** : `WINDOWS_CERTIFICATE_PFX` (contenu du .pfx en base64) et `WINDOWS_CERTIFICATE_PASSWORD`.
-
-Tout est prêt côté compilation : il ne manque que le certificat, qui doit être acheté et établi au nom de
-son propriétaire (environ 100 à 400 € par an selon l'autorité ; Azure Trusted Signing est l'option la moins chère).
-Pour macOS, la notarisation demande un compte Apple Developer (99 $ par an). Tout est prêt aussi : avec les
-secrets `MACOS_CERTIFICATE` (certificat « Developer ID Application » exporté en .p12, en base64),
-`MACOS_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_TEAM_ID` et `APPLE_APP_PASSWORD` (mot de passe d'application
-créé sur appleid.apple.com), la compilation signe l'application et les bibliothèques de ses jars avec le
-runtime renforcé (`packaging/macos/entitlements.plist`), fait notarier le `.dmg` par Apple et y agrafe le ticket :
-plus d'avertissement au premier lancement.
-
-**Tests automatiques** : à chaque version, l'application compilée est lancée sur Windows, Linux et macOS en
-mode test (`--smoke-test`) ; elle parcourt ses écrans, joue une image de test dans sa fenêtre et enregistre
-une capture de chaque écran (artefacts `captures-…` de la compilation). La publication s'arrête si elle plante.
-
-Sans certificat, les fichiers ne sont pas signés ; leurs empreintes SHA-256 sont publiées dans
-`SHA256SUMS.txt` avec chaque version. Le lancement manuel de la compilation propose un test de la chaîne
-de signature avec un certificat jetable (sans publier de version).
-
-## Limites connues
-
-- Les torrents dépendent des pairs disponibles ; certains réseaux (entreprise, école) bloquent BitTorrent.
-- La diffusion vers une TV DLNA dépend des formats que la TV accepte (les flux HLS sont mieux pris en charge par
-  Chromecast).
-- Les comptes AniList, MyAnimeList, Simkl et Trakt nécessitent un identifiant d'application que chaque
-  utilisateur crée une fois sur le service (MonCloudi n'a pas de compte développeur commun).
-- Les extensions qui utilisent des fonctions propres à Android (réglages internes, ressources) peuvent
-  ne pas fonctionner entièrement.
-- Le DNS over HTTPS s'applique aux extensions et au direct (relais), pas aux films lus directement par mpv.
-- Le guide TV dépend du guide XMLTV fourni par le compte IPTV ; les chaînes des extensions n'en ont pas.
-- « Passer l'intro » n'est automatique que pour les animés présents dans AniSkip et les vidéos à chapitres ;
-  ailleurs, le bouton « +85 s » de la barre de contrôle avance d'un générique type.
-- Le relais du direct gère les flux MPEG-TS et HLS (y compris chiffrés AES-128) ; les rares chaînes en
-  segments fMP4 sont lues directement par mpv, qui se reconnecte aussi tout seul mais sans source de secours.
-- Les extensions « WebView » demandent un navigateur Chromium installé (Edge, Chrome, Brave ou Chromium) ;
-  Firefox seul ne suffit pas.
-- Les positions de lecture à l'intérieur des épisodes ne sont pas reprises d'une sauvegarde Android (le téléphone
-  les range sous des numéros internes).
-- Les traductions traduisent l'interface, pas le contenu : titres, résumés et genres restent ceux des extensions.
-- Les bandes-annonces passent par YouTube : si YouTube change, une mise à jour de yt-dlp (incluse dans
-  la version suivante) peut être nécessaire.
-- La vidéo dans la fenêtre n'existe pas sous macOS (le système ne permet pas à mpv de dessiner dans la fenêtre
-  d'une autre application). Sous Linux, elle demande X11 ou XWayland (cas par défaut).
-- L'âge conseillé dépend de ce que donnent l'extension ou TMDB (avec une clé TMDB) : sans l'un ou l'autre, un titre
-  passe, sauf si « Bloquer les titres sans âge connu » est activé.
-- Les versions Windows ARM, Mac Intel, AppImage et Flatpak sont compilées automatiquement mais n'ont pas été
-  essayées sur de vraies machines ; le Flatpak n'est pas encore sur Flathub.
-- Pendant la lecture dans la fenêtre, les menus de l'application sont cachés sous la vidéo : « Retour » ou la fin
-  de la vidéo les rend.
-- Sous macOS et Linux, mpv n'est pas inclus : il faut l'installer (voir Installation). Les versions macOS et
-  Linux sont compilées et testées automatiquement mais ont été moins essayées que la version Windows.
-
-## Comment ça marche
-
-- L'API des extensions est la bibliothèque officielle de CloudStream (module `library`, compilé pour la
-  JVM), récupérée via JitPack.
-- Une extension `.cs3` contient du bytecode Android (DEX). À l'installation, il est converti une fois pour
-  toutes en classes Java avec [dex2jar](https://github.com/ThexXTURBOXx/dex2jar), puis chargé comme sur
-  Android (`manifest.json` → `pluginClassName` → `load()`).
-- L'IPTV et Stremio sont des fournisseurs intégrés qui utilisent la même API que les extensions.
-- La position de lecture est lue en direct dans mpv par son IPC (pipe nommé sous Windows) ; la même
-  connexion sert au script du lecteur (`app-resources/common/mpv/scripts/moncloudi.lua`) pour
-  demander l'épisode suivant, que l'application charge dans la fenêtre ouverte.
-- Les bandes-annonces de l'accueil sont décodées par mpv en images brutes, affichées dans l'interface :
-  le texte de la bannière reste par-dessus.
-
-## Composants inclus
-
-[mpv](https://mpv.io) (GPL), [uosc](https://github.com/tomasklaen/uosc) 5.9.2 (LGPL-2.1, avec une correction :
-délai d'animation borné, voir `VERSION.txt`), [QR Code generator](https://www.nayuki.io/page/qr-code-generator-library) (MIT),
-téléchargés au premier besoin : [yt-dlp](https://github.com/yt-dlp/yt-dlp) (Unlicense) et [TorrServer](https://github.com/YouROK/TorrServer) MatriX.146.1 (GPL-3.0),
-[JmDNS](https://github.com/jmdns/jmdns) (Apache-2.0), [Jamepad](https://github.com/libgdx/Jamepad) et SDL2 (Apache-2.0 / zlib), polices Outfit et Inter (SIL OFL), bibliothèque
-CloudStream (GPL-3.0).
-
-## Compiler soi-même
-
-Prérequis : JDK 21.
-
-```bash
-./gradlew run                    # lancer l'application
-./gradlew test                   # tests (IPTV, guide TV, téléchargements HLS, mpv, AniSkip, dépôts…)
-./gradlew test -Dtest.network=true -Dtest.search=true   # tests réseau (extensions réelles, Cinemeta)
-./gradlew packageExe packageMsi  # installateurs (à lancer sous Windows)
-./gradlew packageDeb packageRpm  # paquets Linux (fakeroot et rpm requis)
-./gradlew packageDmg             # image macOS (à lancer sous macOS)
+**Votre lecteur multimédia tout-en-un pour Films, Séries, Animés et TV en direct**  
+*Disponible sur Windows, macOS, Linux, Android, Android TV / Fire TV et iPhone / iPad*
+
+[![Dernière version](https://img.shields.io/github/v/release/Nikola17/MonCloudi?style=for-the-badge&color=3D50FA&label=Derni%C3%A8re%20version)](https://github.com/Nikola17/MonCloudi/releases/latest)
+[![Licence](https://img.shields.io/badge/Licence-GPL--3.0-22C55E?style=for-the-badge)](https://github.com/Nikola17/MonCloudi/blob/main/LICENSE)
+[![Plateformes](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20TV%20%7C%20iOS-1F2232?style=for-the-badge)](https://github.com/Nikola17/MonCloudi/releases/latest)
+
+### [⬇️ Télécharger la dernière version](https://github.com/Nikola17/MonCloudi/releases/latest)
+
+---
+
+**🌐 Langues / Languages**  
+**🇫🇷 Français** · [🇬🇧 English](docs/README.en.md) · [🇪🇸 Español](docs/README.es.md) · [🇨🇳 中文](docs/README.zh.md) · [🇮🇳 हिन्दी](docs/README.hi.md) · [🇸🇦 العربية](docs/README.ar.md) · [🇵🇹 Português](docs/README.pt.md) · [🇷🇺 Русский](docs/README.ru.md) · [🇩🇪 Deutsch](docs/README.de.md) · [🇯🇵 日本語](docs/README.ja.md)
+
+</div>
+
+---
+
+## ✨ Aperçu
+
+<div align="center">
+  <img src="docs/screenshots/home.jpg" alt="Accueil MonCloudi" width="49%" />
+  <img src="docs/screenshots/details.jpg" alt="Fiche film / série" width="49%" />
+  <img src="docs/screenshots/tvguide.jpg" alt="Guide TV IPTV" width="49%" />
+  <img src="docs/screenshots/extensions.jpg" alt="Centre Addons" width="49%" />
+</div>
+
+### Ce que propose MonCloudi
+- **Profils style Netflix (32 avatars illustrés)** : chaque membre de la famille a son profil, ses favoris, son historique, sa reprise de lecture et son contrôle parental (profil enfant + code PIN).
+- **Lecteur vidéo intégré tout format** : `mpv` sur PC, **ExoPlayer** sur Android / Android TV et **MobileVLCKit** sur iOS (MKV, MP4, HLS, MPEG-TS, pistes audio multiples, sous-titres SRT/VTT/ASS, reprise automatique).
+- **Fiches riches & Acteurs** : photos des acteurs et filmographie récente cliquable **sans aucune configuration** (aucune clé API requise).
+- **Compatibilité multi-sources** : extensions **CloudStream** (`.cs3` sur PC & Android/TV), addons **Stremio** et abonnements **IPTV** (Xtream Codes + playlists M3U + Guide TV).
+- **100 % gratuit, sans pub et sans compte obligatoire** : toutes vos données restent sur votre appareil.
+
+---
+
+## 📦 Quel fichier télécharger ?
+
+| Appareil | Fichier ou méthode | Lien rapide |
+|---|---|---|
+| **📺 Android TV / Google TV / Fire TV** | Code **Downloader** : **`6457919`** | [Télécharger l'APK TV](https://github.com/Nikola17/MonCloudi/releases/latest/download/MonCloudi-android-tv.apk) |
+| **📱 Smartphone & Tablette Android** | `MonCloudi-x.y.z-android.apk` | [Page Releases](https://github.com/Nikola17/MonCloudi/releases/latest) |
+| **🍏 iPhone & iPad (iOS 16+)** | `MonCloudi-x.y.z-ios.ipa` *(sideload)* | [Page Releases](https://github.com/Nikola17/MonCloudi/releases/latest) |
+| **💻 Windows 10 / 11** | `MonCloudi-x.y.z-setup.exe` *(ou `.zip` portable)* | [Page Releases](https://github.com/Nikola17/MonCloudi/releases/latest) |
+| **🍎 macOS (Apple Silicon & Intel)** | `MonCloudi-x.y.z-macos-arm64.dmg` ou `-x64.dmg` | [Page Releases](https://github.com/Nikola17/MonCloudi/releases/latest) |
+| **🐧 Linux (64 bits)** | `.deb`, `.rpm`, `.AppImage` ou `.tar.xz` | [Page Releases](https://github.com/Nikola17/MonCloudi/releases/latest) |
+
+---
+
+## 🚀 Guide d'installation facile (étape par étape)
+
+### 📺 Android TV / Google TV / Fire TV (le plus simple : avec un code)
+
+Vous n'avez rien à copier sur clé USB : un simple code suffit grâce à l'application gratuite **Downloader**.
+
+1. Sur votre TV, ouvrez le **Google Play Store** (ou l'**Amazon Appstore** sur Fire TV) et installez **[Downloader by AFTVnews](https://play.google.com/store/apps/details?id=com.esaba.downloader)**.
+2. **Autorisez l'installation d'applis inconnues pour Downloader** *(à faire une seule fois)* :
+   - **Android TV / Google TV** : *Paramètres → Applications → Accès spécial aux applications → Installer des applis inconnues → Downloader → **Activer***.
+   - **Amazon Fire TV** : *Paramètres → Mon Fire TV → Options pour les développeurs → Installer des applis inconnues → Downloader → **Activer*** *(si « Options pour les développeurs » n'apparaît pas, allez dans « À propos » et cliquez 7 fois sur le nom de votre Fire TV)*.
+3. Ouvrez **Downloader**, tapez simplement ce code dans la barre d'adresse puis cliquez sur **Go** :
+
+```text
+6457919
 ```
+*(Ou l'adresse courte `aftv.news/6457919`)*
 
-Chaque envoi sur `main` compile les installateurs Windows avec GitHub Actions et les publie dans une release.
+4. Le téléchargement démarre tout seul → cliquez sur **Installer** → **Ouvrir**.
 
-## Licence
+> [!TIP]
+> Le code **`6457919`** est **permanent** : il téléchargera toujours automatiquement la toute dernière version de MonCloudi TV.
 
-GPL-3.0, comme CloudStream.
+---
+
+### 📱 Smartphone & Tablette Android (installer un fichier APK)
+
+1. Depuis votre téléphone, ouvrez la page **[Releases](https://github.com/Nikola17/MonCloudi/releases/latest)** et téléchargez **`MonCloudi-x.y.z-android.apk`**.
+2. Ouvrez le fichier téléchargé (dans votre barre de notifications ou dans l'application *Mes fichiers / Téléchargements*).
+3. **Si Android bloque l'installation (Sources inconnues)** :
+   - Un message affiche *« Pour votre sécurité, votre téléphone n'est pas autorisé à installer des applis inconnues »*.
+   - Appuyez sur **Paramètres**.
+   - Activez l'interrupteur **Autoriser depuis cette source**.
+   - Revenez en arrière et appuyez sur **Installer**.
+4. Lancez **MonCloudi** !
+
+---
+
+### 🍏 iPhone & iPad (installer le fichier `.ipa` par Sideload)
+
+MonCloudi n'est pas sur l'App Store d'Apple : il s'installe facilement via un fichier **`.ipa`** (une opération appelée *sideloading*, totalement sûre et gratuite).  
+Téléchargez d'abord **`MonCloudi-x.y.z-ios.ipa`** sur la page **[Releases](https://github.com/Nikola17/MonCloudi/releases/latest)**, puis choisissez **une** des méthodes ci-dessous :
+
+<details open>
+<summary><b>Méthode 1 — Sideloadly (la plus simple, avec un PC Windows ou Mac)</b></summary>
+
+1. Installez **[Sideloadly](https://sideloadly.io/)** sur votre ordinateur (Windows ou macOS). *(Sur Windows, installez aussi iTunes et iCloud depuis le site d'Apple, pas le Microsoft Store.)*
+2. Branchez votre iPhone ou iPad en USB et déverrouillez-le (*Faire confiance à cet ordinateur*).
+3. Ouvrez **Sideloadly**, glissez-déposez le fichier **`MonCloudi-x.y.z-ios.ipa`** dans la fenêtre.
+4. Entrez votre **identifiant Apple** (compte Apple gratuit) et cliquez sur **Start**.
+5. Une fois terminé, sur votre iPhone/iPad :
+   - Allez dans **Réglages → Général → VPN et gestion de l'appareil** → appuyez sur votre adresse Apple → **Faire confiance**.
+   - Si iOS demande le Mode Développeur : **Réglages → Confidentialité et sécurité → Mode développeur → Activer** (l'iPhone redémarre).
+6. Ouvrez **MonCloudi** ! *(Avec un compte Apple gratuit, pensez à re-cliquer « Start » dans Sideloadly une fois tous les 7 jours, ou utilisez AltStore/SideStore pour le faire automatiquement.)*
+
+</details>
+
+<details>
+<summary><b>Méthode 2 — AltStore ou SideStore (renouvellement automatique en Wi-Fi)</b></summary>
+
+1. Installez **[AltStore](https://altstore.io/)** ou **[SideStore](https://sidestore.io/)** sur votre iPhone/iPad.
+2. Téléchargez **`MonCloudi-x.y.z-ios.ipa`** dans Safari sur votre iPhone.
+3. Ouvrez AltStore / SideStore → onglet **My Apps** → bouton **`+`** en haut à gauche → sélectionnez le fichier `.ipa`.
+4. L'application s'installe et peut se rafraîchir automatiquement avant les 7 jours.
+
+</details>
+
+<details>
+<summary><b>Méthode 3 — TrollStore (installation permanente sur iOS compatible)</b></summary>
+
+Si votre iPhone/iPad dispose de **TrollStore**, téléchargez simplement `MonCloudi-x.y.z-ios.ipa`, touchez **Partager → TrollStore** : l'application est installée de façon permanente sans jamais expirer.
+
+</details>
+
+> [!NOTE]
+> **À savoir sur iOS :** la version iPhone/iPad embarque le lecteur universel **MobileVLCKit** (lit MKV, MP4, HLS, MPEG-TS, sous-titres ASS/SRT) ainsi qu'un mode **AVPlayer** (AirPlay & Picture-in-Picture). En raison des règles techniques d'Apple qui interdisent le bytecode Android sur iOS, les extensions `.cs3` ne fonctionnent que sur PC et Android — sur iOS, utilisez les **addons Stremio** et l'**IPTV**.
+
+---
+
+### 💻 Windows 10 & 11
+
+1. Ouvrez la page **[Releases](https://github.com/Nikola17/MonCloudi/releases/latest)** et téléchargez **`MonCloudi-x.y.z-setup.exe`**. *(Une version sans installation `.zip` portable est aussi disponible.)*
+2. Double-cliquez sur le fichier téléchargé.
+3. **Écran bleu « Windows a protégé votre ordinateur » (SmartScreen)** :
+   - C'est normal pour un logiciel gratuit open-source sans certificat payant Microsoft.
+   - Cliquez sur **Informations complémentaires** puis sur **Exécuter quand même**.
+4. Tout est déjà inclus (lecteur vidéo `mpv` + Java) : rien d'autre à installer ! Les mises à jour suivantes se proposent directement dans l'application.
+
+---
+
+### 🍎 macOS & 🐧 Linux
+
+<details>
+<summary><b>Voir les étapes pour macOS (Apple Silicon M1/M2/M3/M4 & Intel)</b></summary>
+
+1. Téléchargez **`MonCloudi-x.y.z-macos-arm64.dmg`** (Mac récent puce Apple M) ou **`MonCloudi-x.y.z-macos-x64.dmg`** (Mac Intel) depuis [Releases](https://github.com/Nikola17/MonCloudi/releases/latest).
+2. Ouvrez le `.dmg` et glissez **MonCloudi** dans **Applications**.
+3. Installez le lecteur `mpv` : `brew install mpv` (ou téléchargez `mpv` depuis [mpv.io](https://mpv.io)).
+4. **Au premier lancement uniquement** : faites un **clic droit** sur MonCloudi → **Ouvrir** (l'app n'étant pas notariée par Apple).
+
+</details>
+
+<details>
+<summary><b>Voir les étapes pour Linux (Ubuntu, Debian, Fedora, Arch…)</b></summary>
+
+1. Installez le lecteur `mpv` : `sudo apt install mpv` (Debian/Ubuntu/Mint) ou `sudo dnf install mpv` (Fedora).
+2. Téléchargez le format de votre distribution sur [Releases](https://github.com/Nikola17/MonCloudi/releases/latest) :
+   - **Ubuntu / Debian / Mint** : `sudo apt install ./MonCloudi-x.y.z-amd64.deb`
+   - **Fedora / openSUSE** : `sudo dnf install ./MonCloudi-x.y.z-x86_64.rpm`
+   - **Toutes distributions (AppImage)** : `chmod +x MonCloudi-x.y.z-x86_64.AppImage` puis lancez le fichier.
+
+</details>
+
+---
+
+## 🧩 Comment installer des extensions et des sources ?
+
+> [!WARNING]
+> **AVERTISSEMENT IMPORTANT — LIENS EXTERNES ET INDÉPENDANTS**  
+> **MonCloudi est un lecteur vide** : il n'héberge, ne fournit et ne préinstalle aucun film, série, chaîne TV ni extension.  
+> **Les sites web listés ci-dessous NE FONT PAS PARTIE de MonCloudi.** Ce sont des sites communautaires **100 % externes et indépendants**, non affiliés, non hébergés et non contrôlés par le développeur de MonCloudi. Chaque utilisateur est seul responsable des extensions et sources qu'il choisit d'ajouter dans son application.
+
+### Étape 1 — Choisir un annuaire externe selon votre langue
+
+| Langue | Type de source | Site communautaire *(externe à MonCloudi)* | Appareils compatibles |
+|---|---|---|---|
+| 🇫🇷 **Français** | Addons **Stremio** FR | [stremiofr.me](https://stremiofr.me/) | PC, Android, Android TV, iOS |
+| 🇫🇷 **Français** & 🌍 **Multi** | Dépôts **CloudStream** (`.cs3`) | [cloudstreamrepo.com](https://cloudstreamrepo.com/) | PC, Android, Android TV |
+| 🌍 **International / Toutes langues** | Liste wiki **CloudStream** classée par langue | [cloudstream.miraheze.org/wiki/List_of_extensions](https://cloudstream.miraheze.org/wiki/List_of_extensions) | PC, Android, Android TV |
+| 🌍 **International / Toutes langues** | Catalogue **Stremio** mondial | [stremio-addons.net](https://stremio-addons.net/) | PC, Android, Android TV, iOS |
+
+### Étape 2 — Les ajouter dans MonCloudi (30 secondes)
+
+- **Pour une extension CloudStream (PC, Android & Android TV)** :
+  1. Ouvrez l'onglet **Addons** → section **CloudStream**.
+  2. Cliquez sur **Ajouter un dépôt**.
+  3. Collez le lien du dépôt (`repo.json`, `cloudstreamrepo://…` ou son **code court**) puis validez.
+  4. Cliquez sur **Installer** en face des extensions qui vous intéressent.
+- **Pour un addon Stremio (PC, Android, Android TV & iOS)** :
+  1. Sur un site externe Stremio, copiez le lien de l'addon se terminant par **`manifest.json`** (ou `stremio://…`).
+  2. Dans MonCloudi, ouvrez **Addons → Stremio → Ajouter un addon**.
+  3. Collez le lien et validez : les catalogues et sources apparaissent immédiatement.
+- **Pour un compte IPTV (PC, Android, Android TV & iOS)** :
+  1. Ouvrez **Addons → IPTV → Ajouter un compte**.
+  2. Choisissez **Xtream Codes** (serveur + identifiant + mot de passe) ou **Playlist M3U** (lien `.m3u`) et enregistrez.
+
+---
+
+## 🛠️ Informations techniques & Licence
+
+- **Développeurs, compilation, raccourcis clavier, signature et architecture** : voir [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+- **Licence** : [GPL-3.0](LICENSE) — logiciel libre et open-source.
+- **Mention légale** : MonCloudi est un simple client/lecteur multimédia qui affiche uniquement les sources que vous configurez vous-même.
