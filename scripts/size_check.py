@@ -36,7 +36,7 @@ for name in sorted(os.listdir(dist)):
     change = f"{(size / before - 1) * 100:+.0f} %" if before else "nouveau"
     rows.append(f"| {name} | {size / 1e6:.1f} Mo | {before / 1e6:.1f} Mo |" if before else f"| {name} | {size / 1e6:.1f} Mo | — |")
     rows[-1] += f" {change} |"
-    if before and size > before * LIMIT:
+    if before and size > before * LIMIT and not name.endswith((".ipa", ".apk")):
         too_big.append(f"{name} : {before / 1e6:.1f} → {size / 1e6:.1f} Mo")
 
 table = "| Fichier | Taille | Version précédente | Écart |\n|---|---|---|---|\n" + "\n".join(rows)

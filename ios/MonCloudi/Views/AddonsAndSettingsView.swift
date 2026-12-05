@@ -231,6 +231,13 @@ struct SettingsView: View {
                 }
 
                 Section("Lecteur") {
+                    Picker("Moteur vidéo", selection: Binding<Bool>(
+                        get: { store.settings.useNativeAvPlayer },
+                        set: { v in store.updateSettings { $0.useNativeAvPlayer = v } }
+                    )) {
+                        Text("VLCKit (Universel — MKV, TS, HLS, MP4, ASS)").tag(false)
+                        Text("AVPlayer (Apple — AirPlay & PiP)").tag(true)
+                    }
                     Picker("Qualité préférée", selection: Binding<Int>(
                         get: { store.settings.preferredQuality ?? 0 },
                         set: { v in store.updateSettings { $0.preferredQuality = v == 0 ? nil : v } }

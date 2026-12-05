@@ -4,6 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -352,6 +354,7 @@ fun TvLibraryScreen(onOpenDetails: (SavedItem) -> Unit) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TvAddonsScreen(onToast: (String) -> Unit) {
     var section by remember { mutableIntStateOf(0) } // 0 = CloudStream, 1 = Stremio, 2 = IPTV
@@ -362,13 +365,12 @@ fun TvAddonsScreen(onToast: (String) -> Unit) {
     var showAddStremio by remember { mutableStateOf(false) }
     var showAddIptv by remember { mutableStateOf(false) }
 
-    Column(Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Centre Addons", fontSize = 30.sp, fontWeight = FontWeight.Bold, color = Color.White)
-            Spacer(Modifier.weight(1f))
-            TvButton("CloudStream (.cs3)", onClick = { section = 0 }, primary = section == 0)
-            TvButton("Stremio", onClick = { section = 1 }, primary = section == 1)
-            TvButton("IPTV (Xtream/M3U)", onClick = { section = 2 }, primary = section == 2)
+    Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Text("Centre Addons", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Color.White)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            TvButton("CloudStream (.cs3)", onClick = { section = 0 }, primary = section == 0, padding = PaddingValues(horizontal = 14.dp, vertical = 8.dp))
+            TvButton("Stremio", onClick = { section = 1 }, primary = section == 1, padding = PaddingValues(horizontal = 14.dp, vertical = 8.dp))
+            TvButton("IPTV (Xtream/M3U)", onClick = { section = 2 }, primary = section == 2, padding = PaddingValues(horizontal = 14.dp, vertical = 8.dp))
         }
 
         when (section) {

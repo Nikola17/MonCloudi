@@ -57,7 +57,7 @@ import com.moncloudi.core.Store
  */
 val APP_VERSION: String = System.getProperty("jpackage.app-version")?.trim()?.takeIf { it.isNotEmpty() }
     ?: object {}.javaClass.getResourceAsStream("/app-version.txt")?.bufferedReader()?.use { it.readText().trim() }?.takeIf { it.isNotEmpty() }
-    ?: "3.6.0"
+    ?: "3.7.0"
 
 /** Main settings page, laid out like the Android app (profile, then categories). */
 @Composable

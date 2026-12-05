@@ -4,11 +4,14 @@ import android.net.Uri
 import android.view.KeyEvent
 import android.view.ViewGroup
 import androidx.annotation.OptIn
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,7 +39,8 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -263,12 +267,25 @@ fun TvPlayerScreen(
         return list
     }
 
+    BackHandler {
+        when {
+            activePanel != TrackPanel.NONE -> activePanel = TrackPanel.NONE
+            else -> onClose()
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
             .focusRequester(rootFocus)
             .focusable()
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) {
+                if (activePanel != TrackPanel.NONE) activePanel = TrackPanel.NONE else hudVisible = !hudVisible
+            }
             .onPreviewKeyEvent { ev ->
                 if (ev.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
                 when (ev.nativeKeyEvent.keyCode) {
@@ -410,11 +427,20 @@ fun TvPlayerScreen(
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     if (!session.isLive && durMs > 0L) {
-                        LinearProgressIndicator(
-                            progress = { (posMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f) },
-                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
-                            color = TvColors.Primary,
-                            trackColor = Color.White.copy(alpha = 0.25f),
+                        val frac = (posMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
+                        Slider(
+                            value = frac,
+                            onValueChange = { target ->
+                                val seekMs = (target * durMs).toLong().coerceIn(0L, durMs)
+                                posMs = seekMs
+                                player.seekTo(seekMs)
+                            },
+                            colors = SliderDefaults.colors(
+                                thumbColor = Color.White,
+                                activeTrackColor = TvColors.Primary,
+                                inactiveTrackColor = Color.White.copy(alpha = 0.25f),
+                            ),
+                            modifier = Modifier.fillMaxWidth().height(28.dp),
                         )
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(formatClock(posMs), color = Color.White, fontSize = 14.sp)

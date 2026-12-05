@@ -363,6 +363,9 @@ jobs:
           mkdir -p ../dist
           v="${{ steps.version.outputs.version }}"
           cp app/build/outputs/apk/release/app-release.apk "../dist/MonCloudi-$v-android-tv.apk"
+          cp app/build/outputs/apk/release/app-release.apk "../dist/MonCloudi-$v-android.apk"
+          # Fixed evergreen filename so AFTVnews Downloader short code always fetches the latest release!
+          cp app/build/outputs/apk/release/app-release.apk "../dist/MonCloudi-android-tv.apk"
           ls -lh ../dist
 
       - uses: actions/upload-artifact@v4
@@ -382,7 +385,7 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
-      - name: Build unsigned iOS IPA
+      - name: Build unsigned iOS IPA (with MobileVLCKit universal engine)
         run: |
           v="${{ steps.version.outputs.version }}"
           cd ios
@@ -391,9 +394,15 @@ jobs:
           xcodebuild \
             -project MonCloudi.xcodeproj \
             -scheme MonCloudi \
+            -resolvePackageDependencies \
+            -clonedSourcePackagesDirPath build/SourcePackages
+          xcodebuild \
+            -project MonCloudi.xcodeproj \
+            -scheme MonCloudi \
             -configuration Release \
             -sdk iphoneos \
             -derivedDataPath build \
+            -clonedSourcePackagesDirPath build/SourcePackages \
             ARCHS=arm64 \
             ONLY_ACTIVE_ARCH=NO \
             CODE_SIGNING_ALLOWED=NO \
@@ -462,13 +471,12 @@ jobs:
           puis installez mpv (\`brew install mpv\`). L'application n'est pas notariée par Apple :
           au premier lancement, clic droit sur MonCloudi → « Ouvrir ».
 
-          **Android TV / Android :** téléchargez \`MonCloudi-${v}-android-tv.apk\` et installez-le
-          (via clé USB, Downloader ou \`adb install MonCloudi-${v}-android-tv.apk\`).
-          Prend en charge la télécommande TV (D-Pad), ExoPlayer, les extensions CloudStream \`.cs3\` en natif, Stremio, l'IPTV et les 32 avatars de profil.
+          **Android / Android TV :** téléchargez \`MonCloudi-${v}-android.apk\` (smartphones & tablettes) ou \`MonCloudi-${v}-android-tv.apk\` / \`MonCloudi-android-tv.apk\` (Android TV, Google TV, Fire TV — via clé USB, l'application Downloader d'AFTVnews ou \`adb install\`).
+          Interface adaptative téléphone + télécommande TV (D-Pad), ExoPlayer, extensions CloudStream \`.cs3\` natives, Stremio, IPTV et 32 avatars de profil.
 
           **iOS (iPhone / iPad) :** téléchargez \`MonCloudi-${v}-ios.ipa\` et installez-le via
           **AltStore**, **SideStore**, **Sideloadly** ou **TrollStore** (IPA non signé).
-          Inclut Stremio, l'IPTV (Xtream/M3U + EPG), les profils avec 32 avatars, les fiches acteurs/filmographie et le lecteur natif iOS (PiP, AirPlay, ouverture VLC/Infuse).
+          Version complète embarquant le lecteur universel **MobileVLCKit** (MKV, MPEG-TS, HLS, MP4, sous-titres ASS/SRT, multi-audio) + mode AirPlay/PiP \`AVPlayer\`, Stremio, IPTV (Xtream/M3U + EPG), profils 32 avatars et fiches acteurs.
 
           Les versions suivantes s'installent depuis l'application (Paramètres → Mises à jour et Sauvegarde).
           Le moteur torrent et le lecteur de bandes-annonces se téléchargent la première fois qu'on s'en sert.

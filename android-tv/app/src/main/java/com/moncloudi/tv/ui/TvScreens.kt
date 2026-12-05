@@ -1,9 +1,12 @@
 package com.moncloudi.tv.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -39,6 +42,10 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -56,6 +63,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -103,7 +111,7 @@ sealed interface TvRoute {
 }
 
 @Composable
-fun MonCloudiTvRoot() {
+fun MonCloudiTvRoot(isTvDevice: Boolean = false) {
     MonCloudiTvTheme {
         var profileChosen by remember {
             mutableStateOf(!TvStore.settings.askProfileAtStartup || TvStore.settings.profiles.size < 2)
@@ -113,7 +121,7 @@ fun MonCloudiTvRoot() {
         val backStack = remember { mutableStateListOf<TvRoute>() }
         var pendingSearchQuery by remember { mutableStateOf<String?>(null) }
         var toastMsg by remember { mutableStateOf<String?>(null) }
-        val scope = rememberCoroutineScope()
+        val isCompact = !isTvDevice && LocalConfiguration.current.screenWidthDp < 700
 
         fun showToast(msg: String) {
             toastMsg = msg
@@ -132,6 +140,14 @@ fun MonCloudiTvRoot() {
             runCatching { BuiltinProviders.reload() }.onFailure { TvLogger.error("Load builtins", it) }
         }
 
+        BackHandler(enabled = activePlayer == null && (backStack.isNotEmpty() || tab != TvTab.Home)) {
+            if (backStack.isNotEmpty()) {
+                backStack.removeAt(backStack.lastIndex)
+            } else if (tab != TvTab.Home) {
+                tab = TvTab.Home
+            }
+        }
+
         if (!profileChosen) {
             TvWhoIsWatchingScreen { selected ->
                 TvStore.switchProfile(selected.id)
@@ -140,15 +156,125 @@ fun MonCloudiTvRoot() {
             return@MonCloudiTvTheme
         }
 
+        @Composable
+        fun MainPane(modifier: Modifier = Modifier) {
+            Box(modifier) {
+                val currentRoute = backStack.lastOrNull()
+                when (currentRoute) {
+                    is TvRoute.Details -> TvDetailsScreen(
+                        route = currentRoute,
+                        onBack = { if (backStack.isNotEmpty()) backStack.removeAt(backStack.lastIndex) },
+                        onOpenActor = { backStack += TvRoute.Actor(it) },
+                        onPlaySession = { activePlayer = it },
+                        onToast = ::showToast,
+                    )
+                    is TvRoute.Actor -> TvActorScreen(
+                        person = currentRoute.person,
+                        onBack = { if (backStack.isNotEmpty()) backStack.removeAt(backStack.lastIndex) },
+                        onSearchTitle = { title ->
+                            backStack.clear()
+                            pendingSearchQuery = title
+                            tab = TvTab.Search
+                        },
+                    )
+                    null -> when (tab) {
+                        TvTab.Home -> TvHomeScreen(
+                            onOpenDetails = { apiName, url, title, poster ->
+                                backStack += TvRoute.Details(apiName, url, title, poster)
+                            },
+                            onOpenAddons = { tab = TvTab.Addons },
+                            onPlaySession = { activePlayer = it },
+                            onToast = ::showToast,
+                        )
+                        TvTab.Search -> TvSearchScreen(
+                            initialQuery = pendingSearchQuery,
+                            onConsumedInitial = { pendingSearchQuery = null },
+                            onOpenDetails = { item ->
+                                backStack += TvRoute.Details(item.apiName, item.url, item.name, item.posterUrl)
+                            },
+                        )
+                        TvTab.Live -> TvLiveTvScreen(
+                            onPlaySession = { activePlayer = it },
+                            onOpenAddons = { tab = TvTab.Addons },
+                            onToast = ::showToast,
+                        )
+                        TvTab.Library -> TvLibraryScreen(
+                            onOpenDetails = { item ->
+                                backStack += TvRoute.Details(item.apiName, item.url, item.name, item.posterUrl)
+                            },
+                        )
+                        TvTab.Addons -> TvAddonsScreen(onToast = ::showToast)
+                        TvTab.Settings -> TvSettingsScreen(
+                            onSwitchProfiles = { profileChosen = false },
+                            onToast = ::showToast,
+                        )
+                    }
+                }
+            }
+        }
+
         Box(Modifier.fillMaxSize().background(TvColors.Background)) {
             if (activePlayer != null) {
                 TvPlayerScreen(
                     session = activePlayer!!,
                     onClose = { activePlayer = null },
                 )
+            } else if (isCompact) {
+                // Smartphone / compact portrait layout with bottom NavigationBar + top profile switcher
+                Scaffold(
+                    containerColor = TvColors.Background,
+                    topBar = {
+                        if (backStack.isEmpty()) {
+                            val profile = TvStore.profile
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color(0xFF0E1018))
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text("MonCloudi", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                TvFocusBox(
+                                    onClick = { profileChosen = false },
+                                    shape = RoundedCornerShape(10.dp),
+                                    containerColor = Color.Transparent,
+                                    focusScale = 1.03f,
+                                ) {
+                                    ProfileAvatarTile(profile.avatar, profile.color, profile.name, 34, cornerPercent = 22)
+                                }
+                            }
+                        }
+                    },
+                    bottomBar = {
+                        NavigationBar(containerColor = Color(0xFF0E1018)) {
+                            TvTab.entries.forEach { t ->
+                                val selected = backStack.isEmpty() && tab == t
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = {
+                                        backStack.clear()
+                                        tab = t
+                                    },
+                                    icon = { Icon(t.icon, t.label, modifier = Modifier.size(21.dp)) },
+                                    label = { Text(t.label, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = Color.White,
+                                        selectedTextColor = Color.White,
+                                        unselectedIconColor = TvColors.TextMuted,
+                                        unselectedTextColor = TvColors.TextMuted,
+                                        indicatorColor = TvColors.Primary.copy(alpha = 0.35f),
+                                    ),
+                                )
+                            }
+                        }
+                    },
+                ) { innerPadding ->
+                    MainPane(Modifier.fillMaxSize().padding(innerPadding))
+                }
             } else {
+                // Android TV / Tablet landscape layout with D-Pad left navigation rail
                 Row(Modifier.fillMaxSize()) {
-                    // Left TV D-Pad Navigation Rail
                     Column(
                         modifier = Modifier
                             .width(196.dp)
@@ -216,60 +342,7 @@ fun MonCloudiTvRoot() {
                         }
                     }
 
-                    // Main content area
-                    Box(Modifier.weight(1f).fillMaxHeight()) {
-                        val currentRoute = backStack.lastOrNull()
-                        when (currentRoute) {
-                            is TvRoute.Details -> TvDetailsScreen(
-                                route = currentRoute,
-                                onBack = { if (backStack.isNotEmpty()) backStack.removeAt(backStack.lastIndex) },
-                                onOpenActor = { backStack += TvRoute.Actor(it) },
-                                onPlaySession = { activePlayer = it },
-                                onToast = ::showToast,
-                            )
-                            is TvRoute.Actor -> TvActorScreen(
-                                person = currentRoute.person,
-                                onBack = { if (backStack.isNotEmpty()) backStack.removeAt(backStack.lastIndex) },
-                                onSearchTitle = { title ->
-                                    backStack.clear()
-                                    pendingSearchQuery = title
-                                    tab = TvTab.Search
-                                },
-                            )
-                            null -> when (tab) {
-                                TvTab.Home -> TvHomeScreen(
-                                    onOpenDetails = { apiName, url, title, poster ->
-                                        backStack += TvRoute.Details(apiName, url, title, poster)
-                                    },
-                                    onOpenAddons = { tab = TvTab.Addons },
-                                    onPlaySession = { activePlayer = it },
-                                    onToast = ::showToast,
-                                )
-                                TvTab.Search -> TvSearchScreen(
-                                    initialQuery = pendingSearchQuery,
-                                    onConsumedInitial = { pendingSearchQuery = null },
-                                    onOpenDetails = { item ->
-                                        backStack += TvRoute.Details(item.apiName, item.url, item.name, item.posterUrl)
-                                    },
-                                )
-                                TvTab.Live -> TvLiveTvScreen(
-                                    onPlaySession = { activePlayer = it },
-                                    onOpenAddons = { tab = TvTab.Addons },
-                                    onToast = ::showToast,
-                                )
-                                TvTab.Library -> TvLibraryScreen(
-                                    onOpenDetails = { item ->
-                                        backStack += TvRoute.Details(item.apiName, item.url, item.name, item.posterUrl)
-                                    },
-                                )
-                                TvTab.Addons -> TvAddonsScreen(onToast = ::showToast)
-                                TvTab.Settings -> TvSettingsScreen(
-                                    onSwitchProfiles = { profileChosen = false },
-                                    onToast = ::showToast,
-                                )
-                            }
-                        }
-                    }
+                    MainPane(Modifier.weight(1f).fillMaxHeight())
                 }
             }
 
@@ -278,7 +351,7 @@ fun MonCloudiTvRoot() {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = 32.dp)
+                        .padding(bottom = if (isCompact) 88.dp else 32.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(TvColors.SurfaceHigh.copy(alpha = 0.96f))
                         .padding(horizontal = 22.dp, vertical = 12.dp),
@@ -701,15 +774,11 @@ fun TvDetailsScreen(
             }
 
             item {
-                Row(horizontalArrangement = Arrangement.spacedBy(28.dp), verticalAlignment = Alignment.Bottom) {
-                    AsyncImage(
-                        model = loaded.posterUrl,
-                        contentDescription = loaded.name,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.width(165.dp).aspectRatio(2f / 3f).clip(RoundedCornerShape(12.dp)).background(TvColors.Surface),
-                    )
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(loaded.name, fontSize = 34.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                val compact = LocalConfiguration.current.screenWidthDp < 700
+                @Composable
+                fun MetaBlock(modifier: Modifier = Modifier) {
+                    Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(loaded.name, fontSize = if (compact) 24.sp else 34.sp, fontWeight = FontWeight.Bold, color = Color.White)
                         Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
                             loaded.score?.let { s ->
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -719,7 +788,7 @@ fun TvDetailsScreen(
                             }
                             loaded.year?.let { Text("$it", color = TvColors.TextMuted) }
                             loaded.duration?.let { Text("${it} min", color = TvColors.TextMuted) }
-                            Text(loaded.apiName, color = TvColors.PrimarySoft, fontWeight = FontWeight.SemiBold)
+                            Text(loaded.apiName, color = TvColors.PrimarySoft, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         loaded.tags?.takeIf { it.isNotEmpty() }?.let { tags ->
                             Text(tags.take(4).joinToString("  •  "), color = TvColors.TextMuted, fontSize = 14.sp)
@@ -760,6 +829,27 @@ fun TvDetailsScreen(
                                 Spacer(Modifier.width(6.dp))
                             }
                         }
+                    }
+                }
+                if (compact) {
+                    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        AsyncImage(
+                            model = loaded.posterUrl,
+                            contentDescription = loaded.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.width(140.dp).aspectRatio(2f / 3f).clip(RoundedCornerShape(12.dp)).background(TvColors.Surface),
+                        )
+                        MetaBlock(Modifier.fillMaxWidth())
+                    }
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(28.dp), verticalAlignment = Alignment.Bottom) {
+                        AsyncImage(
+                            model = loaded.posterUrl,
+                            contentDescription = loaded.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.width(165.dp).aspectRatio(2f / 3f).clip(RoundedCornerShape(12.dp)).background(TvColors.Surface),
+                        )
+                        MetaBlock(Modifier.weight(1f))
                     }
                 }
             }
@@ -863,6 +953,7 @@ fun TvDetailsScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TvActorScreen(
     person: TvPerson,
@@ -905,9 +996,8 @@ fun TvActorScreen(
             }
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Derniers films et séries", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White)
-            Spacer(Modifier.weight(1f))
+        Text("Derniers films et séries", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             TvButton("Plus récents", onClick = { sortByRating = false }, primary = !sortByRating, padding = PaddingValues(horizontal = 12.dp, vertical = 6.dp))
             TvButton("Mieux notés", onClick = { sortByRating = true }, primary = sortByRating, padding = PaddingValues(horizontal = 12.dp, vertical = 6.dp))
             TvButton("Tout", onClick = { filterSeries = null }, primary = filterSeries == null, padding = PaddingValues(horizontal = 12.dp, vertical = 6.dp))

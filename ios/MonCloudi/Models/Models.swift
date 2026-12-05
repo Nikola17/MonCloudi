@@ -54,6 +54,7 @@ struct AppSettings: Codable {
     var stremioAddons: [StremioAddonEntry] = []
     var iptvAccounts: [IptvAccount] = []
     var preferredQuality: Int? = nil
+    var useNativeAvPlayer: Bool = false
     var resumePlayback: Bool = true
     var autoPlayNextEpisode: Bool = true
     var tmdbApiKey: String = ""
