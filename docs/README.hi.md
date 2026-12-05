@@ -27,7 +27,9 @@
   <img src="screenshots/home.jpg" alt="MonCloudi होम" width="49%" />
   <img src="screenshots/details.jpg" alt="विवरण" width="49%" />
   <img src="screenshots/tvguide.jpg" alt="टीवी गाइड" width="49%" />
-  <img src="screenshots/extensions.jpg" alt="ऐड-ऑन सेंटर" width="49%" />
+  <img src="screenshots/profiles.jpg" alt="प्रोफ़ाइल और 32 अवतार" width="49%" />
+  <br />
+  <sub>स्क्रीनशॉट में ओपन-लाइसेंस <a href="https://studio.blender.org/films/">Blender Open Movies</a> (<a href="https://creativecommons.org/licenses/by/4.0/">CC-BY</a>) और काल्पनिक डेमो चैनल दिखाए गए हैं।</sub>
 </div>
 
 ### मुख्य विशेषताएँ
@@ -116,6 +118,10 @@
 - **CloudStream (PC व Android/TV)**: *Addons → CloudStream → Add repository* → लिंक (`repo.json`, `cloudstreamrepo://` या शॉर्ट कोड) पेस्ट करें → **Install**।
 - **Stremio (सभी डिवाइस, iOS सहित)**: **`manifest.json`** लिंक कॉपी करें → *Addons → Stremio → Add addon* में पेस्ट करें।
 - **IPTV (सभी डिवाइस, iOS सहित)**: *Addons → IPTV → Add account* → **Xtream Codes** या **.m3u** लिंक जोड़ें।
+
+<p align="center">
+  <img src="screenshots/extensions.jpg" alt="MonCloudi एकीकृत ऐड-ऑन सेंटर" width="85%" />
+</p>
 
 ---
 

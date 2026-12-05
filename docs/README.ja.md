@@ -28,7 +28,9 @@
   <img src="screenshots/home.jpg" alt="ホーム画面" width="49%" />
   <img src="screenshots/details.jpg" alt="作品詳細" width="49%" />
   <img src="screenshots/tvguide.jpg" alt="TVガイド" width="49%" />
-  <img src="screenshots/extensions.jpg" alt="アドオン管理" width="49%" />
+  <img src="screenshots/profiles.jpg" alt="プロフィールと32種類のアバター" width="49%" />
+  <br />
+  <sub>スクリーンショットにはオープンライセンス作品 <a href="https://studio.blender.org/films/">Blender Open Movies</a>（<a href="https://creativecommons.org/licenses/by/4.0/">CC-BY</a>）および架空のデモチャンネルを使用しています。</sub>
 </div>
 
 ### 主な特徴
@@ -117,6 +119,10 @@
 - **CloudStream（PC・Android/TV）**：*Addons → CloudStream → リポジトリを追加* に URL（`repo.json`、`cloudstreamrepo://` または短縮コード）を貼り付けて **インストール**。
 - **Stremio（iOS含む全機種）**：**`manifest.json`** のURLをコピー → *Addons → Stremio → アドオンを追加* に貼り付け。
 - **IPTV（iOS含む全機種）**：*Addons → IPTV → アカウントを追加* → **Xtream Codes** または **.m3u** を登録。
+
+<p align="center">
+  <img src="screenshots/extensions.jpg" alt="MonCloudi 統合アドオン管理" width="85%" />
+</p>
 
 ---
 

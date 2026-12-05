@@ -28,7 +28,9 @@
   <img src="screenshots/home.jpg" alt="Главный экран" width="49%" />
   <img src="screenshots/details.jpg" alt="Страница фильма" width="49%" />
   <img src="screenshots/tvguide.jpg" alt="Телегид IPTV" width="49%" />
-  <img src="screenshots/extensions.jpg" alt="Центр расширений" width="49%" />
+  <img src="screenshots/profiles.jpg" alt="Профили и 32 аватара" width="49%" />
+  <br />
+  <sub>Скриншоты сделаны со свободными фильмами <a href="https://studio.blender.org/films/">Blender Open Movies</a> (<a href="https://creativecommons.org/licenses/by/4.0/">CC-BY</a>) и вымышленными демо-каналами.</sub>
 </div>
 
 ### Основные возможности
@@ -117,6 +119,10 @@
 - **CloudStream (ПК и Android/TV)**: *Addons → CloudStream → Добавить репозиторий* → вставьте ссылку (`repo.json`, `cloudstreamrepo://` или короткий код) → **Установить**.
 - **Stremio (все устройства, включая iOS)**: скопируйте ссылку на **`manifest.json`** → *Addons → Stremio → Добавить аддон*.
 - **IPTV (все устройства, включая iOS)**: *Addons → IPTV → Добавить аккаунт* → **Xtream Codes** или **.m3u**.
+
+<p align="center">
+  <img src="screenshots/extensions.jpg" alt="Единый центр расширений MonCloudi" width="85%" />
+</p>
 
 ---
 

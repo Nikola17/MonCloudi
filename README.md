@@ -28,7 +28,9 @@
   <img src="docs/screenshots/home.jpg" alt="Accueil MonCloudi" width="49%" />
   <img src="docs/screenshots/details.jpg" alt="Fiche film / série" width="49%" />
   <img src="docs/screenshots/tvguide.jpg" alt="Guide TV IPTV" width="49%" />
-  <img src="docs/screenshots/extensions.jpg" alt="Centre Addons" width="49%" />
+  <img src="docs/screenshots/profiles.jpg" alt="Profils et 32 avatars" width="49%" />
+  <br />
+  <sub>Captures réalisées avec les films libres <a href="https://studio.blender.org/films/">Blender Open Movies</a> (<a href="https://creativecommons.org/licenses/by/4.0/">CC-BY</a>) et des chaînes/exemples fictifs.</sub>
 </div>
 
 ### Ce que propose MonCloudi
@@ -197,6 +199,10 @@ Si votre iPhone/iPad dispose de **TrollStore**, téléchargez simplement `MonClo
 - **Pour un compte IPTV (PC, Android, Android TV & iOS)** :
   1. Ouvrez **Addons → IPTV → Ajouter un compte**.
   2. Choisissez **Xtream Codes** (serveur + identifiant + mot de passe) ou **Playlist M3U** (lien `.m3u`) et enregistrez.
+
+<p align="center">
+  <img src="docs/screenshots/extensions.jpg" alt="Hub Addons unifié MonCloudi" width="85%" />
+</p>
 
 ---
 

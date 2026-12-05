@@ -29,7 +29,9 @@
   <img src="screenshots/home.jpg" alt="الصفحة الرئيسية" width="49%" />
   <img src="screenshots/details.jpg" alt="صفحة التفاصيل" width="49%" />
   <img src="screenshots/tvguide.jpg" alt="دليل القنوات" width="49%" />
-  <img src="screenshots/extensions.jpg" alt="مركز الإضافات" width="49%" />
+  <img src="screenshots/profiles.jpg" alt="الملفات الشخصية و32 صورة رمزية" width="49%" />
+  <br />
+  <sub>لقطات الشاشة تستخدم أفلام <a href="https://studio.blender.org/films/">Blender Open Movies</a> الحرة (<a href="https://creativecommons.org/licenses/by/4.0/">CC-BY</a>) وقنوات تجريبية افتراضية.</sub>
 </div>
 
 ### أبرز المميزات
@@ -118,6 +120,10 @@
 - **إضافات CloudStream (الكمبيوتر و Android/TV)**: افتح *Addons ← CloudStream ← إضافة مستودع* ← الصق رابط `repo.json` أو `cloudstreamrepo://` أو الكود المختصر ← **تثبيت**.
 - **إضافات Stremio (جميع الأجهزة بما فيها iOS)**: انسخ رابط **`manifest.json`** ← افتح *Addons ← Stremio ← إضافة* والصق الرابط.
 - **حسابات IPTV (جميع الأجهزة بما فيها iOS)**: *Addons ← IPTV ← إضافة حساب* ← اختر **Xtream Codes** أو قائمة **.m3u**.
+
+<p align="center">
+  <img src="screenshots/extensions.jpg" alt="مركز إضافات MonCloudi الموحّد" width="85%" />
+</p>
 
 ---
 

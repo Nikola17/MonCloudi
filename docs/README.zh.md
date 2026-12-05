@@ -28,7 +28,9 @@
   <img src="screenshots/home.jpg" alt="MonCloudi 首页" width="49%" />
   <img src="screenshots/details.jpg" alt="影片详情" width="49%" />
   <img src="screenshots/tvguide.jpg" alt="IPTV 节目单" width="49%" />
-  <img src="screenshots/extensions.jpg" alt="插件中心" width="49%" />
+  <img src="screenshots/profiles.jpg" alt="多用户档案与 32 款头像" width="49%" />
+  <br />
+  <sub>截图演示使用开源免费电影 <a href="https://studio.blender.org/films/">Blender Open Movies</a>（<a href="https://creativecommons.org/licenses/by/4.0/">CC-BY</a>）及虚拟演示频道。</sub>
 </div>
 
 ### 核心亮点
@@ -124,6 +126,10 @@
 - **CloudStream 插件（电脑 / Android / TV）**：进入 **Addons → CloudStream → 添加仓库**，粘贴 `repo.json`、`cloudstreamrepo://` 或短码，点击 **安装**。
 - **Stremio 插件（全平台含 iOS）**：复制以 **`manifest.json`** 结尾的插件链接 → **Addons → Stremio → 添加插件** 粘贴保存。
 - **IPTV 账号（全平台含 iOS）**：**Addons → IPTV → 添加账号** → 填写 **Xtream Codes** 或 **.m3u** 订阅链接。
+
+<p align="center">
+  <img src="screenshots/extensions.jpg" alt="MonCloudi 统一插件中心" width="85%" />
+</p>
 
 ---
 

@@ -28,7 +28,9 @@
   <img src="screenshots/home.jpg" alt="Inicio MonCloudi" width="49%" />
   <img src="screenshots/details.jpg" alt="Detalles" width="49%" />
   <img src="screenshots/tvguide.jpg" alt="Guía TV IPTV" width="49%" />
-  <img src="screenshots/extensions.jpg" alt="Centro de Addons" width="49%" />
+  <img src="screenshots/profiles.jpg" alt="Perfiles y 32 avatares" width="49%" />
+  <br />
+  <sub>Capturas realizadas con películas libres <a href="https://studio.blender.org/films/">Blender Open Movies</a> (<a href="https://creativecommons.org/licenses/by/4.0/">CC-BY</a>) y canales de demostración ficticios.</sub>
 </div>
 
 ### Características principales
@@ -124,6 +126,10 @@ Descarga **`MonCloudi-x.y.z-ios.ipa`** desde **[Releases](https://github.com/Nik
 - **CloudStream (PC y Android/TV)**: *Addons → CloudStream → Añadir repositorio* → pega el enlace (`repo.json`, `cloudstreamrepo://` o código corto) → **Instalar**.
 - **Stremio (PC, Android/TV e iOS)**: copia el enlace terminado en **`manifest.json`** → *Addons → Stremio → Añadir addon* → pega y guarda.
 - **IPTV (PC, Android/TV e iOS)**: *Addons → IPTV → Añadir cuenta* → **Xtream Codes** o playlist **.m3u**.
+
+<p align="center">
+  <img src="screenshots/extensions.jpg" alt="Centro unificado de Addons MonCloudi" width="85%" />
+</p>
 
 ---
 

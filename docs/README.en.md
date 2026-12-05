@@ -28,7 +28,9 @@
   <img src="screenshots/home.jpg" alt="MonCloudi Home" width="49%" />
   <img src="screenshots/details.jpg" alt="Movie & Series Details" width="49%" />
   <img src="screenshots/tvguide.jpg" alt="IPTV TV Guide" width="49%" />
-  <img src="screenshots/extensions.jpg" alt="Addons Hub" width="49%" />
+  <img src="screenshots/profiles.jpg" alt="Profiles & 32 Avatars" width="49%" />
+  <br />
+  <sub>Screenshots feature open-licensed <a href="https://studio.blender.org/films/">Blender Open Movies</a> (<a href="https://creativecommons.org/licenses/by/4.0/">CC-BY</a>) and fictional demo channels/entries.</sub>
 </div>
 
 ### Key Features
@@ -189,6 +191,10 @@ If you have **TrollStore**, download `MonCloudi-x.y.z-ios.ipa` and tap **Share �
 - **IPTV accounts (Desktop, Android, Android TV & iOS)**:
   1. Open **Addons → IPTV → Add account**.
   2. Choose **Xtream Codes** (server + username + password) or **M3U Playlist** (`.m3u` URL) and save.
+
+<p align="center">
+  <img src="screenshots/extensions.jpg" alt="MonCloudi Unified Addons Hub" width="85%" />
+</p>
 
 ---
 
