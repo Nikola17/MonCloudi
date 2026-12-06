@@ -17,6 +17,8 @@
     homeLoading: false,
     homeLoadedFor: null,
     heroIndex: 0,
+    heroMetaMap: {},
+    cinemaMode: false,
     heroTimer: null,
     searchQuery: '',
     searchFilter: 'all',
@@ -58,9 +60,69 @@
       this.heroTimer = setInterval(function () {
         if (self.tab === 'home' && self.stack.length === 0 && !root.MonCloudiPlayer.active && document.getElementById('modal-root').classList.contains('hidden')) {
           self.heroIndex++;
+          self.prefetchActiveHeroMeta();
           self.render();
         }
-      }, 9500);
+      }, 10000);
+    },
+
+    getHeroPool: function (visibleRows) {
+      var maxCount = this.cinemaMode ? 10 : 6;
+      var pool = [];
+      for (var i = 0; i < (visibleRows || []).length && pool.length < maxCount; i++) {
+        var list = visibleRows[i].items || [];
+        for (var j = 0; j < list.length && pool.length < maxCount; j++) {
+          if (list[j].backdropUrl || list[j].posterUrl) pool.push(list[j]);
+        }
+      }
+      return pool;
+    },
+
+    prefetchActiveHeroMeta: function () {
+      var self = this;
+      var rows = (this.homeSections || []).filter(function (r) {
+        if (!self.homeFilter || self.homeFilter === 'all') return true;
+        if (self.homeFilter === 'live') return r.type === 'live' || r.type === 'tv';
+        return r.type === self.homeFilter;
+      });
+      var pool = this.getHeroPool(rows);
+      if (!pool.length) return;
+      var idx = ((this.heroIndex % pool.length) + pool.length) % pool.length;
+      [pool[idx], pool[(idx + 1) % pool.length]].forEach(function (it) {
+        if (!it || !it.url || self.heroMetaMap[it.url] || (it.url.indexOf('iptv://') === 0)) return;
+        self.heroMetaMap[it.url] = { _loading: true };
+        Stremio.Hub.fetchMeta(it.addonKey, it.type || 'movie', it.id).then(function (meta) {
+          if (meta) {
+            self.heroMetaMap[it.url] = meta;
+            if (self.tab === 'home' && self.stack.length === 0) self.render();
+          }
+        }).catch(function () {});
+      });
+    },
+
+    openProviderPickerModal: function () {
+      var self = this;
+      var providers = this.getHomeProviders();
+      var selected = this.getSelectedProvider(providers);
+      var html = '<h2>Fournisseur</h2>' +
+        providers.map(function (pr) {
+          var isSel = selected && pr.key === selected.key;
+          return '<button class="focusable stream-item" style="' + (isSel ? 'border-color:var(--primary);background:var(--primary-soft);' : '') + '" data-pick-prov="' + esc(pr.key) + '">' +
+            '<span style="font-weight:' + (isSel ? '700' : '500') + ';">' + esc(pr.name) + '</span>' +
+            '<span class="tag-pill ' + (pr.kind === 'iptv' ? 'tag-iptv' : 'tag-stremio') + '">' + (pr.kind === 'iptv' ? 'IPTV' : 'Stremio') + '</span>' +
+          '</button>';
+        }).join('') +
+        '<div style="text-align:right;margin-top:12px;"><button class="focusable btn-tonal btn-sm" data-modal-close="1">Fermer</button></div>';
+      this.openModal(html, function (m) {
+        m.querySelectorAll('[data-pick-prov]').forEach(function (b) {
+          b.onclick = function () {
+            Store.updateSettings({ homeProvider: this.getAttribute('data-pick-prov') });
+            self.homeFilter = 'all';
+            self.closeModal();
+            self.loadHome(true);
+          };
+        });
+      });
     },
 
     toast: function (msg) {
@@ -121,6 +183,7 @@
         })).then(function (secs) {
           self.homeSections = secs.filter(Boolean);
           self.homeLoading = false;
+          self.prefetchActiveHeroMeta();
           self.render();
         });
       } else {
@@ -701,6 +764,7 @@
         else root.MonCloudiPlayer.close();
         return;
       }
+      if (this.cinemaMode) { this.cinemaMode = false; this.render(); return; }
       if (this.stack.length > 0) { this.stack.pop(); this.render(); return; }
       if (this.tab !== 'home') { this.tab = 'home'; this.render(); return; }
       // Double-back to exit on Tizen TV
@@ -732,7 +796,8 @@
         else if (this.tab === 'settings') screenHtml = UI.renderSettings(this);
       }
 
-      appEl.innerHTML = UI.renderSidebar(this) + '<main class="stage">' + screenHtml + '</main>';
+      var hideSidebar = this.cinemaMode && this.tab === 'home' && !topRoute;
+      appEl.innerHTML = (hideSidebar ? '' : UI.renderSidebar(this)) + '<main class="stage">' + screenHtml + '</main>';
       this.bindEvents(appEl);
       if (document.getElementById('modal-root').classList.contains('hidden') && document.getElementById('profile-gate').classList.contains('hidden') && !root.MonCloudiPlayer.active) {
         var stage = appEl.querySelector('.stage');
@@ -778,7 +843,10 @@
         };
       });
       rootEl.querySelectorAll('[data-hero-idx]').forEach(function (el) {
-        el.onclick = function () { self.heroIndex = parseInt(this.getAttribute('data-hero-idx'), 10) || 0; self.render(); };
+        el.onclick = function () { self.heroIndex = parseInt(this.getAttribute('data-hero-idx'), 10) || 0; self.prefetchActiveHeroMeta(); self.render(); };
+      });
+      rootEl.querySelectorAll('[data-hero-step]').forEach(function (el) {
+        el.onclick = function () { self.heroIndex += parseInt(this.getAttribute('data-hero-step'), 10) || 1; self.prefetchActiveHeroMeta(); self.render(); };
       });
 
       // Hero actions
@@ -786,11 +854,14 @@
       var heroInfo = rootEl.querySelector('[data-hero-info]');
       var heroFav = rootEl.querySelector('[data-hero-fav]');
       if (heroPlay || heroInfo || heroFav) {
-        var heroPool = [];
-        (this.homeSections || []).forEach(function (r) {
-          (r.items || []).forEach(function (it) { if (heroPool.length < 6 && (it.backdropUrl || it.posterUrl)) heroPool.push(it); });
+        var filteredRows = (this.homeSections || []).filter(function (r) {
+          if (!self.homeFilter || self.homeFilter === 'all') return true;
+          if (self.homeFilter === 'live') return r.type === 'live' || r.type === 'tv';
+          return r.type === self.homeFilter;
         });
-        var hItem = heroPool[this.heroIndex % Math.max(1, heroPool.length)];
+        var heroPool = this.getHeroPool(filteredRows);
+        var hIdx = heroPool.length ? (((this.heroIndex % heroPool.length) + heroPool.length) % heroPool.length) : 0;
+        var hItem = heroPool[hIdx];
         if (heroPlay && hItem) heroPlay.onclick = function () { self.openItem(hItem); };
         if (heroInfo && hItem) heroInfo.onclick = function () { self.openItem(hItem); };
         if (heroFav && hItem) heroFav.onclick = function () {
@@ -1009,6 +1080,9 @@
           else if (act === 'open-profiles') self.openProfilesGate(true);
           else if (act === 'open-tvguide') self.openGuide();
           else if (act === 'open-stats') { self.stack.push({ kind: 'stats' }); self.render(); }
+          else if (act === 'enter-cinema') { self.cinemaMode = true; self.render(); }
+          else if (act === 'exit-cinema') { self.cinemaMode = false; self.render(); }
+          else if (act === 'pick-provider') self.openProviderPickerModal();
           else if (act === 'refresh-home') self.loadHome(true);
           else if (act === 'run-search') self.runSearch();
           else if (act === 'clear-search-history') { Store.clearSearchHistory(); self.render(); }

@@ -9,7 +9,15 @@
     library: '<svg viewBox="0 0 24 24"><path d="M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/></svg>',
     libraryOut: '<svg viewBox="0 0 24 24"><path d="M20 6h-8l-2-2H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm0 12H4V8h16v10z"/></svg>',
     addons: '<svg viewBox="0 0 24 24"><path d="M20.5 11H19V7c0-1.1-.9-2-2-2h-4V3.5a2.5 2.5 0 0 0-5 0V5H4c-1.1 0-1.99.9-1.99 2v3.8H3.5c1.49 0 2.7 1.21 2.7 2.7s-1.21 2.7-2.7 2.7H2V20c0 1.1.9 2 2 2h3.8v-1.5c0-1.49 1.21-2.7 2.7-2.7 1.49 0 2.7 1.21 2.7 2.7V22H17c1.1 0 2-.9 2-2v-4h1.5a2.5 2.5 0 0 0 0-5z"/></svg>',
-    settings: '<svg viewBox="0 0 24 24"><path d="M19.14 12.94c.04-.31.06-.63.06-.94 0-.31-.02-.63-.06-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84a.48.48 0 0 0-.48.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.49.49 0 0 0-.59.22L2.74 8.87a.48.48 0 0 0 .12.61l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.48-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/></svg>'
+    settings: '<svg viewBox="0 0 24 24"><path d="M19.14 12.94c.04-.31.06-.63.06-.94 0-.31-.02-.63-.06-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84a.48.48 0 0 0-.48.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.49.49 0 0 0-.59.22L2.74 8.87a.48.48 0 0 0 .12.61l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.48-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/></svg>',
+    play: '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>',
+    info: '<svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/></svg>',
+    fullscreen: '<svg viewBox="0 0 24 24"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg>',
+    tv: '<svg viewBox="0 0 24 24"><path d="M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h5v2h8v-2h5c1.1 0 1.99-.9 1.99-2L23 5c0-1.1-.9-2-2-2zm0 14H3V5h18v12z"/></svg>',
+    skipPrev: '<svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>',
+    skipNext: '<svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>',
+    refresh: '<svg viewBox="0 0 24 24"><path d="M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>',
+    filterList: '<svg viewBox="0 0 24 24"><path d="M10 18h4v-2h-4v2zM3 6v2h18V6H3zm3 7h12v-2H6v2z"/></svg>'
   };
 
   function esc(s) {
@@ -24,29 +32,60 @@
     return root.MonCloudiCore.I18n.tr(s);
   }
 
-  function renderPosterCard(item, opts) {
-    var o = opts || {};
-    var wide = !!o.wide;
-    var img = wide ? (item.backdropUrl || item.posterUrl) : item.posterUrl;
-    var ratingHtml = (!wide && item.rating) ? ('<span class="card-badge-rating">★ ' + Number(item.rating).toFixed(1) + '</span>') : '';
-    var srcHtml = o.showSource && item.apiName ? ('<span class="card-badge-source">' + esc(item.apiName) + '</span>') : '';
-    var progHtml = (typeof o.progress === 'number' && o.progress > 0)
-      ? '<div class="card-progress-track"><div class="card-progress-fill" style="width:' + Math.round(o.progress * 100) + '%;"></div></div>'
-      : '';
-    var mediaHtml = img
-      ? '<img class="card-poster" src="' + esc(img) + '" alt="' + esc(item.name) + '" loading="lazy" onerror="this.style.display=\'none\';this.nextElementSibling.style.display=\'flex\'"/><div class="card-poster-fallback" style="display:none;">' + esc(item.name) + '</div>'
-      : '<div class="card-poster-fallback">' + esc(item.name) + '</div>';
-    var subText = o.subtitle || [item.year, item.type === 'series' ? tr('Série') : (item.type === 'live' ? tr('Direct') : tr('Film'))].filter(Boolean).join(' · ');
+  function typeKickerLabel(type) {
+    if (type === 'series') return tr('SÉRIE');
+    if (type === 'anime') return tr('ANIMÉ');
+    if (type === 'live' || type === 'tv') return tr('EN DIRECT');
+    return tr('FILM');
+  }
 
-    return '<button class="focusable card' + (wide ? ' card-wide' : '') + '" data-open-item="' + esc(JSON.stringify({
+  function payloadForItem(item) {
+    return esc(JSON.stringify({
       apiName: item.apiName, addonKey: item.addonKey || '', id: item.id || '', type: item.type || 'movie',
       name: item.name, url: item.url, posterUrl: item.posterUrl || null, backdropUrl: item.backdropUrl || null,
-      year: item.year || null, rating: item.rating || null, directStreamUrl: item.directStreamUrl || null,
-      accountId: item.accountId || null, seriesId: item.seriesId || null
-    })) + '">' +
-      '<div class="card-poster-wrap">' + mediaHtml + srcHtml + ratingHtml + progHtml + '</div>' +
+      year: item.year || null, rating: item.rating || null, genres: item.genres || [], description: item.description || '',
+      directStreamUrl: item.directStreamUrl || null, accountId: item.accountId || null, seriesId: item.seriesId || null
+    }));
+  }
+
+  function renderContinueCard(h, progress) {
+    var item = h.item;
+    var img = item.backdropUrl || item.posterUrl;
+    var frac = progress ? progress.fraction : 0.05;
+    var sub = h.episodeLabel || item.apiName || '';
+    if (progress && progress.durationSec > 0 && progress.positionSec > 0) {
+      var mins = Math.max(1, Math.round((progress.durationSec - progress.positionSec) / 60));
+      sub = [h.episodeLabel, mins + ' min restantes'].filter(Boolean).join(' · ');
+    }
+    return '<button class="focusable cw-card" data-open-item="' + payloadForItem(item) + '">' +
+      '<div class="cw-box">' +
+        (img ? '<img class="card-poster" src="' + esc(img) + '" alt="' + esc(item.name) + '" loading="lazy"/>' : '<div class="card-poster-fallback">' + esc(item.name) + '</div>') +
+        '<div class="cw-grad"></div>' +
+        '<div class="cw-play-circle">▶</div>' +
+        '<div class="cw-overlay-text">' +
+          '<div class="cw-overlay-title">' + esc(item.name) + '</div>' +
+          '<div class="cw-overlay-sub">' + esc(sub) + '</div>' +
+        '</div>' +
+        '<div class="card-progress-track"><div class="card-progress-fill" style="width:' + Math.round(frac * 100) + '%;"></div></div>' +
+      '</div>' +
+    '</button>';
+  }
+
+  function renderPosterCard(item, opts) {
+    var o = opts || {};
+    var leftBadge = o.leftBadge || (o.showYear && item.year ? String(item.year) : (o.showSource && item.apiName ? item.apiName : null));
+    var leftHtml = leftBadge ? ('<span class="pc-badge pc-badge-left">' + esc(leftBadge) + '</span>') : '';
+    var scoreVal = item.rating ? Number(item.rating).toFixed(1).replace(/\.0$/, '') : null;
+    var rightHtml = scoreVal ? ('<span class="pc-badge pc-badge-right">' + esc(scoreVal) + '<span class="pc-badge-star">★</span></span>') : '';
+    var mediaHtml = item.posterUrl
+      ? '<img class="card-poster" src="' + esc(item.posterUrl) + '" alt="' + esc(item.name) + '" loading="lazy" onerror="this.style.display=\'none\';this.nextElementSibling.style.display=\'flex\'"/><div class="card-poster-fallback" style="display:none;">' + esc(item.name) + '</div>'
+      : '<div class="card-poster-fallback">' + esc(item.name) + '</div>';
+    var subText = o.subtitle != null ? o.subtitle : (o.showGenres && item.genres && item.genres.length ? item.genres.slice(0, 2).join(' · ') : '');
+
+    return '<button class="focusable card" data-open-item="' + payloadForItem(item) + '">' +
+      '<div class="card-poster-wrap">' + mediaHtml + leftHtml + rightHtml + '</div>' +
       '<div class="card-title">' + esc(item.name) + '</div>' +
-      '<div class="card-sub">' + esc(subText) + '</div>' +
+      (subText ? '<div class="card-sub">' + esc(subText) + '</div>' : '') +
     '</button>';
   }
 
@@ -79,7 +118,6 @@
 
   function renderHome(App) {
     var Store = root.MonCloudiCore.Store;
-    var Stremio = root.MonCloudiStremio;
     var providers = App.getHomeProviders();
 
     if (providers.length === 0) {
@@ -106,108 +144,138 @@
       return true;
     });
 
-    // Pick up to 6 hero items
-    var heroPool = [];
-    for (var i = 0; i < visibleRows.length && heroPool.length < 6; i++) {
-      var list = visibleRows[i].items || [];
-      for (var j = 0; j < list.length && heroPool.length < 6; j++) {
-        if (list[j].backdropUrl || list[j].posterUrl) heroPool.push(list[j]);
-      }
-    }
-    var heroIdx = heroPool.length ? (App.heroIndex % heroPool.length) : 0;
+    // Pick up to 6 hero items (10 in Cinema Mode) matching PC HomeScreen.kt
+    var heroPool = App.getHeroPool(visibleRows);
+    var heroIdx = heroPool.length ? (((App.heroIndex % heroPool.length) + heroPool.length) % heroPool.length) : 0;
     var heroItem = heroPool[heroIdx] || null;
+    var heroMeta = (heroItem && App.heroMetaMap && App.heroMetaMap[heroItem.url]) ? App.heroMetaMap[heroItem.url] : null;
 
-    var homeTabs = [
-      { id: 'all', label: tr('Accueil') },
-      { id: 'movie', label: tr('Films') },
-      { id: 'series', label: tr('Séries') },
-      { id: 'anime', label: tr('Animés') }
-    ];
-    if (hasIptv) homeTabs.push({ id: 'live', label: tr('Direct') });
+    var homeTabs = [{ id: 'all', label: tr('Accueil') }];
+    if (rows.some(function (r) { return r.type === 'movie'; })) homeTabs.push({ id: 'movie', label: tr('Films') });
+    if (rows.some(function (r) { return r.type === 'series'; })) homeTabs.push({ id: 'series', label: tr('Séries') });
+    if (rows.some(function (r) { return r.type === 'anime'; })) homeTabs.push({ id: 'anime', label: tr('Animés') });
+    if (hasIptv) homeTabs.push({ id: 'live', label: tr('TV en direct') });
 
-    var topBarHtml = '<div class="hero-top-bar">' +
-      '<div class="hero-tabs">' +
-        homeTabs.map(function (ht) {
-          return '<button class="focusable hero-tab-btn' + (filterTab === ht.id ? ' active' : '') + '" data-home-filter="' + ht.id + '">' + esc(ht.label) + '</button>';
-        }).join('') +
-        (hasIptv ? '<button class="focusable btn-glass btn-sm" style="margin-left:10px;" data-action="open-tvguide">📺 ' + esc(tr('Guide TV')) + '</button>' : '') +
-      '</div>' +
-      '<div class="row-gap">' +
-        (Store.settings.showClock ? '<span style="font-family:var(--font-display);font-weight:600;font-size:18px;">' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + '</span>' : '') +
-        '<button class="focusable btn-glass btn-sm" data-action="refresh-home">↻ ' + esc(tr('Actualiser')) + '</button>' +
-      '</div>' +
-    '</div>';
+    var topBarHtml = App.cinemaMode
+      ? '<div class="hero-top-bar" style="justify-content:flex-end;">' +
+          '<button class="focusable hero-pill-btn" data-action="exit-cinema">' + esc(tr('Quitter le mode cinéma (Échap)')) + '</button>' +
+        '</div>'
+      : '<div class="hero-top-bar">' +
+          '<div class="hero-tabs">' +
+            homeTabs.map(function (ht) {
+              return '<button class="focusable hero-tab-btn' + (filterTab === ht.id ? ' active' : '') + '" data-home-filter="' + ht.id + '">' +
+                '<span>' + esc(ht.label) + '</span><span class="hero-tab-underline"></span>' +
+              '</button>';
+            }).join('') +
+            (heroPool.length ? '<button class="focusable hero-pill-btn" data-action="enter-cinema">' + ICONS.fullscreen + '<span>' + esc(tr('Mode cinéma')) + '</span></button>' : '') +
+            (hasIptv ? '<button class="focusable hero-pill-btn" data-action="open-tvguide">' + ICONS.tv + '<span>' + esc(tr('Guide TV')) + '</span></button>' : '') +
+          '</div>' +
+          (Store.settings.showClock ? '<span class="hero-clock">' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + '</span>' : '') +
+        '</div>';
 
     var heroHtml = '';
     if (Store.settings.showHero && heroItem) {
+      var bgImg = (heroMeta && (heroMeta.background || heroMeta.poster)) || heroItem.backdropUrl || heroItem.posterUrl || '';
+      var logoImg = (heroMeta && heroMeta.logo) ? heroMeta.logo : (heroItem.logo || null);
+      var ratingVal = (heroMeta && heroMeta.imdbRating) || heroItem.rating || null;
+      var yearVal = (heroMeta && (heroMeta.releaseInfo || heroMeta.year)) ? String(heroMeta.releaseInfo || heroMeta.year).slice(0, 4) : (heroItem.year || '');
+      var runtimeVal = (heroMeta && heroMeta.runtime) ? heroMeta.runtime : '';
+      var certVal = (heroMeta && heroMeta.certification) ? heroMeta.certification : '';
+      var genresList = (heroMeta && Array.isArray(heroMeta.genres) && heroMeta.genres.length) ? heroMeta.genres : (heroItem.genres || []);
+      var plotVal = (heroMeta && heroMeta.description) || heroItem.description || '';
       var isFav = Store.isFavorite(heroItem.apiName, heroItem.url);
-      var dotsHtml = heroPool.map(function (_, idx) {
-        return '<button class="focusable hero-dot' + (idx === heroIdx ? ' active' : '') + '" data-hero-idx="' + idx + '"></button>';
+
+      var dashesHtml = heroPool.map(function (_, idx) {
+        var cls = idx === heroIdx ? ' active' : (idx < heroIdx ? ' passed' : '');
+        return '<button class="focusable hero-dash-btn' + cls + '" data-hero-idx="' + idx + '"><span class="hero-dash-track"><span class="hero-dash-fill"></span></span></button>';
       }).join('');
-      heroHtml = '<section class="hero">' +
-        '<img class="hero-bg" src="' + esc(heroItem.backdropUrl || heroItem.posterUrl) + '" alt=""/>' +
-        '<div class="hero-grad-bottom"></div><div class="hero-grad-left"></div>' +
+
+      heroHtml = '<section class="hero' + (App.cinemaMode ? ' cinema-full' : '') + '">' +
+        (bgImg ? '<img class="hero-bg" src="' + esc(bgImg) + '" alt=""/>' : '') +
+        '<div class="hero-grad-left"></div><div class="hero-grad-bottom"></div>' +
         topBarHtml +
         '<div class="hero-content">' +
-          '<div class="hero-meta-row">' +
-            '<span class="hero-badge">' + esc(heroItem.apiName) + '</span>' +
-            (heroItem.year ? '<span>' + heroItem.year + '</span>' : '') +
-            (heroItem.rating ? '<span style="color:#FACC15;font-weight:700;">★ ' + Number(heroItem.rating).toFixed(1) + '</span>' : '') +
-            (heroItem.genres && heroItem.genres.length ? '<span>' + esc(heroItem.genres.slice(0, 3).join(' · ')) + '</span>' : '') +
+          '<div class="hero-kicker">' +
+            '<span class="hero-kicker-bar"></span>' +
+            '<span class="hero-kicker-text">' + esc(typeKickerLabel(heroItem.type)) + ' &nbsp;·&nbsp; ' + esc(String(heroItem.apiName || '').toUpperCase()) + '</span>' +
           '</div>' +
-          '<h1 class="hero-title">' + esc(heroItem.name) + '</h1>' +
-          (heroItem.description ? '<p class="hero-plot">' + esc(heroItem.description) + '</p>' : '') +
-          '<div class="row-gap">' +
-            '<button class="focusable btn-primary" data-hero-play="1">▶ ' + esc(tr('Lecture')) + '</button>' +
-            '<button class="focusable btn-glass" data-hero-info="1">ⓘ ' + esc(tr("Plus d'infos")) + '</button>' +
-            '<button class="focusable btn-glass" data-hero-fav="1">' + (isFav ? '✓ ' + esc(tr('Ma liste')) : '+ ' + esc(tr('Ma liste'))) + '</button>' +
+          (logoImg
+            ? '<img class="hero-logo" src="' + esc(logoImg) + '" alt="' + esc(heroItem.name) + '" onerror="this.style.display=\'none\';this.nextElementSibling.style.display=\'block\'"/><h1 class="hero-title" style="display:none;">' + esc(heroItem.name) + '</h1>'
+            : '<h1 class="hero-title">' + esc(heroItem.name) + '</h1>') +
+          '<div class="hero-meta-row">' +
+            (ratingVal ? '<span class="hero-score"><span class="hero-score-star">★</span>' + esc(Number(ratingVal).toFixed(1)) + '</span>' : '') +
+            (yearVal ? '<span>' + esc(yearVal) + '</span>' : '') +
+            (runtimeVal ? '<span>' + esc(runtimeVal) + '</span>' : '') +
+            (certVal ? '<span class="hero-cert-badge">' + esc(certVal) + '</span>' : '') +
+          '</div>' +
+          (genresList.length ? '<div class="hero-genres">' + esc(genresList.slice(0, 3).join('  •  ')) + '</div>' : '') +
+          (plotVal ? '<p class="hero-plot">' + esc(plotVal) + '</p>' : '') +
+          '<div class="hero-actions">' +
+            '<button class="focusable hero-btn-white" data-hero-play="1">' + ICONS.play + '<span>' + esc(tr('Lecture')) + '</span></button>' +
+            '<button class="focusable hero-btn-gray" data-hero-info="1">' + ICONS.info + '<span>' + esc(tr("Plus d'infos")) + '</span></button>' +
+            '<button class="focusable hero-circle-action" data-hero-fav="1" title="' + esc(tr('Ma liste')) + '">' + (isFav ? '✓' : '+') + '</button>' +
           '</div>' +
         '</div>' +
-        '<div class="hero-dots">' + dotsHtml + '</div>' +
+        (heroPool.length > 1
+          ? '<div class="hero-controls-right">' +
+              '<button class="focusable hero-round-btn" data-hero-step="-1" title="' + esc(tr('Précédent')) + '">' + ICONS.skipPrev + '</button>' +
+              '<div class="hero-dashes">' + dashesHtml + '</div>' +
+              '<button class="focusable hero-round-btn" data-hero-step="1" title="' + esc(tr('Suivant')) + '">' + ICONS.skipNext + '</button>' +
+            '</div>'
+          : '') +
       '</section>';
     } else {
-      heroHtml = '<div style="background:var(--surface);">' + topBarHtml + '</div>';
+      heroHtml = '<div style="height:82px;position:relative;">' + topBarHtml + '</div>';
     }
 
-    // SourceSwitcherBar (exact PC switcher when multiple providers exist)
+    if (App.cinemaMode) return heroHtml;
+
+    // Exact PC SourceSwitcherBar (FilterChips: "Name · Stremio" / "Name · IPTV")
     var switcherHtml = '';
     if (providers.length > 1) {
       switcherHtml = '<div class="source-bar">' +
         providers.map(function (pr) {
-          return '<button class="focusable pill' + (pr.key === selected.key ? ' active' : '') + '" data-switch-provider="' + esc(pr.key) + '">' + esc(pr.name) + '</button>';
+          var kindLabel = pr.kind === 'iptv' ? 'IPTV' : 'Stremio';
+          var label = pr.kind === 'iptv' ? pr.name : (pr.name + ' · ' + kindLabel);
+          return '<button class="focusable source-chip' + (pr.key === selected.key ? ' active' : '') + '" data-switch-provider="' + esc(pr.key) + '">' + esc(label) + '</button>';
         }).join('') +
       '</div>';
     }
 
-    // Continue Watching Row
+    // Exact PC Continue Watching Row
     var cwHtml = '';
     var cwItems = (Store.library.history || []).filter(function (h) {
       return h.item && h.item.type !== 'live' && (!Store.isWatched(h.item.apiName, h.episodeData) || h.episodeLabel);
     }).slice(0, 15);
-    if (cwItems.length > 0) {
+    if (filterTab === 'all' && cwItems.length > 0) {
       cwHtml = '<section class="media-row">' +
         '<div class="media-row-header"><h2 class="media-row-title">' + esc(tr('Continuer à regarder')) + '</h2></div>' +
         '<div class="media-strip">' +
-          cwItems.map(function (h) {
-            var prog = Store.getProgress(h.item.apiName, h.episodeData);
-            return renderPosterCard(h.item, {
-              wide: true,
-              progress: prog ? prog.fraction : 0.05,
-              subtitle: h.episodeLabel || h.item.apiName
-            });
-          }).join('') +
+          cwItems.map(function (h) { return renderContinueCard(h, Store.getProgress(h.item.apiName, h.episodeData)); }).join('') +
         '</div>' +
       '</section>';
     }
 
-    // Top 10 Row (exact PC HomeDesign.kt big gradient ranks)
+    // Exact PC Top 10 Rows: Movies & Series with huge gradient numerals + year top-left + score★ top-right + centered title/genres
     var top10Html = '';
-    if (visibleRows.length > 0 && visibleRows[0].items && visibleRows[0].items.length >= 5) {
-      top10Html = '<section class="media-row">' +
-        '<div class="media-row-header"><h2 class="media-row-title">' + esc(tr('Top 10')) + ' · ' + esc(visibleRows[0].title) + '</h2></div>' +
+    var movieRow = rows.filter(function (r) { return r.type === 'movie' && r.items && r.items.length >= 5; })[0];
+    var seriesRow = rows.filter(function (r) { return r.type === 'series' && r.items && r.items.length >= 5; })[0];
+    if ((filterTab === 'all' || filterTab === 'movie') && movieRow) {
+      top10Html += '<section class="media-row">' +
+        '<div class="media-row-header"><h2 class="media-row-title">Top 10 · Meilleurs films récents</h2></div>' +
         '<div class="media-strip">' +
-          visibleRows[0].items.slice(0, 10).map(function (it, idx) {
-            return '<div class="top10-item"><span class="top10-rank">' + (idx + 1) + '</span>' + renderPosterCard(it) + '</div>';
+          movieRow.items.slice(0, 10).map(function (it, idx) {
+            return '<div class="top10-item"><span class="top10-rank">' + (idx + 1) + '</span>' + renderPosterCard(it, { showYear: true, showGenres: true }) + '</div>';
+          }).join('') +
+        '</div>' +
+      '</section>';
+    }
+    if ((filterTab === 'all' || filterTab === 'series') && seriesRow) {
+      top10Html += '<section class="media-row">' +
+        '<div class="media-row-header"><h2 class="media-row-title">Top 10 · Meilleures séries récentes</h2></div>' +
+        '<div class="media-strip">' +
+          seriesRow.items.slice(0, 10).map(function (it, idx) {
+            return '<div class="top10-item"><span class="top10-rank">' + (idx + 1) + '</span>' + renderPosterCard(it, { showYear: true, showGenres: true }) + '</div>';
           }).join('') +
         '</div>' +
       '</section>';
@@ -227,13 +295,19 @@
             (sec.catalog ? '<button class="focusable see-all-btn" data-see-all="' + idx + '">' + esc(tr('Tout voir  ›')) + '</button>' : '') +
           '</div>' +
           '<div class="media-strip">' +
-            (sec.items || []).slice(0, 24).map(function (it) { return renderPosterCard(it); }).join('') +
+            (sec.items || []).slice(0, 24).map(function (it) { return renderPosterCard(it, { showGenres: false }); }).join('') +
           '</div>' +
         '</section>';
       }).join('');
     }
 
-    return heroHtml + switcherHtml + cwHtml + top10Html + bodyHtml;
+    // Exact PC Bottom-Right Floating Refresh + Provider Filter Buttons
+    var fabsHtml = '<div class="home-fabs">' +
+      '<button class="focusable home-fab home-fab-sm" data-action="refresh-home" title="' + esc(tr('Actualiser')) + '">' + ICONS.refresh + '</button>' +
+      '<button class="focusable home-fab home-fab-lg" data-action="pick-provider" title="' + esc(tr('Choisir le fournisseur')) + '">' + ICONS.filterList + '</button>' +
+    '</div>';
+
+    return heroHtml + switcherHtml + cwHtml + top10Html + bodyHtml + '<div style="height:80px;"></div>' + fabsHtml;
   }
 
   function renderCategory(App, route) {
@@ -368,10 +442,10 @@
               (genres.length ? '<span>' + esc(genres.slice(0, 4).join(' · ')) + '</span>' : '') +
             '</div>' +
             (plot ? '<p class="details-plot">' + esc(plot) + '</p>' : '') +
-            '<div class="row-gap">' +
-              '<button class="focusable btn-primary" data-details-play="auto">▶ ' + esc(tr('Lecture')) + '</button>' +
-              '<button class="focusable btn-glass" data-details-play="pick">☰ Sources</button>' +
-              '<button class="focusable btn-glass" data-details-action="fav">' + (isFav ? '♥ Dans Ma liste' : '♡ Ma liste') + '</button>' +
+            '<div class="hero-actions" style="margin-top:14px;">' +
+              '<button class="focusable hero-btn-white" data-details-play="auto">' + ICONS.play + '<span>' + esc(tr('Lecture')) + '</span></button>' +
+              '<button class="focusable hero-btn-gray" data-details-play="pick">☰ Sources</button>' +
+              '<button class="focusable hero-circle-action" data-details-action="fav" title="' + esc(tr('Ma liste')) + '">' + (isFav ? '♥' : '♡') + '</button>' +
               '<button class="focusable btn-glass" data-details-action="status">' + esc(statusLabel) + '</button>' +
               '<button class="focusable btn-glass" data-details-action="collections">Collections</button>' +
               '<button class="focusable btn-glass" data-details-action="queue">' + (queued ? '✓ En file' : '+ Lire ensuite') + '</button>' +

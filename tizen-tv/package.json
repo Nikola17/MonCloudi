@@ -1,6 +1,6 @@
 {
   "name": "moncloudi-tizen-tv",
-  "version": "3.9.0",
+  "version": "3.9.1",
   "description": "MonCloudi for Samsung Smart TV (TizenOS) — 1:1 Desktop PC parity with Stremio account sync, IPTV, XMLTV EPG, 32-avatar profiles, and Samsung AVPlay.",
   "appName": "MonCloudi",
   "appType": "app",

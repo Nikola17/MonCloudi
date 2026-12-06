@@ -1,4 +1,4 @@
-/* MonCloudi Samsung TizenOS — Exact 1:1 Desktop PC Design System (Theme.kt + App.kt + HomeDesign.kt) */
+/* MonCloudi Samsung TizenOS — Pixel-Perfect 1:1 Desktop PC Design System (Theme.kt + App.kt + HomeDesign.kt + Components.kt) */
 
 @font-face { font-family: 'Outfit'; src: url('../fonts/Outfit-Medium.ttf') format('truetype'); font-weight: 500; font-style: normal; }
 @font-face { font-family: 'Outfit'; src: url('../fonts/Outfit-SemiBold.ttf') format('truetype'); font-weight: 600; font-style: normal; }
@@ -16,11 +16,13 @@
   --surface: #1C1C1E;
   --surface-high: #26262A;
   --primary: #3D50FA;
-  --primary-soft: rgba(61, 80, 250, 0.20);
+  --primary-soft: rgba(61, 80, 250, 0.22);
   --primary-glow: rgba(61, 80, 250, 0.42);
   --text: #FFFFFF;
   --text-soft: #E8E8E8;
   --text-muted: #A0A0A8;
+  --muted-pc: #B3B3B3;
+  --star-gold: #F5C518;
   --good: #4CAF50;
   --error: #E5484D;
   --stremio: #7B61FF;
@@ -39,7 +41,7 @@ html, body {
   background: var(--bg);
   color: var(--text);
   font-family: var(--font-body);
-  font-size: 16px;
+  font-size: 15px;
   -webkit-font-smoothing: antialiased;
   user-select: none;
 }
@@ -50,18 +52,17 @@ html, body {
 .row-gap > * + * { margin-left: 12px; }
 [dir="rtl"] .row-gap > * + * { margin-left: 0; margin-right: 12px; }
 
-/* Focusable TV D-Pad ring */
+/* Base Focusable TV D-Pad styles */
 .focusable {
   outline: none;
   cursor: pointer;
-  transition: transform 0.14s ease, border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
+  transition: transform 0.14s ease, border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease, opacity 0.14s ease;
 }
 .focusable:focus,
-.focusable:hover {
-  outline: none;
-}
-button.focusable:focus,
-.card.focusable:focus,
+.focusable:hover { outline: none; }
+
+/* Generic focus ring for buttons/rows (poster cards use the exact PC white border strictly on the poster image!) */
+button.focusable:not(.card):not(.cw-card):focus,
 .episode-card.focusable:focus,
 .settings-row.focusable:focus,
 .profile-card.focusable:focus,
@@ -70,10 +71,17 @@ button.focusable:focus,
 .sidebar-btn.focusable:focus,
 .sidebar-profile.focusable:focus,
 .pill.focusable:focus,
-.swatch.focusable:focus {
-  box-shadow: 0 0 0 3px #FFFFFF, 0 8px 24px rgba(0, 0, 0, 0.55);
-  transform: scale(1.03);
-  z-index: 5;
+.source-chip.focusable:focus,
+.swatch.focusable:focus,
+.home-fab.focusable:focus,
+.hero-round-btn.focusable:focus,
+.hero-circle-action.focusable:focus,
+.hero-btn-white.focusable:focus,
+.hero-btn-gray.focusable:focus,
+.hero-tab-btn.focusable:focus,
+.hero-pill-btn.focusable:focus {
+  box-shadow: 0 0 0 2.5px #FFFFFF, 0 8px 24px rgba(0, 0, 0, 0.55);
+  z-index: 6;
   position: relative;
 }
 
@@ -84,6 +92,7 @@ button.focusable:focus,
   height: 100vh;
   background: var(--bg);
   overflow: hidden;
+  position: relative;
 }
 
 .sidebar {
@@ -95,8 +104,7 @@ button.focusable:focus,
   flex-direction: column;
   align-items: center;
   padding: 18px 0;
-  z-index: 20;
-  border-right: 1px solid rgba(255, 255, 255, 0.05);
+  z-index: 25;
 }
 
 .sidebar-profile {
@@ -105,22 +113,22 @@ button.focusable:focus,
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 6px;
-  border-radius: 14px;
+  padding: 4px 6px;
+  border-radius: 12px;
   color: var(--text-muted);
   width: 74px;
 }
 .sidebar-profile .avatar-ring {
   border-radius: 20%;
-  border: 2px solid rgba(255, 255, 255, 0.22);
-  padding: 1px;
+  border: 1.5px solid rgba(255, 255, 255, 0.22);
+  overflow: hidden;
 }
 .sidebar-profile:focus .avatar-ring,
 .sidebar-profile:hover .avatar-ring {
-  border-color: #FFFFFF;
+  border: 2.5px solid #FFFFFF;
 }
 .sidebar-profile-name {
-  margin-top: 5px;
+  margin-top: 4px;
   font-size: 11px;
   font-weight: 500;
   max-width: 70px;
@@ -183,13 +191,13 @@ button.focusable:focus,
 .stage::-webkit-scrollbar-track { background: transparent; }
 .stage::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.16); border-radius: 4px; }
 
-/* Buttons & Pills */
+/* Standard Buttons & Pills */
 .btn-primary, .btn-tonal, .btn-glass, .btn-danger, .pill {
   font-family: var(--font-body);
   font-weight: 600;
-  font-size: 15px;
-  border-radius: 10px;
-  padding: 11px 22px;
+  font-size: 14px;
+  border-radius: 8px;
+  padding: 10px 20px;
   border: 1px solid transparent;
   display: inline-flex;
   align-items: center;
@@ -199,18 +207,19 @@ button.focusable:focus,
 }
 .btn-primary { background: var(--primary); color: #FFFFFF; }
 .btn-primary:hover { filter: brightness(1.1); }
-.btn-tonal { background: var(--surface-high); color: #FFFFFF; border-color: rgba(255, 255, 255, 0.1); }
-.btn-glass { background: rgba(255, 255, 255, 0.14); color: #FFFFFF; border-color: rgba(255, 255, 255, 0.18); backdrop-filter: blur(8px); }
+.btn-tonal { background: var(--surface-high); color: #FFFFFF; border-color: rgba(255, 255, 255, 0.10); }
+.btn-glass { background: rgba(109, 109, 110, 0.40); color: #FFFFFF; }
+.btn-glass:hover { background: rgba(109, 109, 110, 0.55); }
 .btn-danger { background: rgba(229, 72, 77, 0.18); color: #FF7B80; border-color: rgba(229, 72, 77, 0.45); }
-.btn-sm { padding: 8px 15px; font-size: 14px; border-radius: 8px; }
+.btn-sm { padding: 8px 15px; font-size: 13.5px; border-radius: 8px; }
 
 .pill {
-  padding: 8px 16px;
+  padding: 7px 15px;
   border-radius: 999px;
-  font-size: 14px;
+  font-size: 13.5px;
   background: var(--surface);
   color: var(--text-soft);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.10);
   margin: 0 8px 8px 0;
 }
 .pill.active {
@@ -248,15 +257,25 @@ button.focusable:focus,
   letter-spacing: -0.01em;
 }
 
-/* Hero Banner (exact PC HomeDesign.kt Hero) */
+/* =====================================================================
+   EXACT PC HERO CAROUSEL (HomeDesign.kt lines 323-878)
+   ===================================================================== */
 .hero {
   position: relative;
   width: 100%;
-  height: 70vh;
-  min-height: 480px;
-  max-height: 760px;
+  height: 76vh;
+  min-height: 460px;
+  max-height: 780px;
   overflow: hidden;
   background: var(--surface);
+}
+.hero.cinema-full {
+  height: 100vh;
+  max-height: none;
+}
+@keyframes heroZoom {
+  0% { transform: scale(1.00); }
+  100% { transform: scale(1.07); }
 }
 .hero-bg {
   position: absolute;
@@ -264,132 +283,331 @@ button.focusable:focus,
   width: 100%;
   height: 100%;
   object-fit: cover;
-  object-position: center 22%;
-  opacity: 0.92;
+  object-position: center top;
+  animation: heroZoom 14s linear forwards;
+}
+/* Exact PC dual gradients (HomeDesign.kt L432-433) */
+.hero-grad-left {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, rgba(0,0,0,0.92) 0%, rgba(0,0,0,0.35) 45%, rgba(0,0,0,0) 75%);
 }
 .hero-grad-bottom {
   position: absolute;
   inset: 0;
-  background: linear-gradient(180deg, rgba(0, 0, 0, 0.55) 0%, rgba(0, 0, 0, 0.12) 32%, rgba(0, 0, 0, 0.55) 72%, var(--bg) 100%);
+  background: linear-gradient(180deg, rgba(0,0,0,0.50) 0%, rgba(0,0,0,0) 18%, rgba(0,0,0,0) 62%, var(--bg) 100%);
 }
-.hero-grad-left {
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(90deg, var(--bg) 0%, rgba(0, 0, 0, 0.72) 34%, rgba(0, 0, 0, 0) 74%);
-}
+
+/* Exact PC HomeTabs overlaid top-left on Hero (HomeDesign.kt L816-878) */
 .hero-top-bar {
-  position: relative;
-  z-index: 4;
+  position: absolute;
+  top: 28px;
+  left: var(--home-inset);
+  right: var(--home-inset);
+  z-index: 6;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 20px var(--home-inset);
 }
-.hero-tabs { display: flex; align-items: center; flex-wrap: wrap; }
+.hero-tabs { display: flex; align-items: center; }
 .hero-tab-btn {
   background: transparent;
   border: none;
-  color: rgba(255, 255, 255, 0.72);
-  font-family: var(--font-display);
-  font-weight: 600;
+  color: var(--muted-pc);
+  font-family: var(--font-body);
+  font-weight: 500;
   font-size: 16px;
-  padding: 8px 16px;
+  padding: 2px 2px 0 2px;
+  margin-right: 26px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  border-radius: 6px;
+}
+.hero-tab-btn:hover { color: #DDDDDD; }
+.hero-tab-btn.active { color: #FFFFFF; font-weight: 700; }
+.hero-tab-underline {
+  width: 22px;
+  height: 2px;
+  margin-top: 5px;
+  background: transparent;
+  border-radius: 2px;
+}
+.hero-tab-btn.active .hero-tab-underline { background: var(--primary); }
+
+/* Exact PC "Mode cinéma" & "Guide TV" translucent top pills */
+.hero-pill-btn {
+  background: rgba(255, 255, 255, 0.12);
+  border: none;
   border-radius: 999px;
-  margin-right: 6px;
-}
-.hero-tab-btn.active {
   color: #FFFFFF;
-  background: rgba(255, 255, 255, 0.14);
+  font-family: var(--font-body);
+  font-weight: 600;
+  font-size: 14px;
+  padding: 7px 14px;
+  margin-right: 12px;
+  margin-bottom: 5px;
+  display: inline-flex;
+  align-items: center;
 }
+.hero-pill-btn:hover { background: rgba(255, 255, 255, 0.22); }
+.hero-pill-btn svg { width: 17px; height: 17px; fill: #FFFFFF; margin-right: 8px; }
+
+.hero-clock {
+  font-family: var(--font-body);
+  font-size: 20px;
+  font-weight: 600;
+  background: var(--badge-bg);
+  padding: 6px 12px;
+  border-radius: 8px;
+}
+
+/* Exact PC Hero Left Content Block (HomeDesign.kt L435-517) */
 .hero-content {
   position: absolute;
   left: var(--home-inset);
-  bottom: 42px;
-  right: 40%;
-  z-index: 4;
+  bottom: 56px;
+  max-width: 620px;
+  z-index: 5;
+}
+.hero-kicker {
+  display: flex;
+  align-items: center;
+  margin-bottom: 14px;
+}
+.hero-kicker-bar {
+  width: 4px;
+  height: 16px;
+  background: var(--primary);
+  margin-right: 10px;
+  border-radius: 1px;
+}
+.hero-kicker-text {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-soft);
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+}
+.hero-logo {
+  display: block;
+  max-height: 136px;
+  max-width: 480px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  object-position: left center;
+  margin-bottom: 16px;
+  filter: drop-shadow(0 6px 18px rgba(0, 0, 0, 0.72));
+}
+.hero-title {
+  font-family: var(--font-display);
+  font-size: 48px;
+  font-weight: 800;
+  line-height: 1.05;
+  letter-spacing: -0.015em;
+  margin-bottom: 16px;
+  color: #FFFFFF;
+  text-shadow: 0 4px 20px rgba(0, 0, 0, 0.75);
 }
 .hero-meta-row {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  margin-bottom: 10px;
   font-size: 14px;
-  color: #D8D8E0;
+  font-weight: 600;
+  color: var(--text-soft);
 }
-.hero-meta-row > * { margin-right: 12px; }
-.hero-badge {
-  background: var(--primary);
-  color: #FFFFFF;
-  padding: 3px 10px;
-  border-radius: 6px;
+.hero-meta-row > * { margin-right: 14px; }
+.hero-score { display: inline-flex; align-items: center; color: #FFFFFF; }
+.hero-score-star { color: var(--star-gold); margin-right: 4px; font-size: 15px; }
+.hero-cert-badge {
+  border: 1px solid rgba(255, 255, 255, 0.5);
+  border-radius: 3px;
+  padding: 1px 6px;
   font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
+  font-weight: 600;
+  color: var(--text-soft);
 }
-.hero-title {
-  font-family: var(--font-display);
-  font-size: 52px;
-  font-weight: 800;
-  line-height: 1.06;
-  letter-spacing: -0.02em;
-  margin-bottom: 12px;
-  text-shadow: 0 4px 20px rgba(0, 0, 0, 0.7);
+.hero-genres {
+  margin-top: 8px;
+  font-size: 14px;
+  color: var(--muted-pc);
 }
 .hero-plot {
-  font-size: 16px;
-  line-height: 1.48;
-  color: #D4D4DC;
-  max-width: 680px;
+  margin-top: 12px;
+  font-size: 15px;
+  line-height: 1.47;
+  color: var(--text-soft);
+  max-width: 560px;
   display: -webkit-box;
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
-  margin-bottom: 22px;
 }
-.hero-dots {
+
+/* Exact PC Hero Action Row: White "Lecture", Gray "Plus d'infos", Circular 48px "+" */
+.hero-actions {
+  display: flex;
+  align-items: center;
+  margin-top: 22px;
+}
+.hero-actions > * + * { margin-left: 12px; }
+.hero-btn-white {
+  height: 48px;
+  padding: 0 26px 0 20px;
+  border-radius: 6px;
+  border: none;
+  background: #FFFFFF;
+  color: #000000;
+  font-family: var(--font-body);
+  font-size: 17px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+}
+.hero-btn-white:hover { background: rgba(255, 255, 255, 0.85); }
+.hero-btn-white svg { width: 26px; height: 26px; fill: #000000; margin-right: 8px; }
+
+.hero-btn-gray {
+  height: 48px;
+  padding: 0 26px 0 20px;
+  border-radius: 6px;
+  border: none;
+  background: rgba(109, 109, 110, 0.42);
+  color: #FFFFFF;
+  font-family: var(--font-body);
+  font-size: 17px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+}
+.hero-btn-gray:hover { background: rgba(109, 109, 110, 0.60); }
+.hero-btn-gray svg { width: 24px; height: 24px; fill: #FFFFFF; margin-right: 10px; }
+
+.hero-circle-action {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.70);
+  background: rgba(0, 0, 0, 0.30);
+  color: #FFFFFF;
+  font-size: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.hero-circle-action:hover { background: rgba(0, 0, 0, 0.55); border-color: #FFFFFF; }
+
+/* Exact PC Hero Bottom-Right Carousel Controls (HomeDesign.kt L520-760) */
+.hero-controls-right {
   position: absolute;
   right: var(--home-inset);
-  bottom: 44px;
-  z-index: 4;
+  bottom: 58px;
+  z-index: 5;
   display: flex;
   align-items: center;
 }
-.hero-dot {
-  width: 10px;
-  height: 10px;
+.hero-round-btn {
+  width: 44px;
+  height: 44px;
   border-radius: 50%;
-  border: none;
-  background: rgba(255, 255, 255, 0.32);
-  margin-left: 8px;
+  border: 1.5px solid rgba(255, 255, 255, 0.60);
+  background: rgba(0, 0, 0, 0.35);
+  color: #FFFFFF;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
-.hero-dot.active {
-  width: 28px;
-  border-radius: 999px;
-  background: var(--primary);
+.hero-round-btn:hover { background: rgba(0, 0, 0, 0.58); border-color: rgba(255, 255, 255, 0.95); }
+.hero-round-btn svg { width: 22px; height: 22px; fill: #FFFFFF; }
+
+.hero-dashes {
+  display: flex;
+  align-items: center;
+  margin: 0 10px;
+}
+.hero-dash-btn {
+  width: 36px;
+  height: 30px;
+  background: transparent;
+  border: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 3px;
+}
+.hero-dash-track {
+  width: 30px;
+  height: 4px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.30);
+  overflow: hidden;
+}
+.hero-dash-btn.active .hero-dash-track { height: 5px; }
+.hero-dash-fill {
+  height: 100%;
+  width: 0%;
+  background: #FFFFFF;
+}
+.hero-dash-btn.passed .hero-dash-fill { width: 100%; }
+@keyframes heroProgress {
+  from { width: 0%; }
+  to { width: 100%; }
+}
+.hero-dash-btn.active .hero-dash-fill {
+  animation: heroProgress 10s linear forwards;
 }
 
-/* Source Switcher Bar */
+/* =====================================================================
+   EXACT PC SOURCE SWITCHER BAR (HomeScreen.kt L340-360 — FilterChip)
+   ===================================================================== */
 .source-bar {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  padding: 18px var(--home-inset) 6px var(--home-inset);
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  padding: 4px var(--home-inset) 18px var(--home-inset);
+}
+.source-bar::-webkit-scrollbar { height: 0; }
+.source-chip {
+  flex-shrink: 0;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: transparent;
+  color: #D6D6DC;
+  font-family: var(--font-body);
+  font-size: 13px;
+  font-weight: 500;
+  margin-right: 8px;
+  display: inline-flex;
+  align-items: center;
+}
+.source-chip:hover { background: rgba(255, 255, 255, 0.08); color: #FFFFFF; }
+.source-chip.active {
+  background: var(--primary-soft);
+  border-color: transparent;
+  color: #FFFFFF;
+  font-weight: 600;
 }
 
-/* Media Rows (exact PC HomeDesign.kt MediaRow) */
+/* =====================================================================
+   EXACT PC MEDIA ROWS, CONTINUE WATCHING, TOP 10 & POSTER CARDS
+   ===================================================================== */
 .media-row {
-  padding: 12px 0 28px 0;
+  padding: 0 0 30px 0;
 }
 .media-row-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 var(--home-inset) 12px var(--home-inset);
+  padding: 0 24px 10px var(--home-inset);
 }
 .media-row-title {
   font-family: var(--font-display);
-  font-size: 22px;
+  font-size: 21px;
   font-weight: 600;
   color: var(--text-soft);
 }
@@ -399,37 +617,46 @@ button.focusable:focus,
   color: #54B9C5;
   font-size: 14px;
   font-weight: 600;
-  padding: 6px 12px;
-  border-radius: 8px;
+  padding: 4px 10px;
+  border-radius: 6px;
 }
 .media-strip {
   display: flex;
   overflow-x: auto;
-  padding: 8px var(--home-inset) 14px var(--home-inset);
+  padding: 8px var(--home-inset) 10px var(--home-inset);
   scroll-behavior: smooth;
 }
 .media-strip::-webkit-scrollbar { height: 0; }
-.media-strip > * { margin-right: 16px; flex-shrink: 0; }
+.media-strip > * { margin-right: 12px; flex-shrink: 0; }
 
-/* Poster Card (2:3 exact PC aspect) */
+/* Exact PC PosterCard (Components.kt L102-196): 165px wide, 2:3 poster, CENTERED title & genres, white border strictly on poster! */
 .card {
-  width: 172px;
+  width: 165px;
   background: transparent;
   border: none;
-  text-align: left;
+  text-align: center;
   color: #FFFFFF;
-  border-radius: 12px;
   padding: 0;
   display: flex;
   flex-direction: column;
+  align-items: center;
 }
 .card-poster-wrap {
-  width: 172px;
-  height: 258px;
-  border-radius: 10px;
+  width: 165px;
+  height: 247px;
+  border-radius: 8px;
   overflow: hidden;
   background: var(--surface);
   position: relative;
+  border: 2px solid transparent;
+  transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.card:focus .card-poster-wrap,
+.card:hover .card-poster-wrap {
+  transform: scale(1.05);
+  border-color: #FFFFFF;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.72);
+  z-index: 4;
 }
 .card-poster {
   width: 100%;
@@ -443,94 +670,157 @@ button.focusable:focus,
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 14px;
+  padding: 12px;
   text-align: center;
-  font-family: var(--font-display);
-  font-weight: 700;
-  font-size: 16px;
-  color: var(--text-soft);
-  background: linear-gradient(155deg, var(--surface-high), var(--surface));
+  font-size: 13px;
+  color: var(--text-muted);
+  background: var(--surface-high);
 }
-.card-badge-rating {
+/* Exact PC Badges inside PosterCard: pill rounded-50 rgba(0,0,0,0.8), year top-left, score + gold star top-right! */
+.pc-badge {
   position: absolute;
-  top: 8px;
-  right: 8px;
-  background: var(--badge-bg);
-  color: #FACC15;
-  font-size: 12px;
-  font-weight: 700;
-  padding: 3px 7px;
-  border-radius: 6px;
-}
-.card-badge-source {
-  position: absolute;
-  top: 8px;
-  left: 8px;
+  top: 7px;
   background: var(--badge-bg);
   color: #FFFFFF;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
-  padding: 3px 7px;
-  border-radius: 6px;
-  max-width: 110px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  padding: 3px 8px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  line-height: 1.2;
 }
+.pc-badge-left { left: 7px; max-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pc-badge-right { right: 7px; }
+.pc-badge-star { color: var(--star-gold); margin-left: 3px; font-size: 11px; }
+
 .card-title {
-  margin-top: 8px;
+  margin-top: 10px;
+  padding: 0 4px;
+  width: 100%;
   font-size: 14px;
-  font-weight: 600;
-  color: var(--text-soft);
+  font-weight: 500;
+  line-height: 1.3;
+  color: #D6D6D6;
+  text-align: center;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
+.card:focus .card-title,
+.card:hover .card-title { color: #FFFFFF; }
 .card-sub {
+  margin-top: 2px;
+  width: 100%;
   font-size: 12px;
   color: var(--text-muted);
-  margin-top: 2px;
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-/* Continue Watching Wide Card (16:9) */
-.card-wide {
-  width: 296px;
+/* Exact PC ContinueCard (HomeDesign.kt L257-318): 320x180 16:9 with overlaid text inside bottom gradient + center play on focus */
+.cw-card {
+  width: 320px;
+  background: transparent;
+  border: none;
+  padding: 0;
+  text-align: left;
+  color: #FFFFFF;
 }
-.card-wide .card-poster-wrap {
-  width: 296px;
-  height: 166px;
+.cw-box {
+  width: 320px;
+  height: 180px;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--surface);
+  position: relative;
+  border: 2px solid transparent;
+  transition: transform 0.14s ease, border-color 0.14s ease;
+}
+.cw-card:focus .cw-box,
+.cw-card:hover .cw-box {
+  transform: scale(1.03);
+  border-color: #FFFFFF;
+}
+.cw-grad {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(0,0,0,0) 45%, rgba(0,0,0,0.85) 100%);
+}
+.cw-play-circle {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 54px;
+  height: 54px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.55);
+  border: 2px solid #FFFFFF;
+  color: #FFFFFF;
+  font-size: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+.cw-card:focus .cw-play-circle,
+.cw-card:hover .cw-play-circle { opacity: 1; }
+.cw-overlay-text {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 10px;
+}
+.cw-overlay-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: #FFFFFF;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cw-overlay-sub {
+  font-size: 12px;
+  color: var(--muted-pc);
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .card-progress-track {
   position: absolute;
   left: 0;
   right: 0;
   bottom: 0;
-  height: 5px;
-  background: rgba(255, 255, 255, 0.25);
+  height: 3.5px;
+  background: rgba(255, 255, 255, 0.22);
 }
-.card-progress-fill {
-  height: 100%;
-  background: var(--primary);
-}
+.card-progress-fill { height: 100%; background: var(--primary); }
 
-/* Top 10 Row (exact PC HomeDesign.kt Netflix numerals) */
+/* Exact PC Top 10 Row (HomeDesign.kt L210-245): huge gradient rank behind poster left edge! */
 .top10-item {
-  display: flex;
-  align-items: flex-end;
   position: relative;
-  width: 244px;
-  padding-left: 72px;
+  width: 247px; /* posterWidth 165 + 82px exact PC width */
+  padding-left: 82px;
+  display: flex;
+  justify-content: flex-end;
+  flex-shrink: 0;
 }
 .top10-rank {
   position: absolute;
   left: -4px;
-  bottom: 34px;
+  top: 26px;
   font-family: var(--font-display);
   font-weight: 800;
-  font-size: 170px;
-  line-height: 0.85;
+  font-size: 210px;
+  line-height: 0.92;
   letter-spacing: -0.08em;
-  background: linear-gradient(180deg, #8A8A94 0%, #202026 100%);
+  background: linear-gradient(180deg, #888894 0%, #202026 100%);
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
   pointer-events: none;
@@ -538,13 +828,46 @@ button.focusable:focus,
 }
 .top10-item .card { z-index: 2; }
 
+/* Exact PC Floating Bottom-Right Buttons (HomeScreen.kt L315-376) */
+.home-fabs {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.home-fab {
+  background: var(--surface-high);
+  border: none;
+  color: #FFFFFF;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.55);
+}
+.home-fab-sm {
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  margin-bottom: 12px;
+}
+.home-fab-lg {
+  width: 64px;
+  height: 64px;
+  border-radius: 18px;
+}
+.home-fab-sm svg { width: 22px; height: 22px; fill: #FFFFFF; }
+.home-fab-lg svg { width: 30px; height: 30px; fill: #FFFFFF; }
+
 /* Poster Grid (Category / Search / Library) */
 .poster-grid {
   display: flex;
   flex-wrap: wrap;
   padding: 12px 36px 40px 36px;
 }
-.poster-grid .card { margin: 0 18px 24px 0; }
+.poster-grid .card { margin: 0 16px 24px 0; }
 
 /* Details Screen (exact PC DetailsScreen.kt) */
 .details-hero {
@@ -579,7 +902,7 @@ button.focusable:focus,
 .details-poster {
   width: 210px;
   height: 315px;
-  border-radius: 12px;
+  border-radius: 10px;
   object-fit: cover;
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.65);
   background: var(--surface);
@@ -589,16 +912,16 @@ button.focusable:focus,
 .details-info { flex: 1; min-width: 0; }
 .details-title {
   font-family: var(--font-display);
-  font-size: 42px;
+  font-size: 40px;
   font-weight: 800;
   line-height: 1.08;
   margin-bottom: 10px;
 }
-.details-meta { display: flex; flex-wrap: wrap; align-items: center; color: #D4D4DC; font-size: 15px; margin-bottom: 14px; }
+.details-meta { display: flex; flex-wrap: wrap; align-items: center; color: #D4D4DC; font-size: 14.5px; margin-bottom: 14px; }
 .details-meta > * { margin-right: 14px; }
 .details-plot { color: #D4D4DC; font-size: 15px; line-height: 1.55; max-width: 920px; margin-bottom: 20px; }
 .details-section { padding: 12px 40px 28px 40px; }
-.details-section h3 { font-family: var(--font-display); font-size: 22px; font-weight: 600; margin-bottom: 14px; }
+.details-section h3 { font-family: var(--font-display); font-size: 21px; font-weight: 600; margin-bottom: 14px; }
 
 /* Episodes list */
 .episode-grid { display: flex; flex-wrap: wrap; }
@@ -606,7 +929,7 @@ button.focusable:focus,
   width: 340px;
   background: var(--surface);
   border: 1px solid rgba(255, 255, 255, 0.06);
-  border-radius: 12px;
+  border-radius: 10px;
   overflow: hidden;
   text-align: left;
   color: #FFFFFF;
@@ -616,7 +939,7 @@ button.focusable:focus,
 .episode-thumb-wrap { width: 100%; height: 180px; position: relative; background: var(--surface-high); }
 .episode-thumb { width: 100%; height: 100%; object-fit: cover; display: block; }
 .episode-body { padding: 12px 14px; }
-.episode-name { font-weight: 600; font-size: 15px; margin-bottom: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.episode-name { font-weight: 600; font-size: 14.5px; margin-bottom: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .episode-desc { font-size: 12px; color: var(--text-muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 
 /* Cast row */
@@ -631,11 +954,11 @@ button.focusable:focus,
   flex: 1;
   background: var(--surface);
   border: 2px solid rgba(255, 255, 255, 0.14);
-  border-radius: 12px;
+  border-radius: 10px;
   color: #FFFFFF;
   font-family: var(--font-body);
-  font-size: 17px;
-  padding: 13px 18px;
+  font-size: 16px;
+  padding: 12px 16px;
   outline: none;
 }
 .tv-input:focus { border-color: var(--primary); background: var(--surface-high); }
@@ -645,23 +968,23 @@ button.focusable:focus,
 .stremio-account-card {
   background: var(--surface);
   border: 1.5px solid rgba(123, 97, 255, 0.45);
-  border-radius: 16px;
-  padding: 22px 24px;
-  margin-bottom: 20px;
+  border-radius: 14px;
+  padding: 20px 22px;
+  margin-bottom: 18px;
 }
 .addon-card {
   background: var(--surface);
   border: 1px solid rgba(255, 255, 255, 0.06);
-  border-radius: 14px;
-  padding: 16px 20px;
-  margin-bottom: 12px;
+  border-radius: 12px;
+  padding: 15px 18px;
+  margin-bottom: 10px;
   display: flex;
   align-items: center;
   justify-content: space-between;
 }
 .addon-card-main { flex: 1; min-width: 0; padding-right: 16px; }
-.addon-card-title { font-size: 16px; font-weight: 600; display: flex; align-items: center; flex-wrap: wrap; }
-.addon-card-sub { font-size: 13px; color: var(--text-muted); margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.addon-card-title { font-size: 15.5px; font-weight: 600; display: flex; align-items: center; flex-wrap: wrap; }
+.addon-card-sub { font-size: 12.5px; color: var(--text-muted); margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tag-pill {
   display: inline-block;
   padding: 2px 9px;
@@ -678,7 +1001,7 @@ button.focusable:focus,
 /* TV Guide / EPG Grid */
 .epg-wrap { padding: 8px 36px 36px 36px; }
 .epg-table {
-  border-radius: 14px;
+  border-radius: 12px;
   overflow: hidden;
   border: 1px solid rgba(255, 255, 255, 0.08);
   background: var(--surface);
@@ -687,11 +1010,11 @@ button.focusable:focus,
   display: flex;
   align-items: stretch;
   border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-  min-height: 70px;
+  min-height: 68px;
 }
 .epg-channel-btn {
-  width: 260px;
-  min-width: 260px;
+  width: 240px;
+  min-width: 240px;
   background: var(--surface-high);
   border: none;
   border-right: 1px solid rgba(255, 255, 255, 0.08);
@@ -701,23 +1024,20 @@ button.focusable:focus,
   padding: 10px 14px;
   text-align: left;
 }
-.epg-ch-logo { width: 42px; height: 42px; border-radius: 8px; object-fit: contain; background: rgba(0,0,0,0.35); margin-right: 12px; flex-shrink: 0; }
+.epg-ch-logo { width: 40px; height: 40px; border-radius: 8px; object-fit: contain; background: rgba(0,0,0,0.35); margin-right: 12px; flex-shrink: 0; }
 .epg-ch-name { font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .epg-ch-group { font-size: 11px; color: var(--text-muted); }
 .epg-slots { flex: 1; display: flex; align-items: center; overflow-x: auto; padding: 8px 12px; }
 .epg-slot {
   background: rgba(255, 255, 255, 0.04);
   border: 1px solid rgba(255, 255, 255, 0.07);
-  border-radius: 10px;
+  border-radius: 8px;
   padding: 8px 14px;
   margin-right: 10px;
   min-width: 230px;
   flex-shrink: 0;
 }
-.epg-slot.now {
-  background: var(--primary-soft);
-  border-color: var(--primary);
-}
+.epg-slot.now { background: var(--primary-soft); border-color: var(--primary); }
 .epg-slot-time { font-size: 11px; color: var(--text-muted); font-weight: 600; }
 .epg-slot-title { font-size: 14px; font-weight: 600; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -727,21 +1047,21 @@ button.focusable:focus,
   width: 100%;
   background: transparent;
   border: none;
-  border-radius: 16px;
-  padding: 14px 16px;
+  border-radius: 14px;
+  padding: 12px 14px;
   display: flex;
   align-items: center;
   text-align: left;
   color: #FFFFFF;
-  margin-bottom: 14px;
+  margin-bottom: 12px;
 }
 .settings-profile-banner:hover { background: var(--surface); }
 .settings-row {
   width: 100%;
   background: transparent;
   border: none;
-  border-radius: 12px;
-  padding: 18px 16px;
+  border-radius: 10px;
+  padding: 16px 14px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -753,17 +1073,17 @@ button.focusable:focus,
 .settings-row:hover { background: var(--surface); }
 .settings-card {
   background: var(--surface);
-  border-radius: 14px;
-  padding: 20px 22px;
-  margin-bottom: 14px;
+  border-radius: 12px;
+  padding: 18px 20px;
+  margin-bottom: 12px;
 }
-.settings-card h4 { font-family: var(--font-display); font-size: 18px; margin-bottom: 6px; }
-.settings-card p { font-size: 13px; color: var(--text-muted); margin-bottom: 14px; }
+.settings-card h4 { font-family: var(--font-display); font-size: 17px; margin-bottom: 6px; }
+.settings-card p { font-size: 13px; color: var(--text-muted); margin-bottom: 12px; }
 .swatches { display: flex; flex-wrap: wrap; }
-.swatch-wrap { display: flex; flex-direction: column; align-items: center; margin: 0 14px 12px 0; }
+.swatch-wrap { display: flex; flex-direction: column; align-items: center; margin: 0 14px 10px 0; }
 .swatch {
-  width: 48px;
-  height: 48px;
+  width: 46px;
+  height: 46px;
   border-radius: 50%;
   border: 3px solid transparent;
   color: #FFFFFF;
@@ -774,7 +1094,7 @@ button.focusable:focus,
   justify-content: center;
 }
 .swatch.active { border-color: #FFFFFF; }
-.swatch-label { font-size: 12px; color: var(--text-muted); margin-top: 5px; }
+.swatch-label { font-size: 11.5px; color: var(--text-muted); margin-top: 5px; }
 
 /* Profile Gate ("Qui regarde ?") */
 .profile-gate {
@@ -824,15 +1144,15 @@ button.focusable:focus,
 .modal-box {
   background: var(--surface);
   border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 18px;
-  padding: 28px 32px;
-  width: 680px;
+  border-radius: 16px;
+  padding: 26px 30px;
+  width: 660px;
   max-width: 92vw;
   max-height: 86vh;
   overflow-y: auto;
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.75);
 }
-.modal-box h2 { font-family: var(--font-display); font-size: 26px; margin-bottom: 12px; }
+.modal-box h2 { font-family: var(--font-display); font-size: 24px; margin-bottom: 12px; }
 .qr-code-box {
   display: inline-block;
   background: #FFFFFF;
@@ -855,9 +1175,9 @@ button.focusable:focus,
   width: 100%;
   background: var(--surface-high);
   border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 12px;
-  padding: 14px 16px;
-  margin-bottom: 10px;
+  border-radius: 10px;
+  padding: 13px 15px;
+  margin-bottom: 9px;
   text-align: left;
   color: #FFFFFF;
   display: flex;
@@ -873,52 +1193,22 @@ button.focusable:focus,
 
 /* Stats */
 .stats-grid { display: flex; flex-wrap: wrap; padding: 12px 36px; }
-.stat-card {
-  background: var(--surface);
-  border-radius: 14px;
-  padding: 20px 24px;
-  margin: 0 16px 16px 0;
-  min-width: 220px;
-}
+.stat-card { background: var(--surface); border-radius: 12px; padding: 20px 24px; margin: 0 16px 16px 0; min-width: 220px; }
 .stat-value { font-family: var(--font-display); font-size: 36px; font-weight: 800; color: var(--primary); }
 .stat-label { font-size: 14px; color: var(--text-muted); margin-top: 4px; }
 
 /* Message Box */
-.message-box {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
-  padding: 64px 36px;
-}
-.message-box h2 { font-family: var(--font-display); font-size: 28px; margin-bottom: 10px; }
+.message-box { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 64px 36px; }
+.message-box h2 { font-family: var(--font-display); font-size: 26px; margin-bottom: 10px; }
 .message-box p { color: var(--text-muted); max-width: 620px; line-height: 1.5; margin-bottom: 22px; }
 
 /* Video Player Surfaces & OSD */
-.player-surface {
-  position: fixed;
-  inset: 0;
-  width: 100vw;
-  height: 100vh;
-  background: #000000;
-  z-index: 40;
-}
-.player-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 50;
-  pointer-events: auto;
-}
+.player-surface { position: fixed; inset: 0; width: 100vw; height: 100vh; background: #000000; z-index: 40; }
+.player-overlay { position: fixed; inset: 0; z-index: 50; pointer-events: auto; }
 .player-osd-chrome {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
+  position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: space-between;
   background: linear-gradient(180deg, rgba(0, 0, 0, 0.78) 0%, rgba(0, 0, 0, 0) 28%, rgba(0, 0, 0, 0) 64%, rgba(0, 0, 0, 0.88) 100%);
-  padding: 28px 40px;
-  transition: opacity 0.22s ease;
+  padding: 28px 40px; transition: opacity 0.22s ease;
 }
 .player-osd-chrome.osd-hidden { opacity: 0; pointer-events: none; }
 .osd-top { display: flex; align-items: center; }
@@ -933,76 +1223,29 @@ button.focusable:focus,
 .osd-controls { display: flex; align-items: center; flex-wrap: wrap; }
 .osd-controls > * { margin: 0 10px 8px 0; }
 .osd-side-panel {
-  position: absolute;
-  top: 28px;
-  right: 28px;
-  bottom: 28px;
-  width: 440px;
-  background: rgba(20, 20, 24, 0.96);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 16px;
-  padding: 22px;
-  display: flex;
-  flex-direction: column;
-  z-index: 55;
+  position: absolute; top: 28px; right: 28px; bottom: 28px; width: 440px;
+  background: rgba(20, 20, 24, 0.96); border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 14px; padding: 22px; display: flex; flex-direction: column; z-index: 55;
 }
 .osd-side-panel h3 { font-family: var(--font-display); font-size: 22px; margin-bottom: 14px; }
 .osd-panel-list { flex: 1; overflow-y: auto; }
 .osd-panel-item {
-  width: 100%;
-  background: var(--surface-high);
-  border: 1px solid transparent;
-  color: #FFFFFF;
-  border-radius: 10px;
-  padding: 12px 14px;
-  margin-bottom: 8px;
-  text-align: left;
-  font-size: 14px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+  width: 100%; background: var(--surface-high); border: 1px solid transparent; color: #FFFFFF;
+  border-radius: 10px; padding: 12px 14px; margin-bottom: 8px; text-align: left; font-size: 14px;
+  display: flex; align-items: center; justify-content: space-between;
 }
 .osd-panel-item.active { border-color: var(--primary); background: var(--primary-soft); }
 .player-sub-wrap { position: absolute; left: 8%; right: 8%; bottom: 110px; text-align: center; pointer-events: none; }
 .player-sub-box { padding: 6px 16px; border-radius: 8px; text-shadow: 0 2px 6px rgba(0, 0, 0, 0.95); }
 .next-ep-card {
-  position: absolute;
-  right: 40px;
-  bottom: 120px;
-  background: rgba(24, 24, 30, 0.95);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  border-radius: 16px;
-  padding: 18px 22px;
-  z-index: 54;
+  position: absolute; right: 40px; bottom: 120px; background: rgba(24, 24, 30, 0.95);
+  border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 14px; padding: 18px 22px; z-index: 54;
 }
 .next-ep-label { font-size: 16px; margin-bottom: 12px; }
 .player-spinner { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; }
-.spinner {
-  width: 52px;
-  height: 52px;
-  border: 5px solid rgba(255, 255, 255, 0.18);
-  border-top-color: var(--primary);
-  border-radius: 50%;
-  animation: spin 0.8s linear infinite;
-}
+.spinner { width: 52px; height: 52px; border: 5px solid rgba(255, 255, 255, 0.18); border-top-color: var(--primary); border-radius: 50%; animation: spin 0.8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 /* Toast */
-.toast-root {
-  position: fixed;
-  left: 50%;
-  bottom: 28px;
-  transform: translateX(-50%);
-  z-index: 100;
-  pointer-events: none;
-}
-.toast-pill {
-  background: rgba(28, 28, 34, 0.96);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  color: #FFFFFF;
-  padding: 12px 24px;
-  border-radius: 999px;
-  font-size: 15px;
-  font-weight: 500;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
-}
+.toast-root { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 100; pointer-events: none; }
+.toast-pill { background: rgba(28, 28, 34, 0.96); border: 1px solid rgba(255, 255, 255, 0.16); color: #FFFFFF; padding: 12px 24px; border-radius: 999px; font-size: 15px; font-weight: 500; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65); }

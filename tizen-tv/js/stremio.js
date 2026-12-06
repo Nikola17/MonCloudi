@@ -351,6 +351,7 @@
       name: String(meta.name),
       posterUrl: meta.poster || null,
       backdropUrl: meta.background || meta.poster || null,
+      logo: meta.logo || null,
       description: meta.description || '',
       rating: meta.imdbRating ? parseFloat(meta.imdbRating) : null,
       year: isNaN(yearNum) ? null : yearNum,

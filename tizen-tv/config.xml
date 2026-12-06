@@ -1,4 +1,4 @@
-<?xml version="3.9.0" encoding="UTF-8"?>
+<?xml version="3.9.1" encoding="UTF-8"?>
 <widget xmlns="http://www.w3.org/ns/widgets" xmlns:tizen="http://tizen.org/ns/widgets" id="http://moncloudi.app/MonCloudi" version="3.9.0" viewmodes="maximized">
     <tizen:application id="mcloudi001.MonCloudi" package="mcloudi001" required_version="4.0"/>
     <author href="https://github.com/Nikola17/MonCloudi">Nikola17</author>
