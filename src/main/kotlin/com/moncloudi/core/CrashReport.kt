@@ -42,14 +42,14 @@ object CrashReport {
         val s = Store.settings
         s.iptvAccounts.flatMap { listOf(it.username, it.password) } +
             s.trackers.values.flatMap { listOfNotNull(it.clientSecret, it.accessToken, it.refreshToken) } +
-            listOf(s.tmdbApiKey) + s.profiles.mapNotNull { it.pin }
+            listOfNotNull(s.tmdbApiKey, s.stremioAccount?.authKey) + s.profiles.mapNotNull { it.pin }
     }.getOrDefault(emptyList())
 
     internal fun redact(text: String, secrets: List<String>): String {
         var out = text
         secrets.filter { it.length >= 3 }.sortedByDescending { it.length }.forEach { out = out.replace(it, "***") }
         // Credentials in URLs: ?password=…, api_key=…, user:pass@host, Xtream /live/user/pass/ paths.
-        out = Regex("""(?i)\b(username|password|pass|token|access_token|refresh_token|api_key|apikey|client_secret|code)=([^&\s"']+)""")
+        out = Regex("""(?i)\b(username|password|pass|token|access_token|refresh_token|authKey|auth_key|api_key|apikey|client_secret|code)=([^&\s"']+)""")
             .replace(out) { "${it.groupValues[1]}=***" }
         out = Regex("""(?i)(https?://)[^/\s:@]+:[^/\s@]+@""").replace(out) { "${it.groupValues[1]}***:***@" }
         out = Regex("""(?i)/(live|movie|series|timeshift)/[^/\s]+/[^/\s]+/""").replace(out) { "/${it.groupValues[1]}/***/***/" }

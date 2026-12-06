@@ -9,7 +9,7 @@
 
 [![Последняя версия](https://img.shields.io/github/v/release/Nikola17/MonCloudi?style=for-the-badge&color=3D50FA&label=%D0%92%D0%B5%D1%80%D1%81%D0%B8%D1%8F)](https://github.com/Nikola17/MonCloudi/releases/latest)
 [![Лицензия](https://img.shields.io/badge/%D0%9B%D0%B8%D1%86%D0%B5%D0%BD%D0%B7%D0%B8%D1%8F-GPL--3.0-22C55E?style=for-the-badge)](https://github.com/Nikola17/MonCloudi)
-[![Платформы](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20TV-1F2232?style=for-the-badge)](https://github.com/Nikola17/MonCloudi/releases/latest)
+[![Платформы](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20TV%20%7C%20Samsung%20TizenOS-1F2232?style=for-the-badge)](https://github.com/Nikola17/MonCloudi/releases/latest)
 
 ### [⬇️ Скачать последнюю версию](https://github.com/Nikola17/MonCloudi/releases/latest)
 
@@ -46,6 +46,7 @@
 | Устройство | Файл или способ | Быстрая ссылка |
 |---|---|---|
 | **📺 Android TV / Google TV / Fire TV** | Код **Downloader**: **`6457919`** | [Скачать APK для ТВ](https://github.com/Nikola17/MonCloudi/releases/latest/download/MonCloudi-android-tv.apk) |
+| **📺 Samsung Smart TV (TizenOS)** | Пакет .wgt + Режим разработчика | [Скачать .wgt](https://github.com/Nikola17/MonCloudi/releases/latest/download/MonCloudi-samsung-tizen.wgt) · [Инструкция](SAMSUNG_TIZEN.md) |
 | **💻 Windows 10 / 11** | `MonCloudi-x.y.z-setup.exe` | [Страница Releases](https://github.com/Nikola17/MonCloudi/releases/latest) |
 | **🍎 macOS** | `MonCloudi-x.y.z-macos-arm64.dmg` или `-x64.dmg` | [Страница Releases](https://github.com/Nikola17/MonCloudi/releases/latest) |
 | **🐧 Linux (64-bit)** | `.deb`, `.rpm`, `.AppImage` или `.tar.xz` | [Страница Releases](https://github.com/Nikola17/MonCloudi/releases/latest) |
@@ -72,6 +73,15 @@
 ---
 
 
+
+### 📺 Samsung Smart TV (TizenOS 4.0+)
+
+Интерфейс 1:1 как на ПК, встроенный плеер **Samsung AVPlay 4K**, **синхронизация аккаунта Stremio по QR-коду**, IPTV и телегид EPG.
+
+1. Откройте **Apps** на ТВ Samsung, введите **12345**, включите режим разработчика, укажите IP компьютера и перезагрузите ТВ.
+2. Скачайте **[MonCloudi-samsung-tizen.wgt](https://github.com/Nikola17/MonCloudi/releases/latest/download/MonCloudi-samsung-tizen.wgt)** и установите через Tizen Studio или скрипт ([Подробная инструкция](SAMSUNG_TIZEN.md)).
+
+---
 
 ### 💻 Windows, 🍎 macOS и 🐧 Linux
 

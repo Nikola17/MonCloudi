@@ -1,6 +1,8 @@
 package com.moncloudi.tv.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -24,6 +27,8 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -42,6 +47,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -60,9 +67,14 @@ import com.moncloudi.tv.plugins.TvPluginManager
 import com.moncloudi.tv.providers.BuiltinProviders
 import com.moncloudi.tv.providers.IptvProvider
 import com.moncloudi.tv.providers.StremioHub
+import com.moncloudi.tv.providers.TvStremioAccountClient
+import io.nayuki.qrcodegen.QrCode
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.DateFormat
+import java.util.Date
 import java.util.UUID
 
 private enum class TvAddonTab(val label: String) {
@@ -88,6 +100,10 @@ fun TvAddonsScreen(onToast: (String) -> Unit) {
     var addingRepo by remember { mutableStateOf(false) }
     var browseRepo by remember { mutableStateOf<RepositoryEntry?>(null) }
     var showAddStremio by remember { mutableStateOf(false) }
+    var showStremioEmailLogin by remember { mutableStateOf(false) }
+    var showStremioQrLogin by remember { mutableStateOf(false) }
+    var showStremioLogout by remember { mutableStateOf(false) }
+    var syncingStremio by remember { mutableStateOf(false) }
     var editingIptv by remember { mutableStateOf<IptvAccount?>(null) }
     var editingIptvIsNew by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -121,9 +137,17 @@ fun TvAddonsScreen(onToast: (String) -> Unit) {
             TvButton("Tout synchroniser", onClick = {
                 scope.launch {
                     val updated = TvPluginManager.updateAll()
+                    var stremioCount = 0
+                    TvStore.settings.stremioAccount?.takeIf { it.connected }?.let { acc ->
+                        runCatching { stremioCount = TvStremioAccountClient.syncAccount(acc).totalRemote }
+                    }
                     BuiltinProviders.reload()
                     TvHomeState.reset()
-                    onToast(if (updated == 0) "Addons synchronisés et à jour" else "$updated extension(s) mise(s) à jour")
+                    val msg = buildString {
+                        append(if (updated == 0) "Addons synchronisés et à jour" else "$updated extension(s) mise(s) à jour")
+                        if (stremioCount > 0) append(" · $stremioCount addon(s) Stremio")
+                    }
+                    onToast(msg)
                 }
             }, padding = PaddingValues(horizontal = 16.dp, vertical = 8.dp))
         }
@@ -157,6 +181,14 @@ fun TvAddonsScreen(onToast: (String) -> Unit) {
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 TvButton("Dépôt CloudStream", onClick = { activeTab = TvAddonTab.CloudStream }) { fg ->
                                     Icon(Icons.Default.Add, null, tint = fg, modifier = Modifier.size(17.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                }
+                                TvButton(
+                                    if (s.stremioAccount?.connected == true) "Compte Stremio ✓" else "Compte Stremio",
+                                    primary = s.stremioAccount?.connected != true,
+                                    onClick = { activeTab = TvAddonTab.Stremio },
+                                ) { fg ->
+                                    Icon(Icons.Default.QrCode2, null, tint = fg, modifier = Modifier.size(17.dp))
                                     Spacer(Modifier.width(5.dp))
                                 }
                                 TvButton("Addon Stremio", onClick = { showAddStremio = true }) { fg ->
@@ -311,20 +343,84 @@ fun TvAddonsScreen(onToast: (String) -> Unit) {
                 }
 
                 TvAddonTab.Stremio -> {
+                    item(key = "st-account") {
+                        val acc = s.stremioAccount
+                        val stremioPurple = Color(0xFF7B61FF)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(CsColors.Surface)
+                                .border(1.dp, stremioPurple.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+                                .padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text("Compte Stremio", style = MaterialTheme.typography.titleMedium, color = Color.White)
+                                if (acc?.connected == true) {
+                                    Box(
+                                        Modifier.clip(RoundedCornerShape(50)).background(CsColors.Good.copy(alpha = 0.2f))
+                                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                                    ) {
+                                        Text("Connecté", color = CsColors.Good, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
+                            if (acc?.connected == true) {
+                                val syncedCount = s.stremioAddons.count { it.fromAccount }
+                                val lastSync = if (acc.lastSyncAt > 0) {
+                                    " · dernière synchro : ${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(acc.lastSyncAt))}"
+                                } else ""
+                                Text("${acc.email} · $syncedCount addon(s) synchronisé(s)$lastSync", color = CsColors.TextMuted, fontSize = 13.sp)
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    TvButton(if (syncingStremio) "Synchronisation…" else "Synchroniser maintenant", primary = true, onClick = {
+                                        if (syncingStremio) return@TvButton
+                                        syncingStremio = true
+                                        scope.launch {
+                                            runCatching { TvStremioAccountClient.syncAccount(acc) }
+                                                .onSuccess {
+                                                    TvHomeState.reset()
+                                                    onToast("Compte Stremio synchronisé : ${it.totalRemote} addon(s)")
+                                                }
+                                                .onFailure { onToast("Erreur : ${it.message}") }
+                                            syncingStremio = false
+                                        }
+                                    }) { fg ->
+                                        Icon(Icons.Default.Refresh, null, tint = fg, modifier = Modifier.size(17.dp))
+                                        Spacer(Modifier.width(5.dp))
+                                    }
+                                    TvButton("Déconnecter", onClick = { showStremioLogout = true })
+                                }
+                            } else {
+                                Text(
+                                    "Connectez votre compte Stremio pour importer et synchroniser automatiquement tous vos addons (recommandé sur TV : scannez le QR code avec votre téléphone).",
+                                    color = CsColors.TextMuted,
+                                    fontSize = 13.sp,
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    TvButton("Connexion rapide (QR / Code)", primary = true, onClick = { showStremioQrLogin = true }) { fg ->
+                                        Icon(Icons.Default.QrCode2, null, tint = fg, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                    }
+                                    TvButton("Connexion par e-mail", onClick = { showStremioEmailLogin = true })
+                                }
+                            }
+                        }
+                    }
                     item {
-                        TvButton("Ajouter un addon Stremio", primary = true, onClick = { showAddStremio = true }) { fg ->
+                        TvButton("Ajouter un addon Stremio manuellement", onClick = { showAddStremio = true }) { fg ->
                             Icon(Icons.Default.Add, null, tint = fg, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                         }
                     }
                     if (s.stremioAddons.isEmpty()) {
-                        item { MessageBox("Aucun addon Stremio", "Collez un lien manifest.json (https:// ou stremio://).", Modifier.fillMaxWidth().padding(top = 20.dp)) }
+                        item { MessageBox("Aucun addon Stremio", "Connectez votre compte Stremio ci-dessus ou collez un lien manifest.json.", Modifier.fillMaxWidth().padding(top = 12.dp)) }
                     } else {
                         items(s.stremioAddons, key = { "st:${it.manifestUrl}" }) { entry ->
                             UnifiedAddonCard(
                                 title = entry.name.ifBlank { entry.manifestUrl },
                                 subtitle = entry.manifestUrl,
-                                badge = "Stremio",
+                                badge = if (entry.fromAccount) "Compte Stremio" else "Stremio",
                                 badgeColor = Color(0xFF7B61FF),
                                 statusText = if (entry.enabled) "Actif et synchronisé" else "Désactivé",
                                 statusOk = entry.enabled,
@@ -564,6 +660,188 @@ fun TvAddonsScreen(onToast: (String) -> Unit) {
             },
             dismissButton = { TextButton(onClick = { editingIptv = null }) { Text("Annuler") } },
         )
+    }
+
+    if (showStremioQrLogin) {
+        TvStremioQrLoginDialog(
+            onDismiss = { showStremioQrLogin = false },
+            onSynced = { email, count ->
+                showStremioQrLogin = false
+                TvHomeState.reset()
+                onToast("Connecté à $email · $count addon(s) synchronisé(s)")
+            },
+        )
+    }
+
+    if (showStremioEmailLogin) {
+        TvStremioEmailLoginDialog(
+            onDismiss = { showStremioEmailLogin = false },
+            onSynced = { email, count ->
+                showStremioEmailLogin = false
+                TvHomeState.reset()
+                onToast("Connecté à $email · $count addon(s) synchronisé(s)")
+            },
+        )
+    }
+
+    if (showStremioLogout) {
+        var removeSynced by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { showStremioLogout = false },
+            title = { Text("Déconnecter le compte Stremio") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Déconnecter ${s.stremioAccount?.email ?: "ce compte Stremio"} ?", color = CsColors.TextMuted)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = removeSynced, onCheckedChange = { removeSynced = it })
+                        Text("Supprimer aussi les addons synchronisés de ce compte", fontSize = 13.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showStremioLogout = false
+                    scope.launch {
+                        TvStremioAccountClient.logout(removeSyncedAddons = removeSynced)
+                        TvHomeState.reset()
+                        onToast("Compte Stremio déconnecté")
+                    }
+                }) { Text("Déconnecter") }
+            },
+            dismissButton = { TextButton(onClick = { showStremioLogout = false }) { Text("Annuler") } },
+        )
+    }
+}
+
+@Composable
+private fun TvStremioQrLoginDialog(
+    onDismiss: () -> Unit,
+    onSynced: (email: String, count: Int) -> Unit,
+) {
+    var session by remember { mutableStateOf<TvStremioAccountClient.LinkSession?>(null) }
+    var status by remember { mutableStateOf("Génération du code Stremio…") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var attempt by remember { mutableStateOf(0) }
+
+    LaunchedEffect(attempt) {
+        session = null
+        error = null
+        status = "Génération du code Stremio…"
+        try {
+            val created = TvStremioAccountClient.createLinkCode()
+            session = created
+            status = "En attente de validation sur link.stremio.com…"
+            repeat(75) {
+                delay(4000)
+                val key = TvStremioAccountClient.pollLinkCode(created.code)
+                if (key != null) {
+                    status = "Connexion confirmée ! Synchronisation des addons…"
+                    val acc = TvStremioAccountClient.fetchUser(key)
+                    val res = TvStremioAccountClient.syncAccount(acc)
+                    onSynced(acc.email, res.totalRemote)
+                    return@LaunchedEffect
+                }
+            }
+            error = "Le code a expiré. Générez un nouveau code."
+        } catch (t: Throwable) {
+            error = t.message ?: "Impossible de joindre link.stremio.com"
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Connexion rapide Stremio") },
+        text = {
+            Column(
+                Modifier.width(460.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                val s = session
+                if (error != null) {
+                    Text(error!!, color = CsColors.Error, fontSize = 14.sp)
+                    TvButton("Nouveau code", primary = true, onClick = { attempt++ })
+                } else if (s == null) {
+                    CircularProgressIndicator(Modifier.size(32.dp))
+                    Text(status, color = CsColors.TextMuted, fontSize = 13.sp)
+                } else {
+                    Text(
+                        "1. Scannez ce QR code avec votre téléphone ou ouvrez ${s.link}\n2. Validez avec votre compte Stremio.",
+                        color = CsColors.TextMuted,
+                        fontSize = 13.sp,
+                    )
+                    TvQrImage(s.link, Modifier.size(190.dp))
+                    Box(
+                        Modifier.clip(RoundedCornerShape(10.dp)).background(CsColors.SurfaceHigh)
+                            .padding(horizontal = 24.dp, vertical = 8.dp),
+                    ) {
+                        Text(s.code, fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 8.sp, color = Color.White)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(Modifier.size(8.dp).clip(CircleShape).background(Color(0xFF7B61FF)))
+                        Text(status, color = CsColors.TextMuted, fontSize = 12.sp)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Fermer") } },
+    )
+}
+
+@Composable
+private fun TvStremioEmailLoginDialog(
+    onDismiss: () -> Unit,
+    onSynced: (email: String, count: Int) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = { if (!loading) onDismiss() },
+        title = { Text("Connexion au compte Stremio") },
+        text = {
+            Column(Modifier.width(460.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Seul le jeton de session Stremio est conservé pour synchroniser vos addons.",
+                    color = CsColors.TextMuted,
+                    fontSize = 12.sp,
+                )
+                OutlinedTextField(email, { email = it; error = null }, label = { Text("E-mail Stremio") }, singleLine = true, enabled = !loading, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(password, { password = it; error = null }, label = { Text("Mot de passe") }, singleLine = true, enabled = !loading, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                if (error != null) Text(error!!, color = CsColors.Error, fontSize = 13.sp)
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = !loading && email.isNotBlank() && password.isNotBlank(), onClick = {
+                loading = true
+                error = null
+                scope.launch {
+                    runCatching {
+                        val acc = TvStremioAccountClient.login(email, password)
+                        val res = TvStremioAccountClient.syncAccount(acc)
+                        onSynced(acc.email, res.totalRemote)
+                    }.onFailure {
+                        error = it.message ?: "Connexion impossible"
+                        loading = false
+                    }
+                }
+            }) { Text(if (loading) "Synchronisation…" else "Se connecter") }
+        },
+        dismissButton = { TextButton(enabled = !loading, onClick = onDismiss) { Text("Annuler") } },
+    )
+}
+
+@Composable
+private fun TvQrImage(text: String, modifier: Modifier = Modifier) {
+    val qr = remember(text) { QrCode.encodeText(text, QrCode.Ecc.MEDIUM) }
+    Canvas(modifier.clip(RoundedCornerShape(10.dp)).background(Color.White).padding(10.dp)) {
+        val cell = size.minDimension / qr.size
+        for (y in 0 until qr.size) for (x in 0 until qr.size) {
+            if (qr.getModule(x, y)) drawRect(Color.Black, Offset(x * cell, y * cell), Size(cell + 0.5f, cell + 0.5f))
+        }
     }
 }
 

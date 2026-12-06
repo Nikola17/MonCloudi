@@ -1,0 +1,19 @@
+{
+  "name": "moncloudi-tizen-tv",
+  "version": "3.9.0",
+  "description": "MonCloudi for Samsung Smart TV (TizenOS) — 1:1 Desktop PC parity with Stremio account sync, IPTV, XMLTV EPG, 32-avatar profiles, and Samsung AVPlay.",
+  "appName": "MonCloudi",
+  "appType": "app",
+  "main": "index.html",
+  "author": "Nikola17",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Nikola17/MonCloudi.git"
+  },
+  "scripts": {
+    "sync:assets": "node scripts/build-wgt.mjs --sync-only",
+    "build:wgt": "node scripts/build-wgt.mjs",
+    "test": "node --test tests/core.test.mjs"
+  }
+}

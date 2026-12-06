@@ -9,7 +9,7 @@
 
 [![最新版本](https://img.shields.io/github/v/release/Nikola17/MonCloudi?style=for-the-badge&color=3D50FA&label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC)](https://github.com/Nikola17/MonCloudi/releases/latest)
 [![开源协议](https://img.shields.io/badge/%E5%8D%8F%E8%AE%AE-GPL--3.0-22C55E?style=for-the-badge)](https://github.com/Nikola17/MonCloudi)
-[![全平台](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20TV-1F2232?style=for-the-badge)](https://github.com/Nikola17/MonCloudi/releases/latest)
+[![全平台](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20TV%20%7C%20Samsung%20TizenOS-1F2232?style=for-the-badge)](https://github.com/Nikola17/MonCloudi/releases/latest)
 
 ### [⬇️ 下载最新版本](https://github.com/Nikola17/MonCloudi/releases/latest)
 
@@ -36,6 +36,7 @@
 ### 核心亮点
 - **Netflix 风格多用户档案（32 款精美头像）**：每位家庭成员拥有独立的收藏、观看记录、断点续播和儿童模式（支持 PIN 密码）。
 - **内置全格式播放器**：电脑端内置 `mpv`，Android TV 内置 **ExoPlayer (Media3)**（支持 MKV、MP4、HLS、MPEG-TS、多音轨及自定义 SRT/VTT/ASS 字幕）。
+- **Stremio 账号同步（二维码 / 邮箱）**：在 PC、Android TV 和三星电视上登录 Stremio 账号，即可自动同步全部插件。
 - **演员头像与作品集**：无需填写任何 API 密钥即可查看演员照片和最新参演作品。
 - **多源支持**：兼容 **CloudStream** 插件（`.cs3`）、**Stremio** 插件及 **IPTV**（Xtream Codes / M3U / 节目单 EPG）。
 
@@ -46,6 +47,7 @@
 | 设备 | 下载方式 / 文件名 | 快捷入口 |
 |---|---|---|
 | **📺 Android TV / Google TV / Fire TV** | **Downloader** 短码：**`6457919`** | [直接下载 TV APK](https://github.com/Nikola17/MonCloudi/releases/latest/download/MonCloudi-android-tv.apk) |
+| **📺 三星智能电视 (TizenOS)** | .wgt 安装包 + 开发者模式 | [下载 .wgt](https://github.com/Nikola17/MonCloudi/releases/latest/download/MonCloudi-samsung-tizen.wgt) · [安装教程](SAMSUNG_TIZEN.md) |
 | **💻 Windows 10 / 11** | `MonCloudi-x.y.z-setup.exe` *(或绿色便携 `.zip`)* | [Releases 页面](https://github.com/Nikola17/MonCloudi/releases/latest) |
 | **🍎 macOS** | `MonCloudi-x.y.z-macos-arm64.dmg` 或 `-x64.dmg` | [Releases 页面](https://github.com/Nikola17/MonCloudi/releases/latest) |
 | **🐧 Linux (64位)** | `.deb`、`.rpm`、`.AppImage` 或 `.tar.xz` | [Releases 页面](https://github.com/Nikola17/MonCloudi/releases/latest) |
@@ -75,6 +77,16 @@
 ---
 
 
+
+### 📺 三星智能电视 (TizenOS 4.0+)
+
+1:1 复刻 PC 界面、原生 **Samsung AVPlay 4K** 播放器、**二维码一键同步 Stremio 账号插件**、IPTV 与 XMLTV 节目单。
+
+1. 在三星电视打开 **Apps**，用遥控器输入 **12345** 开启开发者模式，输入电脑 IP 后重启电视。
+2. 下载 **[MonCloudi-samsung-tizen.wgt](https://github.com/Nikola17/MonCloudi/releases/latest/download/MonCloudi-samsung-tizen.wgt)**，通过 **Tizen Studio** 或一键脚本安装。
+3. 👉 **[查看三星电视完整教程](SAMSUNG_TIZEN.md)**
+
+---
 
 ### 💻 Windows / 🍎 macOS / 🐧 Linux
 

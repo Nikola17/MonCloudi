@@ -5,11 +5,11 @@
 # MonCloudi
 
 **Votre lecteur multimédia tout-en-un pour Films, Séries, Animés et TV en direct**  
-*Disponible sur Windows, macOS, Linux et Android TV / Google TV / Fire TV — interface identique sur tous vos écrans*
+*Disponible sur Windows, macOS, Linux, Android TV / Google TV / Fire TV et Samsung Smart TV (TizenOS) — interface identique au PC sur tous vos écrans*
 
 [![Dernière version](https://img.shields.io/github/v/release/Nikola17/MonCloudi?style=for-the-badge&color=3D50FA&label=Derni%C3%A8re%20version)](https://github.com/Nikola17/MonCloudi/releases/latest)
 [![Licence](https://img.shields.io/badge/Licence-GPL--3.0-22C55E?style=for-the-badge)](https://github.com/Nikola17/MonCloudi/blob/main/LICENSE)
-[![Plateformes](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20TV-1F2232?style=for-the-badge)](https://github.com/Nikola17/MonCloudi/releases/latest)
+[![Plateformes](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20TV%20%7C%20Samsung%20TizenOS-1F2232?style=for-the-badge)](https://github.com/Nikola17/MonCloudi/releases/latest)
 
 ### [⬇️ Télécharger la dernière version](https://github.com/Nikola17/MonCloudi/releases/latest)
 
@@ -35,9 +35,10 @@
 
 ### Ce que propose MonCloudi
 - **Profils style Netflix (32 avatars illustrés)** : chaque membre de la famille a son profil, ses favoris, son historique, sa reprise de lecture et son contrôle parental (profil enfant + code PIN).
-- **Lecteur vidéo intégré tout format** : `mpv` sur PC et **ExoPlayer (Media3)** sur Android TV (MKV, MP4, HLS, MPEG-TS, pistes audio multiples, sous-titres SRT/VTT/ASS personnalisables, reprise automatique).
+- **Lecteur vidéo intégré tout format** : `mpv` sur PC, **ExoPlayer (Media3)** sur Android TV et **Samsung AVPlay 4K** sur Samsung TizenOS (MKV, MP4, HLS, MPEG-TS, pistes audio multiples, sous-titres SRT/VTT/ASS personnalisables, reprise automatique).
+- **Synchronisation compte Stremio (QR Code ou E-mail)** : connectez votre compte Stremio sur PC, Android TV et Samsung TV pour importer et synchroniser automatiquement tous vos addons en 10 secondes.
 - **Fiches riches & Acteurs** : photos des acteurs et filmographie récente cliquable **sans aucune configuration** (aucune clé API requise).
-- **Compatibilité multi-sources** : extensions **CloudStream** (`.cs3`), addons **Stremio** et abonnements **IPTV** (Xtream Codes + playlists M3U + Guide TV EPG) dans la même interface moderne façon Netflix / HBO / Prime.
+- **Compatibilité multi-sources** : extensions **CloudStream** (`.cs3` sur PC & Android TV), addons **Stremio** et abonnements **IPTV** (Xtream Codes + playlists M3U + Guide TV EPG) dans la même interface moderne façon Netflix / HBO / Prime.
 - **100 % gratuit, sans pub et sans compte obligatoire** : toutes vos données restent sur votre appareil.
 
 ---
@@ -47,6 +48,7 @@
 | Appareil | Fichier ou méthode | Lien rapide |
 |---|---|---|
 | **📺 Android TV / Google TV / Fire TV** | Code **Downloader** : **`6457919`** | [Télécharger l'APK TV](https://github.com/Nikola17/MonCloudi/releases/latest/download/MonCloudi-android-tv.apk) |
+| **📺 Samsung Smart TV (TizenOS)** | Paquet `.wgt` + Mode Développeur | [Télécharger `.wgt`](https://github.com/Nikola17/MonCloudi/releases/latest/download/MonCloudi-samsung-tizen.wgt) · [Guide complet](docs/SAMSUNG_TIZEN.md) |
 | **💻 Windows 10 / 11** | `MonCloudi-x.y.z-setup.exe` *(ou `.zip` portable)* | [Page Releases](https://github.com/Nikola17/MonCloudi/releases/latest) |
 | **🍎 macOS (Apple Silicon & Intel)** | `MonCloudi-x.y.z-macos-arm64.dmg` ou `-x64.dmg` | [Page Releases](https://github.com/Nikola17/MonCloudi/releases/latest) |
 | **🐧 Linux (64 bits)** | `.deb`, `.rpm`, `.AppImage` ou `.tar.xz` | [Page Releases](https://github.com/Nikola17/MonCloudi/releases/latest) |
@@ -74,6 +76,16 @@ Vous n'avez rien à copier sur clé USB : un simple code suffit grâce à l'appl
 
 > [!TIP]
 > Le code **`6457919`** est **permanent** : il téléchargera toujours automatiquement la toute dernière version de MonCloudi TV.
+
+---
+
+### 📺 Samsung Smart TV (TizenOS 4.0+ / modèles 2018–2026)
+
+Interface **100 % identique à la version PC**, lecteur matériel **Samsung AVPlay 4K**, synchronisation de compte Stremio en 1 scan QR code, IPTV et Guide TV EPG.
+
+1. Sur votre TV Samsung, ouvrez **Apps**, tapez **`12345`** avec la télécommande, activez le **Mode Développeur**, saisissez l'**IP de votre PC**, puis redémarrez la TV.
+2. Téléchargez **[MonCloudi-samsung-tizen.wgt](https://github.com/Nikola17/MonCloudi/releases/latest/download/MonCloudi-samsung-tizen.wgt)** et poussez-le sur la TV via **Tizen Studio** ou nos scripts 1-clic (`tizen-tv/scripts/install-samsung-tv.ps1` / `.sh`).
+3. 👉 **[Suivre le tutoriel complet pas-à-pas pour Samsung TV (débutants)](docs/SAMSUNG_TIZEN.md)**
 
 ---
 
@@ -126,23 +138,27 @@ Vous n'avez rien à copier sur clé USB : un simple code suffit grâce à l'appl
 
 | Langue | Type de source | Site communautaire *(externe à MonCloudi)* | Appareils compatibles |
 |---|---|---|---|
-| 🇫🇷 **Français** | Addons **Stremio** FR | [stremiofr.me](https://stremiofr.me/) | PC, Android TV |
+| 🇫🇷 **Français** | Addons **Stremio** FR | [stremiofr.me](https://stremiofr.me/) | PC, Android TV, Samsung TV |
 | 🇫🇷 **Français** & 🌍 **Multi** | Dépôts **CloudStream** (`.cs3`) | [cloudstreamrepo.com](https://cloudstreamrepo.com/) | PC, Android TV |
 | 🌍 **International / Toutes langues** | Liste wiki **CloudStream** classée par langue | [cloudstream.miraheze.org/wiki/List_of_extensions](https://cloudstream.miraheze.org/wiki/List_of_extensions) | PC, Android TV |
-| 🌍 **International / Toutes langues** | Catalogue **Stremio** mondial | [stremio-addons.net](https://stremio-addons.net/) | PC, Android TV |
+| 🌍 **International / Toutes langues** | Catalogue **Stremio** mondial | [stremio-addons.net](https://stremio-addons.net/) | PC, Android TV, Samsung TV |
 
 ### Étape 2 — Les ajouter dans MonCloudi (30 secondes)
 
+- **Compte Stremio — synchronisation automatique (PC, Android TV & Samsung TV)** *(le plus rapide)* :
+  1. Ouvrez **Addons → Stremio**.
+  2. Cliquez sur **Connexion rapide (QR / Code)** *(scannez le QR code avec votre téléphone)* ou **Connexion par e-mail**.
+  3. Tous vos addons Stremio se synchronisent automatiquement sur l'appareil et se mettent à jour à chaque ouverture !
 - **Pour une extension CloudStream (PC & Android TV)** :
   1. Ouvrez l'onglet **Addons** → section **CloudStream**.
   2. Cliquez sur **Ajouter un dépôt**.
   3. Collez le lien du dépôt (`repo.json`, `cloudstreamrepo://…` ou son **code court**) puis validez.
   4. Cliquez sur **Installer** en face des extensions qui vous intéressent.
-- **Pour un addon Stremio (PC & Android TV)** :
+- **Pour un addon Stremio manuel (PC, Android TV & Samsung TV)** :
   1. Sur un site externe Stremio, copiez le lien de l'addon se terminant par **`manifest.json`** (ou `stremio://…`).
   2. Dans MonCloudi, ouvrez **Addons → Stremio → Ajouter un addon**.
   3. Collez le lien et validez : les catalogues et sources apparaissent immédiatement.
-- **Pour un compte IPTV (PC & Android TV)** :
+- **Pour un compte IPTV (PC, Android TV & Samsung TV)** :
   1. Ouvrez **Addons → IPTV → Ajouter un compte**.
   2. Choisissez **Xtream Codes** (serveur + identifiant + mot de passe) ou **Playlist M3U** (lien `.m3u`) et enregistrez.
 

@@ -192,9 +192,19 @@ fun ExtensionsScreen(onBack: (() -> Unit)? = null) {
                 TextButton(onClick = {
                     scope.launch {
                         val count = PluginManager.updateAll()
+                        var stremioCount = 0
+                        Store.settings.stremioAccount?.takeIf { it.connected }?.let { acc ->
+                            runCatching {
+                                stremioCount = com.moncloudi.providers.StremioAccountClient.syncAccount(acc).totalRemote
+                            }
+                        }
                         BuiltinProviders.sync()
                         HomeState.loadedFor = null
-                        nav.toast(if (count == 0) "Addons synchronisés et à jour" else "$count extension(s) mise(s) à jour")
+                        val msg = buildString {
+                            append(if (count == 0) "Addons synchronisés et à jour" else "$count extension(s) mise(s) à jour")
+                            if (stremioCount > 0) append(" · $stremioCount addon(s) Stremio")
+                        }
+                        nav.toast(msg)
                         settings.repositories.forEach { refresh(it) }
                     }
                 }) { Text("Tout synchroniser") }
@@ -243,7 +253,7 @@ fun ExtensionsScreen(onBack: (() -> Unit)? = null) {
                             FilledTonalButton(onClick = { activeTab = AddonTab.Stremio }) {
                                 Icon(Icons.Default.Add, null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Addon Stremio")
+                                Text(if (settings.stremioAccount?.connected == true) "Compte Stremio ✓" else "Compte / Addon Stremio")
                             }
                             FilledTonalButton(onClick = { activeTab = AddonTab.Iptv }) {
                                 Icon(Icons.Default.Add, null, modifier = Modifier.size(18.dp))

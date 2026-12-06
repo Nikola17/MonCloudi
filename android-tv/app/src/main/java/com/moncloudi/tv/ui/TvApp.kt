@@ -214,9 +214,13 @@ fun MonCloudiTvRoot() {
             }
         }
 
-        // Load CloudStream plugins + Stremio addons + IPTV accounts at startup.
+        // Load CloudStream plugins + Stremio account sync + Stremio addons + IPTV accounts at startup.
         LaunchedEffect(Unit) {
             runCatching { TvPluginManager.loadInstalled() }.onFailure { TvLogger.error("Load plugins", it) }
+            TvStore.settings.stremioAccount?.takeIf { it.connected }?.let { acc ->
+                runCatching { com.moncloudi.tv.providers.TvStremioAccountClient.syncAccount(acc) }
+                    .onFailure { TvLogger.error("Stremio account sync", it) }
+            }
             runCatching { BuiltinProviders.reload() }.onFailure { TvLogger.error("Load builtins", it) }
             if (TvStore.settings.autoUpdatePlugins) {
                 runCatching { TvPluginManager.updateAll() }.onFailure { TvLogger.error("Auto-update plugins", it) }

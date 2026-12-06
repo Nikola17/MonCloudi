@@ -9,7 +9,8 @@ Cette page regroupe les informations avancées (compilation, architecture, signa
 | Dossier | Plateforme | Technologies |
 |---|---|---|
 | `/` (`src/`) | Windows, macOS, Linux | Kotlin 2.4, Compose Desktop 1.12, JVM 21, `mpv` embarqué, `dex2jar`, `CloudStream library-jvm` |
-| `android-tv/` | Android TV / Google TV / Fire TV | Kotlin 2.4, Jetpack Compose (miroir 1:1 PC + D-Pad Leanback), Media3 ExoPlayer, `PathClassLoader` natif (`.cs3`), XMLTV EPG, `CloudStream library-jvm` |
+| `android-tv/` | Android TV / Google TV / Fire TV | Kotlin 2.4, Jetpack Compose (miroir 1:1 PC + D-Pad Leanback), Media3 ExoPlayer, `PathClassLoader` natif (`.cs3`), synchronisation compte Stremio (QR/e-mail), XMLTV EPG, `CloudStream library-jvm` |
+| `tizen-tv/` | Samsung Smart TV (TizenOS 4.0+) | Web App Tizen `.wgt` autonome (miroir 1:1 PC : polices Outfit/Inter, 6 thèmes, 10 accents, 32 avatars SVG, 7 langues + RTL), lecteur natif **Samsung AVPlay 4K**, synchronisation compte Stremio (QR/e-mail), IPTV + EPG XMLTV, navigation D-Pad télécommande |
 
 ---
 
@@ -36,6 +37,16 @@ cd android-tv
 ./gradlew testDebugUnitTest assembleRelease
 # Sortie : android-tv/app/build/outputs/apk/release/app-release.apk
 ```
+
+### Samsung Smart TV (TizenOS)
+Prérequis : **Node.js 20+**.
+
+```bash
+cd tizen-tv
+npm test             # tests unitaires (Stremio account sync, QR, EPG, M3U, 32 avatars, thèmes)
+npm run build:wgt    # synchronise polices/i18n/icône et génère dist/MonCloudi-samsung-tizen.wgt
+```
+Pour l'installation sur une TV Samsung (Mode Développeur + Tizen Studio / scripts PowerShell & Bash), voir [SAMSUNG_TIZEN.md](SAMSUNG_TIZEN.md).
 
 ---
 

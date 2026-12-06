@@ -437,6 +437,22 @@ fun TvSettingsSubScreen(
                     SettingsSectionCard("Profils utilisateurs (${s.profiles.size})", "Chaque membre dispose de son avatar, ses favoris, collections et reprises.") {
                         TvButton("Ouvrir « Qui regarde ? »", primary = true, onClick = onOpenProfiles)
                     }
+                    val stAcc = s.stremioAccount
+                    SettingsSectionCard(
+                        "Compte Stremio",
+                        if (stAcc?.connected == true) "Connecté : ${stAcc.email} · ${s.stremioAddons.count { it.fromAccount }} addon(s) synchronisé(s)"
+                        else "Connectez votre compte Stremio dans l'onglet Addons → Stremio (par QR code ou e-mail) pour synchroniser vos addons automatiquement.",
+                    ) {
+                        if (stAcc?.connected == true) {
+                            TvButton("Synchroniser les addons maintenant", primary = true, onClick = {
+                                scope.launch {
+                                    runCatching { com.moncloudi.tv.providers.TvStremioAccountClient.syncAccount(stAcc) }
+                                        .onSuccess { TvHomeState.reset(); onToast("${it.totalRemote} addon(s) Stremio synchronisé(s)") }
+                                        .onFailure { onToast("Erreur : ${it.message}") }
+                                }
+                            })
+                        }
+                    }
                     SettingsToggleRow(
                         title = "Demander le profil au démarrage",
                         subtitle = "Affiche l'écran « Qui regarde ? » quand plusieurs profils existent",

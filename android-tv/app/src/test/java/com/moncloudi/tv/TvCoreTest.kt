@@ -6,13 +6,16 @@ import com.lagradost.cloudstream3.newMovieSearchResponse
 import com.moncloudi.tv.core.IptvAccount
 import com.moncloudi.tv.core.Profile
 import com.moncloudi.tv.core.SavedItem
+import com.moncloudi.tv.core.StremioAddonEntry
 import com.moncloudi.tv.core.TvStore
 import com.moncloudi.tv.core.TvUpdates
 import com.moncloudi.tv.core.WatchProgress
 import com.moncloudi.tv.core.WatchStatus
+import com.moncloudi.tv.core.tvMapper
 import com.moncloudi.tv.plugins.RepositoryManager
 import com.moncloudi.tv.providers.StremioApiProvider
 import com.moncloudi.tv.providers.StremioHub
+import com.moncloudi.tv.providers.TvStremioAccountClient
 import com.moncloudi.tv.providers.XmlTvParser
 import com.moncloudi.tv.ui.CsColors
 import com.moncloudi.tv.ui.ProfileAvatars
@@ -56,6 +59,35 @@ class TvCoreTest {
         assertEquals(2160, StremioApiProvider.parseQuality("Movie.2026.2160p.UHD.mkv"))
         assertEquals(1080, StremioApiProvider.parseQuality("Open Stream [FHD]"))
         assertEquals(720, StremioApiProvider.parseQuality("HD 720p"))
+    }
+
+    @Test
+    fun syncsAndMergesStremioAccountAddonsCleanly() {
+        val json = """
+            {
+              "result": {
+                "addons": [
+                  { "transportUrl": "https://v3-cinemeta.strem.io/manifest.json", "manifest": { "id": "com.linvo.cinemeta", "name": "Cinemeta" } },
+                  { "transportUrl": "http://127.0.0.1:11470/local-addon/manifest.json", "manifest": { "id": "org.stremio.local", "name": "Local" } },
+                  { "transportUrl": "stremio://open.example.com/manifest.json", "manifest": { "id": "org.open", "name": "Open Addon" } }
+                ]
+              }
+            }
+        """.trimIndent()
+        val remote = TvStremioAccountClient.parseAddonCollection(tvMapper.readTree(json))
+        assertEquals(2, remote.size)
+
+        val existing = listOf(
+            StremioAddonEntry("https://manual.example.com/manifest.json", "Manual", enabled = true, fromAccount = false),
+            StremioAddonEntry("https://v3-cinemeta.strem.io/manifest.json", "Cinemeta", enabled = false, fromAccount = true),
+            StremioAddonEntry("https://removed.example.com/manifest.json", "Removed", enabled = true, fromAccount = true),
+        )
+        val res = TvStremioAccountClient.mergeAddons(existing, remote)
+        assertEquals(3, res.merged.size)
+        assertEquals(1, res.added)
+        assertEquals(1, res.removed)
+        assertFalse(res.merged.first { it.name == "Cinemeta" }.enabled)
+        assertTrue(res.merged.any { it.name == "Manual" && !it.fromAccount })
     }
 
     @Test

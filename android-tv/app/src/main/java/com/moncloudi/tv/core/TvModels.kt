@@ -60,10 +60,20 @@ data class IptvAccount(
         get() = hiddenKeywords.split(',', ';').map { it.trim().lowercase() }.filter { it.isNotEmpty() }
 }
 
+data class StremioAccount(
+    val email: String = "",
+    val authKey: String = "",
+    val userId: String = "",
+    val lastSyncAt: Long = 0,
+) {
+    val connected: Boolean get() = authKey.isNotBlank()
+}
+
 data class StremioAddonEntry(
     val manifestUrl: String = "",
     val name: String = "",
     val enabled: Boolean = true,
+    val fromAccount: Boolean = false,
 )
 
 /** Mirror of Desktop Settings so Android TV matches PC 1:1. */
@@ -71,6 +81,7 @@ data class TvSettings(
     val repositories: List<RepositoryEntry> = emptyList(),
     val installedPlugins: List<InstalledPlugin> = emptyList(),
     val stremioAddons: List<StremioAddonEntry> = emptyList(),
+    val stremioAccount: StremioAccount? = null,
     val iptvAccounts: List<IptvAccount> = emptyList(),
     val homeProvider: String? = null,
     val autoUpdatePlugins: Boolean = true,

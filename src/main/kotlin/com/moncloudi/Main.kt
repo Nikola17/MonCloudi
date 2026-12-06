@@ -118,7 +118,13 @@ fun main(args: Array<String>) {
     )
 
     appScope.launch {
-        launch { BuiltinProviders.sync() }
+        launch {
+            Store.settings.stremioAccount?.takeIf { it.connected }?.let { acc ->
+                runCatching { com.moncloudi.providers.StremioAccountClient.syncAccount(acc) }
+                    .onFailure { Logger.error("Synchronisation compte Stremio", it) }
+            }
+            BuiltinProviders.sync()
+        }
         PluginManager.loadInstalled()
         if (Store.settings.autoUpdatePlugins) {
             runCatching { PluginManager.updateAll() }.onFailure { Logger.error("Mise à jour des extensions", it) }

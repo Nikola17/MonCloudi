@@ -372,8 +372,30 @@ jobs:
           name: MonCloudi-android-tv
           path: dist/*
 
+  samsung-tizen:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Test & build Samsung TV TizenOS (.wgt)
+        run: |
+          cd tizen-tv
+          node --test tests/core.test.mjs
+          node scripts/build-wgt.mjs
+          python3 -c "import zipfile; z=zipfile.ZipFile('../dist/MonCloudi-samsung-tizen.wgt'); assert z.testzip() is None; print('WGT OK:', len(z.namelist()), 'files')"
+          ls -lh ../dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MonCloudi-samsung-tizen
+          path: dist/*
+
   release:
-    needs: [ windows, linux, macos, android-tv ]
+    needs: [ windows, linux, macos, android-tv, samsung-tizen ]
     # The ARM Windows and Intel Mac builds are optional: the files below are checked instead.
     if: always() && !cancelled() && github.ref == 'refs/heads/main' && inputs.test_signing != true
     runs-on: ubuntu-latest
@@ -425,7 +447,10 @@ jobs:
           au premier lancement, clic droit sur MonCloudi → « Ouvrir ».
 
           **Android TV / Google TV / Fire TV :** tapez le code **Downloader** \`6457919\` (\`aftv.news/6457919\`) ou téléchargez \`MonCloudi-${v}-android-tv.apk\` / \`MonCloudi-android-tv.apk\` (clé USB ou \`adb install\`).
-          Interface 100 % identique à la version PC optimisée pour télécommande (D-Pad), ExoPlayer, extensions CloudStream \`.cs3\` natives, Stremio, IPTV + Guide TV EPG, profils 32 avatars, 6 thèmes, 7 langues et mise à jour intégrée.
+          Interface 100 % identique à la version PC optimisée pour télécommande (D-Pad), ExoPlayer, extensions CloudStream \`.cs3\` natives, synchronisation de compte Stremio (QR code / e-mail), IPTV + Guide TV EPG, profils 32 avatars, 6 thèmes, 7 langues et mise à jour intégrée.
+
+          **Samsung Smart TV (TizenOS 4.0+ / modèles 2018–2026) :** téléchargez \`MonCloudi-${v}-samsung-tizen.wgt\` (ou \`MonCloudi-samsung-tizen.wgt\`) et suivez le [guide d'installation Samsung TV](https://github.com/Nikola17/MonCloudi/blob/main/docs/SAMSUNG_TIZEN.md).
+          Interface 100 % identique au PC, lecteur natif Samsung AVPlay 4K, synchronisation de compte Stremio en 1 scan QR code, IPTV + Guide TV EPG, profils 32 avatars, 6 thèmes et 7 langues.
 
           Les versions suivantes s'installent depuis l'application (Paramètres → Mises à jour et Sauvegarde).
           Le moteur torrent et le lecteur de bandes-annonces se téléchargent la première fois qu'on s'en sert.

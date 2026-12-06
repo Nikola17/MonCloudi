@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>MonCloudi</title>
+  <link rel="icon" type="image/png" href="icon.png" />
+  <link rel="stylesheet" href="css/app.css" />
+  <!-- Samsung Tizen WebAPIs (loaded automatically on Samsung Smart TVs; ignored gracefully in browsers) -->
+  <script type="text/javascript" src="$WEBAPIS/webapis/webapis.js" onerror="void 0"></script>
+</head>
+<body data-theme="black">
+  <!-- Native Samsung AVPlay surface (hidden unless playing on TizenOS) -->
+  <object id="av-player" type="application/avplayer" class="player-surface hidden"></object>
+  <!-- HTML5 fallback surface (used when running in browser preview / non-Tizen devices) -->
+  <video id="html5-player" class="player-surface hidden" playsinline crossorigin="anonymous"></video>
+
+  <!-- Main application shell (Sidebar 88px + Screen Stage) -->
+  <div id="app" class="app-shell"></div>
+
+  <!-- Video player OSD overlay (above video surface) -->
+  <div id="player-overlay" class="player-overlay hidden"></div>
+
+  <!-- Full-screen Profile Switcher ("Qui regarde ?") -->
+  <div id="profile-gate" class="profile-gate hidden"></div>
+
+  <!-- Modal dialog portal (Sources, Stremio QR/Email login, IPTV editor, PIN, etc.) -->
+  <div id="modal-root" class="modal-root hidden"></div>
+
+  <!-- Bottom center toast notification -->
+  <div id="toast-root" class="toast-root"></div>
+
+  <script src="js/i18n-data.js"></script>
+  <script src="js/qrcode.js"></script>
+  <script src="js/avatars.js"></script>
+  <script src="js/core.js"></script>
+  <script src="js/stremio.js"></script>
+  <script src="js/iptv.js"></script>
+  <script src="js/player.js"></script>
+  <script src="js/remote.js"></script>
+  <script src="js/ui.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

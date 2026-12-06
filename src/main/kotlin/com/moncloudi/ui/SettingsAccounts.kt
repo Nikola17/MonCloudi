@@ -242,6 +242,11 @@ fun AccountSettings() {
         "${s.installedPlugins.size} CloudStream · ${s.stremioAddons.size} Stremio · ${s.iptvAccounts.size} IPTV",
     ) { nav.select(Tab.Addons) }
     SettingsItem(
+        "Compte Stremio",
+        s.stremioAccount?.takeIf { it.connected }?.let { "Connecté : ${it.email} · ${s.stremioAddons.count { a -> a.fromAccount }} addon(s) synchronisé(s)" }
+            ?: "Connecter un compte Stremio pour synchroniser automatiquement vos addons",
+    ) { nav.select(Tab.Addons) }
+    SettingsItem(
         "Suivi et synchronisation",
         com.moncloudi.sync.Trackers.connected().joinToString(", ") { it.name }.ifBlank { "AniList, MyAnimeList, Simkl, Trakt, synchronisation entre PC" } +
             if (s.syncDir != null) " · dossier partagé" else "",

@@ -9,7 +9,7 @@
 
 [![最新リリース](https://img.shields.io/github/v/release/Nikola17/MonCloudi?style=for-the-badge&color=3D50FA&label=%E6%9C%80%E6%96%B0%E7%89%88)](https://github.com/Nikola17/MonCloudi/releases/latest)
 [![ライセンス](https://img.shields.io/badge/%E3%83%A9%E3%82%A4%E3%82%BB%E3%83%B3%E3%82%B9-GPL--3.0-22C55E?style=for-the-badge)](https://github.com/Nikola17/MonCloudi)
-[![対応機種](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20TV-1F2232?style=for-the-badge)](https://github.com/Nikola17/MonCloudi/releases/latest)
+[![対応機種](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20TV%20%7C%20Samsung%20TizenOS-1F2232?style=for-the-badge)](https://github.com/Nikola17/MonCloudi/releases/latest)
 
 ### [⬇️ 最新バージョンをダウンロード](https://github.com/Nikola17/MonCloudi/releases/latest)
 
@@ -46,6 +46,7 @@
 | デバイス | ファイル / 方法 | クイックリンク |
 |---|---|---|
 | **📺 Android TV / Google TV / Fire TV** | **Downloader** コード：**`6457919`** | [TV用APKを直接取得](https://github.com/Nikola17/MonCloudi/releases/latest/download/MonCloudi-android-tv.apk) |
+| **📺 Samsung Smart TV (TizenOS)** | .wgt パッケージ + 開発者モード | [.wgt を取得](https://github.com/Nikola17/MonCloudi/releases/latest/download/MonCloudi-samsung-tizen.wgt) · [ガイド](SAMSUNG_TIZEN.md) |
 | **💻 Windows 10 / 11** | `MonCloudi-x.y.z-setup.exe` | [Releases ページ](https://github.com/Nikola17/MonCloudi/releases/latest) |
 | **🍎 macOS** | `MonCloudi-x.y.z-macos-arm64.dmg` / `-x64.dmg` | [Releases ページ](https://github.com/Nikola17/MonCloudi/releases/latest) |
 | **🐧 Linux (64-bit)** | `.deb` / `.rpm` / `.AppImage` | [Releases ページ](https://github.com/Nikola17/MonCloudi/releases/latest) |
@@ -72,6 +73,15 @@
 ---
 
 
+
+### 📺 Samsung Smart TV (TizenOS 4.0+)
+
+PC版と1:1のUI、ネイティブ **Samsung AVPlay 4K** プレーヤー、**QRコードでのStremioアカウント同期**、IPTV・EPG番組表に対応。
+
+1. Samsung TVで **Apps** を開き、リモコンで **12345** を入力して開発者モードを有効にし、PCのIPを入力してTVを再起動します。
+2. **[MonCloudi-samsung-tizen.wgt](https://github.com/Nikola17/MonCloudi/releases/latest/download/MonCloudi-samsung-tizen.wgt)** をダウンロードし、Tizen Studio または付属スクリプトでインストールします（[詳細ガイド](SAMSUNG_TIZEN.md)）。
+
+---
 
 ### 💻 Windows / 🍎 macOS / 🐧 Linux
 

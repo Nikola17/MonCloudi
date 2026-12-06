@@ -47,6 +47,7 @@
 | الجهاز | الملف أو الطريقة | رابط سريع |
 |---|---|---|
 | **📺 Android TV / Google TV / Fire TV** | كود تطبيق **Downloader**: **`6457919`** | [تحميل APK للتلفاز](https://github.com/Nikola17/MonCloudi/releases/latest/download/MonCloudi-android-tv.apk) |
+| **📺 تلفاز Samsung Smart TV (TizenOS)** | حزمة .wgt + وضع المطور | [تحميل .wgt](https://github.com/Nikola17/MonCloudi/releases/latest/download/MonCloudi-samsung-tizen.wgt) · [الدليل](SAMSUNG_TIZEN.md) |
 | **💻 Windows 10 / 11** | `MonCloudi-x.y.z-setup.exe` | [صفحة الإصدارات](https://github.com/Nikola17/MonCloudi/releases/latest) |
 | **🍎 macOS** | `MonCloudi-x.y.z-macos-arm64.dmg` أو `-x64.dmg` | [صفحة الإصدارات](https://github.com/Nikola17/MonCloudi/releases/latest) |
 | **🐧 Linux (64-bit)** | `.deb` أو `.rpm` أو `.AppImage` | [صفحة الإصدارات](https://github.com/Nikola17/MonCloudi/releases/latest) |
@@ -73,6 +74,15 @@
 ---
 
 
+
+### 📺 تلفاز Samsung Smart TV (TizenOS 4.0+)
+
+واجهة مطابقة تماماً للكمبيوتر، مشغل **Samsung AVPlay 4K** الأصلي، **مزامنة حساب Stremio عبر رمز QR**، وIPTV مع دليل البرامج EPG.
+
+1. افتح **Apps** على تلفاز سامسونج واكتب **12345** بالريموت، فعّل وضع المطور وأدخل IP الكمبيوتر ثم أعد تشغيل التلفاز.
+2. حمّل **[MonCloudi-samsung-tizen.wgt](https://github.com/Nikola17/MonCloudi/releases/latest/download/MonCloudi-samsung-tizen.wgt)** وثبّته عبر Tizen Studio أو السكربت التلقائي ([الدليل الكامل](SAMSUNG_TIZEN.md)).
+
+---
 
 ### 💻 Windows و 🍎 macOS و 🐧 Linux
 

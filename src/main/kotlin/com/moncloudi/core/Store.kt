@@ -85,11 +85,23 @@ data class TrackerAccount(
     val userName: String? = null,
 )
 
+/** Connected Stremio account used to synchronize the user's addon collection automatically. */
+data class StremioAccount(
+    val email: String = "",
+    val authKey: String = "",
+    val userId: String = "",
+    val lastSyncAt: Long = 0,
+) {
+    val connected: Boolean get() = authKey.isNotBlank()
+}
+
 /** A Stremio addon, identified by its manifest URL. */
 data class StremioAddonEntry(
     val manifestUrl: String = "",
     val name: String = "",
     val enabled: Boolean = true,
+    /** True when imported from the user's connected Stremio account. */
+    val fromAccount: Boolean = false,
 )
 
 data class Settings(
@@ -235,6 +247,8 @@ data class Settings(
     val appPin: String? = null,
     val iptvAccounts: List<IptvAccount> = emptyList(),
     val stremioAddons: List<StremioAddonEntry> = emptyList(),
+    /** Optional connected Stremio account for automatic addon synchronization. */
+    val stremioAccount: StremioAccount? = null,
     /** Tracking accounts by service id ("anilist", "mal", "simkl", "trakt"). */
     val trackers: Map<String, TrackerAccount> = emptyMap(),
     /** Folder shared between computers (OneDrive, Google Drive…) to sync libraries; null disables it. */
