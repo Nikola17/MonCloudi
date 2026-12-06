@@ -9,8 +9,7 @@ Cette page regroupe les informations avancées (compilation, architecture, signa
 | Dossier | Plateforme | Technologies |
 |---|---|---|
 | `/` (`src/`) | Windows, macOS, Linux | Kotlin 2.4, Compose Desktop 1.12, JVM 21, `mpv` embarqué, `dex2jar`, `CloudStream library-jvm` |
-| `android-tv/` | Android & Android TV | Kotlin 2.4, Jetpack Compose + TV Material, Media3 ExoPlayer, `PathClassLoader` natif (`.cs3`), `CloudStream library-jvm` |
-| `ios/` | iOS (iPhone & iPad) | Swift 5.9, SwiftUI (iOS 16+), XcodeGen (`project.yml`), `MobileVLCKit` 3.7.3 (SPM) + `AVPlayer` |
+| `android-tv/` | Android TV / Google TV / Fire TV | Kotlin 2.4, Jetpack Compose (miroir 1:1 PC + D-Pad Leanback), Media3 ExoPlayer, `PathClassLoader` natif (`.cs3`), XMLTV EPG, `CloudStream library-jvm` |
 
 ---
 
@@ -29,23 +28,13 @@ Prérequis : **JDK 21**.
 ./gradlew packageDmg                                  # image macOS (à lancer sous macOS)
 ```
 
-### Android / Android TV
+### Android TV / Google TV / Fire TV
 Prérequis : **JDK 21** + **Android SDK (API 35)**.
 
 ```bash
 cd android-tv
 ./gradlew testDebugUnitTest assembleRelease
 # Sortie : android-tv/app/build/outputs/apk/release/app-release.apk
-```
-
-### iOS (macOS + Xcode 16 + XcodeGen)
-
-```bash
-brew install xcodegen
-cd ios
-xcodegen generate
-xcodebuild -project MonCloudi.xcodeproj -scheme MonCloudi -configuration Release -sdk iphoneos \
-  ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
 ```
 
 ---
@@ -55,8 +44,7 @@ xcodebuild -project MonCloudi.xcodeproj -scheme MonCloudi -configuration Release
 - **Windows** : `%APPDATA%\MonCloudi` (téléchargements : `Vidéos\MonCloudi`)
 - **macOS** : `~/Library/Application Support/MonCloudi` (téléchargements : `Films`)
 - **Linux** : `~/.local/share/MonCloudi`
-- **Android / Android TV** : stockage interne privé de l'application (`filesDir/moncloudi`)
-- **iOS** : `Application Support/MonCloudi`
+- **Android TV / Fire TV** : stockage interne privé de l'application (`filesDir/moncloudi`)
 
 ---
 
@@ -81,4 +69,4 @@ xcodebuild -project MonCloudi.xcodeproj -scheme MonCloudi -configuration Release
 
 ## Composants open-source inclus
 
-[mpv](https://mpv.io) (GPL), [uosc](https://github.com/tomasklaen/uosc) (LGPL-2.1), [MobileVLCKit](https://code.videolan.org/videolan/VLCKit) (LGPL-2.1), [Media3 ExoPlayer](https://github.com/androidx/media) (Apache-2.0), [CloudStream library](https://github.com/recloudstream/cloudstream) (GPL-3.0), [dex2jar](https://github.com/ThexXTURBOXx/dex2jar) (Apache-2.0), [yt-dlp](https://github.com/yt-dlp/yt-dlp) (Unlicense), [TorrServer](https://github.com/YouROK/TorrServer) (GPL-3.0), [JmDNS](https://github.com/jmdns/jmdns) (Apache-2.0), [Jamepad](https://github.com/libgdx/Jamepad) (Apache-2.0), [QR Code generator](https://www.nayuki.io/page/qr-code-generator-library) (MIT), polices Outfit & Inter (SIL OFL).
+[mpv](https://mpv.io) (GPL), [uosc](https://github.com/tomasklaen/uosc) (LGPL-2.1), [Media3 ExoPlayer](https://github.com/androidx/media) (Apache-2.0), [CloudStream library](https://github.com/recloudstream/cloudstream) (GPL-3.0), [dex2jar](https://github.com/ThexXTURBOXx/dex2jar) (Apache-2.0), [yt-dlp](https://github.com/yt-dlp/yt-dlp) (Unlicense), [TorrServer](https://github.com/YouROK/TorrServer) (GPL-3.0), [JmDNS](https://github.com/jmdns/jmdns) (Apache-2.0), [Jamepad](https://github.com/libgdx/Jamepad) (Apache-2.0), [QR Code generator](https://www.nayuki.io/page/qr-code-generator-library) (MIT), polices Outfit & Inter (SIL OFL).

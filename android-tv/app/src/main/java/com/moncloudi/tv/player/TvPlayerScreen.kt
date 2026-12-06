@@ -1,10 +1,11 @@
 package com.moncloudi.tv.player
 
+import android.graphics.Typeface
 import android.net.Uri
 import android.view.KeyEvent
 import android.view.ViewGroup
-import androidx.annotation.OptIn
 import androidx.activity.compose.BackHandler
+import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -29,6 +30,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.FastForward
@@ -37,15 +39,17 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -58,6 +62,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -69,6 +74,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
@@ -76,18 +82,21 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import com.moncloudi.tv.core.PlaySession
 import com.moncloudi.tv.core.TvLogger
 import com.moncloudi.tv.core.TvStore
+import com.moncloudi.tv.ui.CsColors
+import com.moncloudi.tv.ui.Text
 import com.moncloudi.tv.ui.TvButton
-import com.moncloudi.tv.ui.TvColors
 import com.moncloudi.tv.ui.TvFocusBox
 import kotlinx.coroutines.delay
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
-private enum class TrackPanel { NONE, SOURCES, AUDIO, SUBTITLES }
+private enum class TrackPanel { NONE, SOURCES, AUDIO, SUBTITLES, SPEED }
 
 private data class ExoTrackOption(
     val label: String,
@@ -96,12 +105,22 @@ private data class ExoTrackOption(
     val selected: Boolean,
 )
 
+private val resizeModes = listOf(
+    AspectRatioFrameLayout.RESIZE_MODE_FIT to "Ajuster",
+    AspectRatioFrameLayout.RESIZE_MODE_ZOOM to "Remplir",
+    AspectRatioFrameLayout.RESIZE_MODE_FILL to "Étirer",
+)
+
+private val speedOptions = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+
 /**
- * Fullscreen Android TV hardware-accelerated Media3 ExoPlayer with:
+ * Fullscreen Android TV Media3 ExoPlayer v3.8 with PC feature parity:
  * - Custom HTTP headers (`Referer`, `User-Agent`, `Cookie`) via OkHttpDataSource
- * - Native D-Pad remote controls (Center=Play/Pause, Left/Right=±10s, Up/Down=HUD, Back=Close)
- * - In-player Audio track, Subtitle track, and Source/Quality switchers
- * - Automatic watch-progress saving, resume, and next-episode trigger
+ * - Automatic multi-source fallback when a link fails
+ * - Playback speed (0.5x..2.0x), Aspect/Resize mode (Fit/Zoom/Fill), Audio & Subtitle track pickers
+ * - Real-time PC Subtitle Style (`CaptionStyleCompat` size, color, outline, background, bold)
+ * - 10-second Next Episode countdown card + auto-watched tracking
+ * - Live TV channel zapping (CH+/CH- hardware keys + HUD buttons + live EPG programme pill)
  */
 @OptIn(UnstableApi::class)
 @Composable
@@ -110,18 +129,24 @@ fun TvPlayerScreen(
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
-    var sourceIndex by remember(session) { mutableIntStateOf(0) }
+    val settings = TvStore.settings
+    var sourceIndex by remember(session) { mutableIntStateOf(session.initialSourceIndex.coerceIn(0, (session.links.size - 1).coerceAtLeast(0))) }
+    var failedCount by remember(session) { mutableIntStateOf(0) }
     var hudVisible by remember { mutableStateOf(true) }
     var activePanel by remember { mutableStateOf(TrackPanel.NONE) }
     var isPlaying by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var fallbackNotice by remember { mutableStateOf<String?>(null) }
     var posMs by remember { mutableLongStateOf(0L) }
     var durMs by remember { mutableLongStateOf(0L) }
     var tracks by remember { mutableStateOf(Tracks.EMPTY) }
+    var speed by remember(session) { mutableFloatStateOf(if (session.isLive) 1.0f else settings.playbackSpeed) }
+    var resizeIndex by remember { mutableIntStateOf(0) }
+    var nextCountdownDismissed by remember(session) { mutableStateOf(false) }
+
     val rootFocus = remember { FocusRequester() }
     val playBtnFocus = remember { FocusRequester() }
-
     val currentLink = session.links.getOrNull(sourceIndex) ?: session.links.first()
 
     val okHttp = remember {
@@ -136,8 +161,9 @@ fun TvPlayerScreen(
     val player = remember(session) {
         ExoPlayer.Builder(context).build().apply {
             playWhenReady = true
-            val audioLangs = TvStore.settings.audioLanguages.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toTypedArray()
-            val subLangs = TvStore.settings.subtitleLanguages.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toTypedArray()
+            playbackParameters = PlaybackParameters(if (session.isLive) 1.0f else settings.playbackSpeed)
+            val audioLangs = settings.audioLanguages.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toTypedArray()
+            val subLangs = settings.subtitleLanguages.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toTypedArray()
             trackSelectionParameters = trackSelectionParameters.buildUpon()
                 .setPreferredAudioLanguages(*audioLangs)
                 .setPreferredTextLanguages(*subLangs)
@@ -145,7 +171,18 @@ fun TvPlayerScreen(
         }
     }
 
-    // Load or switch the active stream source with its exact HTTP headers + external subtitles.
+    LaunchedEffect(speed) {
+        player.playbackParameters = PlaybackParameters(speed)
+    }
+
+    LaunchedEffect(fallbackNotice) {
+        if (fallbackNotice != null) {
+            delay(3_000)
+            fallbackNotice = null
+        }
+    }
+
+    // Load or switch active source with exact headers + external subtitles
     LaunchedEffect(session, sourceIndex) {
         errorMsg = null
         isBuffering = true
@@ -176,10 +213,11 @@ fun TvPlayerScreen(
             .setSubtitleConfigurations(subConfigs)
         currentLink.mimeType?.let { itemBuilder.setMimeType(it) }
 
+        val keepPositionMs = if (posMs > 3_000L && !session.isLive) posMs else (session.resumeFromSec * 1000).toLong()
         player.setMediaSource(factory.createMediaSource(itemBuilder.build()))
         player.prepare()
-        if (sourceIndex == 0 && !session.isLive && session.resumeFromSec > 10.0) {
-            player.seekTo((session.resumeFromSec * 1000.0).toLong())
+        if (!session.isLive && keepPositionMs > 3_000L) {
+            player.seekTo(keepPositionMs)
         }
         player.playWhenReady = true
     }
@@ -192,56 +230,78 @@ fun TvPlayerScreen(
 
             override fun onPlaybackStateChanged(state: Int) {
                 isBuffering = state == Player.STATE_BUFFERING
-                if (state == Player.STATE_ENDED && !session.isLive && TvStore.settings.autoPlayNextEpisode) {
-                    session.nextEpisode?.invoke()
+                if (state == Player.STATE_READY) {
+                    failedCount = 0
+                    val d = player.duration
+                    if (d > 0) durMs = d
+                }
+                if (state == Player.STATE_ENDED && !session.isLive) {
+                    TvStore.setWatched(session.apiName, session.episodeData, true)
+                    if (TvStore.settings.autoPlayNextEpisode && session.nextEpisode != null) {
+                        session.nextEpisode.invoke()
+                    } else {
+                        hudVisible = true
+                    }
                 }
             }
 
-            override fun onTracksChanged(newTracks: Tracks) {
-                tracks = newTracks
+            override fun onTracksChanged(t: Tracks) {
+                tracks = t
             }
 
             override fun onPlayerError(error: PlaybackException) {
                 TvLogger.error("ExoPlayer error on ${currentLink.name}", error)
-                if (sourceIndex + 1 < session.links.size) {
-                    sourceIndex++
+                // Auto-fallback to next source if available!
+                if (session.links.size > 1 && failedCount + 1 < session.links.size) {
+                    failedCount += 1
+                    val nextIdx = (sourceIndex + 1) % session.links.size
+                    fallbackNotice = "Source « ${currentLink.name} » en échec — bascule sur ${session.links[nextIdx].name}…"
+                    sourceIndex = nextIdx
                 } else {
-                    errorMsg = "Erreur de lecture : ${error.localizedMessage ?: error.errorCodeName}"
+                    errorMsg = "Erreur lecture (${error.errorCodeName}) : ${error.cause?.localizedMessage ?: error.localizedMessage ?: "flux illisible"}"
+                    hudVisible = true
                 }
             }
         }
         player.addListener(listener)
         onDispose {
-            val curSec = player.currentPosition / 1000.0
-            val totalSec = player.duration.takeIf { it > 0 }?.div(1000.0) ?: 0.0
-            if (!session.isLive && totalSec > 10.0) {
-                TvStore.updateProgress(session.apiName, session.episodeData, curSec, totalSec)
+            if (!session.isLive && player.duration > 10_000L && player.currentPosition > 5_000L) {
+                TvStore.updateProgress(
+                    session.apiName,
+                    session.episodeData,
+                    player.currentPosition / 1000.0,
+                    player.duration / 1000.0,
+                )
             }
             player.removeListener(listener)
             player.release()
         }
     }
 
-    // Periodic progress polling + HUD auto-hide while playing.
-    LaunchedEffect(player, hudVisible, activePanel, isPlaying) {
-        var idleTicks = 0
+    // Periodic position & progress saver
+    LaunchedEffect(player) {
+        var tick = 0
         while (true) {
+            delay(1_000)
             posMs = player.currentPosition.coerceAtLeast(0L)
-            durMs = player.duration.coerceAtLeast(0L)
-            if (!session.isLive && durMs > 10_000L && posMs > 5_000L && idleTicks % 10 == 0) {
+            val d = player.duration
+            if (d > 0) durMs = d
+            tick++
+            if (!session.isLive && tick % 8 == 0 && durMs > 10_000L && posMs > 5_000L) {
                 TvStore.updateProgress(session.apiName, session.episodeData, posMs / 1000.0, durMs / 1000.0)
             }
-            if (hudVisible && activePanel == TrackPanel.NONE && isPlaying) {
-                idleTicks++
-                if (idleTicks >= 10) hudVisible = false
-            } else {
-                idleTicks = 0
-            }
-            delay(500)
         }
     }
 
-    LaunchedEffect(hudVisible) {
+    // Auto-hide HUD after 5 s of playback
+    LaunchedEffect(hudVisible, isPlaying, activePanel) {
+        if (hudVisible && isPlaying && activePanel == TrackPanel.NONE && errorMsg == null) {
+            delay(5_000)
+            hudVisible = false
+        }
+    }
+
+    LaunchedEffect(hudVisible, activePanel) {
         if (hudVisible && activePanel == TrackPanel.NONE) {
             runCatching { playBtnFocus.requestFocus() }
         } else if (!hudVisible) {
@@ -249,30 +309,16 @@ fun TvPlayerScreen(
         }
     }
 
-    fun collectTracks(type: Int): List<ExoTrackOption> {
-        val list = mutableListOf<ExoTrackOption>()
-        for (group in tracks.groups) {
-            if (group.type != type) continue
-            for (i in 0 until group.length) {
-                if (!group.isTrackSupported(i)) continue
-                val f = group.getTrackFormat(i)
-                val label = listOfNotNull(
-                    f.label?.takeIf { it.isNotBlank() },
-                    f.language?.uppercase()?.takeIf { it.isNotBlank() && it != "UND" },
-                    if (type == C.TRACK_TYPE_AUDIO && f.channelCount > 0) "${f.channelCount}ch" else null,
-                ).distinct().joinToString(" · ").ifBlank { "Piste ${list.size + 1}" }
-                list += ExoTrackOption(label, group, i, group.isTrackSelected(i))
-            }
-        }
-        return list
-    }
-
     BackHandler {
         when {
             activePanel != TrackPanel.NONE -> activePanel = TrackPanel.NONE
+            hudVisible && isPlaying && errorMsg == null -> hudVisible = false
             else -> onClose()
         }
     }
+
+    val remainingSec = if (!session.isLive && durMs > 20_000L) ((durMs - posMs) / 1000L).coerceAtLeast(0L) else Long.MAX_VALUE
+    val showNextCard = !nextCountdownDismissed && session.nextEpisode != null && TvStore.settings.autoPlayNextEpisode && remainingSec in 1L..15L
 
     Box(
         modifier = Modifier
@@ -284,47 +330,62 @@ fun TvPlayerScreen(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
             ) {
-                if (activePanel != TrackPanel.NONE) activePanel = TrackPanel.NONE else hudVisible = !hudVisible
+                if (activePanel != TrackPanel.NONE) activePanel = TrackPanel.NONE
+                else hudVisible = !hudVisible
             }
-            .onPreviewKeyEvent { ev ->
-                if (ev.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
-                when (ev.nativeKeyEvent.keyCode) {
+            .onPreviewKeyEvent { keyEvent ->
+                val native = keyEvent.nativeKeyEvent
+                if (native.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                when (native.keyCode) {
                     KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> {
-                        if (activePanel != TrackPanel.NONE) {
-                            activePanel = TrackPanel.NONE
-                        } else if (hudVisible) {
-                            hudVisible = false
-                        } else {
-                            onClose()
+                        when {
+                            activePanel != TrackPanel.NONE -> activePanel = TrackPanel.NONE
+                            hudVisible && isPlaying && errorMsg == null -> hudVisible = false
+                            else -> onClose()
                         }
                         true
                     }
-                    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_SPACE -> {
+                    KeyEvent.KEYCODE_CHANNEL_UP -> {
+                        if (session.isLive && session.onNextChannel != null) {
+                            session.onNextChannel.invoke()
+                            true
+                        } else false
+                    }
+                    KeyEvent.KEYCODE_CHANNEL_DOWN -> {
+                        if (session.isLive && session.onPrevChannel != null) {
+                            session.onPrevChannel.invoke()
+                            true
+                        } else false
+                    }
+                    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
                         if (player.isPlaying) player.pause() else player.play()
                         hudVisible = true
                         true
                     }
                     KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
                         if (!hudVisible) {
+                            if (player.isPlaying) player.pause() else player.play()
                             hudVisible = true
                             true
                         } else false
                     }
                     KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> {
                         if (!hudVisible && !session.isLive) {
-                            player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L))
+                            val step = if (native.repeatCount > 2) 30_000L else 10_000L
+                            player.seekTo((player.currentPosition - step).coerceAtLeast(0L))
                             hudVisible = true
                             true
                         } else false
                     }
                     KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
                         if (!hudVisible && !session.isLive) {
-                            player.seekTo((player.currentPosition + 10_000L).coerceAtMost(durMs.coerceAtLeast(player.currentPosition)))
+                            val step = if (native.repeatCount > 2) 30_000L else 10_000L
+                            player.seekTo((player.currentPosition + step).coerceAtMost(durMs.coerceAtLeast(player.currentPosition)))
                             hudVisible = true
                             true
                         } else false
                     }
-                    KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
+                    KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_MENU -> {
                         if (!hudVisible) {
                             hudVisible = true
                             true
@@ -334,163 +395,257 @@ fun TvPlayerScreen(
                 }
             },
     ) {
+        // ExoPlayer hardware surface with real-time PC Subtitle Style + Resize mode
         AndroidView(
-            modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
                 PlayerView(ctx).apply {
-                    this.player = player
                     useController = false
-                    keepScreenOn = true
-                    layoutParams = ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                    )
+                    this.player = player
+                    layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                 }
             },
+            update = { view ->
+                view.player = player
+                view.resizeMode = resizeModes[resizeIndex].first
+                view.subtitleView?.let { sv ->
+                    val s = TvStore.settings
+                    val bgAlpha = ((s.subtitleBackground.coerceIn(0, 100) / 100f) * 255).toInt()
+                    val bgArgb = android.graphics.Color.argb(bgAlpha, 0, 0, 0)
+                    val style = CaptionStyleCompat(
+                        Color(s.subtitleColor).toArgb(),
+                        bgArgb,
+                        android.graphics.Color.TRANSPARENT,
+                        CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                        Color(s.subtitleOutlineColor).toArgb(),
+                        if (s.subtitleBold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT,
+                    )
+                    sv.setStyle(style)
+                    sv.setFractionalTextSize((s.subtitleSize / 1000f).coerceIn(0.035f, 0.095f))
+                }
+            },
+            modifier = Modifier.fillMaxSize(),
         )
 
         if (isBuffering && errorMsg == null) {
             CircularProgressIndicator(
-                color = TvColors.Primary,
-                modifier = Modifier.align(Alignment.Center).size(56.dp),
+                color = CsColors.Primary,
+                modifier = Modifier.align(Alignment.Center).size(52.dp),
             )
         }
 
-        errorMsg?.let { err ->
+        fallbackNotice?.let { notice ->
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 24.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(CsColors.SurfaceHigh.copy(alpha = 0.94f))
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+            ) {
+                Text(notice, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            }
+        }
+
+        // Next Episode 10-second countdown overlay (exact Netflix / PC feel)
+        AnimatedVisibility(
+            visible = showNextCard && activePanel == TrackPanel.NONE,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 36.dp, bottom = 152.dp),
+        ) {
             Column(
                 modifier = Modifier
-                    .align(Alignment.Center)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(TvColors.Surface.copy(alpha = 0.94f))
-                    .padding(28.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                    .width(340.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(CsColors.Surface.copy(alpha = 0.95f))
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text(err, color = TvColors.Error, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (session.links.size > 1) {
-                        TvButton("Changer de source", onClick = { activePanel = TrackPanel.SOURCES }, primary = true)
-                    }
-                    TvButton("Retour", onClick = onClose)
+                Text("Épisode suivant dans ${remainingSec} s", color = CsColors.Primary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                session.nextEpisodeTitle?.let {
+                    Text(it, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TvButton("Lire maintenant", whiteHero = true, onClick = { session.nextEpisode?.invoke() }, padding = PaddingValues(horizontal = 14.dp, vertical = 8.dp))
+                    TvButton("Rester", onClick = { nextCountdownDismissed = true }, padding = PaddingValues(horizontal = 14.dp, vertical = 8.dp))
                 }
             }
         }
 
-        // Modern TV OSD overlay
-        AnimatedVisibility(
-            visible = hudVisible && activePanel == TrackPanel.NONE,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.fillMaxSize(),
-        ) {
+        // Error recovery overlay
+        errorMsg?.let { msg ->
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.80f)), contentAlignment = Alignment.Center) {
+                Column(
+                    modifier = Modifier.clip(RoundedCornerShape(16.dp)).background(CsColors.Surface).padding(28.dp).width(560.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text("Lecture impossible", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    Text(msg, color = CsColors.TextMuted, fontSize = 14.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (session.links.size > 1) {
+                            TvButton("Source suivante", primary = true, onClick = {
+                                failedCount = 0
+                                sourceIndex = (sourceIndex + 1) % session.links.size
+                            })
+                        }
+                        TvButton("Réessayer", onClick = {
+                            errorMsg = null
+                            failedCount = 0
+                            player.prepare()
+                            player.play()
+                        })
+                        TvButton("Fermer", onClick = onClose)
+                    }
+                }
+            }
+        }
+
+        // Main D-Pad HUD
+        AnimatedVisibility(visible = hudVisible && errorMsg == null, enter = fadeIn(), exit = fadeOut()) {
             Box(Modifier.fillMaxSize()) {
-                // Top title bar
+                // Top bar: Back + Title + Live EPG pill + Source badge
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .align(Alignment.TopStart)
-                        .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.85f), Color.Transparent)))
-                        .padding(horizontal = 36.dp, vertical = 24.dp),
+                        .align(Alignment.TopCenter)
+                        .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.88f), Color.Transparent)))
+                        .padding(horizontal = 32.dp, vertical = 22.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    TvFocusBox(onClick = onClose, shape = RoundedCornerShape(10.dp)) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Retour", tint = Color.White, modifier = Modifier.padding(10.dp))
+                    TvButton("Retour", onClick = onClose, padding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)) { fg ->
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = fg, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(5.dp))
                     }
                     Column(Modifier.weight(1f)) {
                         Text(session.title, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        val subLine = listOfNotNull(
-                            session.subtitle,
-                            currentLink.name,
-                            if (currentLink.quality > 0) "${currentLink.quality}p" else null,
-                        ).joinToString(" · ")
-                        Text(subLine, fontSize = 14.sp, color = TvColors.TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        val sub = listOfNotNull(session.subtitle, session.liveProgramLabel).joinToString("  •  ")
+                        if (sub.isNotBlank()) {
+                            Text(sub, color = CsColors.TextMuted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                     if (session.isLive) {
-                        Text(
+                        androidx.compose.material3.Text(
                             "● EN DIRECT",
                             color = Color.White,
-                            fontSize = 13.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
-                            modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(TvColors.Error).padding(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(CsColors.Error).padding(horizontal = 10.dp, vertical = 4.dp),
                         )
                     }
+                    androidx.compose.material3.Text(
+                        currentLink.name,
+                        color = CsColors.TextMuted,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.White.copy(alpha = 0.12f))
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
                 }
 
-                // Bottom seekbar & D-Pad action controls
+                // Bottom controls bar
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .align(Alignment.BottomStart)
+                        .align(Alignment.BottomCenter)
                         .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.92f))))
-                        .padding(horizontal = 36.dp, vertical = 26.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                        .padding(horizontal = 32.dp, vertical = 22.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    if (!session.isLive && durMs > 0L) {
-                        val frac = (posMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
-                        Slider(
-                            value = frac,
-                            onValueChange = { target ->
-                                val seekMs = (target * durMs).toLong().coerceIn(0L, durMs)
-                                posMs = seekMs
-                                player.seekTo(seekMs)
-                            },
-                            colors = SliderDefaults.colors(
-                                thumbColor = Color.White,
-                                activeTrackColor = TvColors.Primary,
-                                inactiveTrackColor = Color.White.copy(alpha = 0.25f),
-                            ),
-                            modifier = Modifier.fillMaxWidth().height(28.dp),
-                        )
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(formatClock(posMs), color = Color.White, fontSize = 14.sp)
-                            Text(formatClock(durMs), color = TvColors.TextMuted, fontSize = 14.sp)
+                    if (!session.isLive && durMs > 0) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            androidx.compose.material3.Text(formatMs(posMs), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Slider(
+                                value = (posMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f),
+                                onValueChange = { frac ->
+                                    val target = (frac * durMs).toLong()
+                                    posMs = target
+                                    player.seekTo(target)
+                                },
+                                colors = SliderDefaults.colors(
+                                    thumbColor = Color.White,
+                                    activeTrackColor = CsColors.Primary,
+                                    inactiveTrackColor = Color.White.copy(alpha = 0.25f),
+                                ),
+                                modifier = Modifier.weight(1f),
+                            )
+                            androidx.compose.material3.Text(formatMs(durMs), color = CsColors.TextMuted, fontSize = 13.sp)
                         }
                     }
+
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
+                        if (session.isLive && session.onPrevChannel != null) {
+                            TvButton("Ch. préc.", onClick = { session.onPrevChannel.invoke() }, padding = PaddingValues(horizontal = 14.dp, vertical = 9.dp)) { fg ->
+                                Icon(Icons.Default.SkipPrevious, null, tint = fg, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                            }
+                        }
                         if (!session.isLive) {
-                            TvButton("-10s", onClick = { player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L)) }) {
-                                Icon(Icons.Default.FastRewind, null, tint = Color.White, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
+                            TvButton("-10s", onClick = { player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L)) }, padding = PaddingValues(horizontal = 14.dp, vertical = 9.dp)) { fg ->
+                                Icon(Icons.Default.FastRewind, null, tint = fg, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
                             }
                         }
                         TvButton(
                             label = if (isPlaying) "Pause" else "Lecture",
-                            onClick = { if (player.isPlaying) player.pause() else player.play() },
-                            primary = true,
+                            whiteHero = true,
                             modifier = Modifier.focusRequester(playBtnFocus),
-                        ) {
-                            Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, null, modifier = Modifier.size(20.dp))
-                            Spacer(Modifier.width(6.dp))
+                            onClick = { if (player.isPlaying) player.pause() else player.play() },
+                        ) { fg ->
+                            Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, null, tint = fg, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(5.dp))
                         }
                         if (!session.isLive) {
-                            TvButton("+10s", onClick = { player.seekTo((player.currentPosition + 10_000L).coerceAtMost(durMs.coerceAtLeast(player.currentPosition))) }) {
-                                Icon(Icons.Default.FastForward, null, tint = Color.White, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
+                            TvButton("+10s", onClick = { player.seekTo((player.currentPosition + 10_000L).coerceAtMost(durMs.coerceAtLeast(player.currentPosition))) }, padding = PaddingValues(horizontal = 14.dp, vertical = 9.dp)) { fg ->
+                                Icon(Icons.Default.FastForward, null, tint = fg, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
                             }
                         }
-                        session.nextEpisode?.let { next ->
-                            TvButton("Épisode suivant", onClick = next) {
-                                Icon(Icons.Default.SkipNext, null, tint = Color.White, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
+                        if (session.isLive && session.onNextChannel != null) {
+                            TvButton("Ch. suiv.", onClick = { session.onNextChannel.invoke() }, padding = PaddingValues(horizontal = 14.dp, vertical = 9.dp)) { fg ->
+                                Icon(Icons.Default.SkipNext, null, tint = fg, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
                             }
                         }
+                        if (session.nextEpisode != null) {
+                            TvButton("Ép. suivant", onClick = { session.nextEpisode.invoke() }, padding = PaddingValues(horizontal = 14.dp, vertical = 9.dp)) { fg ->
+                                Icon(Icons.Default.SkipNext, null, tint = fg, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                            }
+                        }
+
                         Spacer(Modifier.weight(1f))
-                        TvButton("Audio", onClick = { activePanel = TrackPanel.AUDIO }) {
-                            Icon(Icons.Default.Audiotrack, null, tint = Color.White, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
+
+                        if (!session.isLive) {
+                            TvButton("${speed}×", onClick = { activePanel = TrackPanel.SPEED }, padding = PaddingValues(horizontal = 12.dp, vertical = 9.dp)) { fg ->
+                                Icon(Icons.Default.Speed, null, tint = fg, modifier = Modifier.size(17.dp))
+                                Spacer(Modifier.width(4.dp))
+                            }
                         }
-                        TvButton("Sous-titres", onClick = { activePanel = TrackPanel.SUBTITLES }) {
-                            Icon(Icons.Default.ClosedCaption, null, tint = Color.White, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
+                        TvButton(resizeModes[resizeIndex].second, onClick = { resizeIndex = (resizeIndex + 1) % resizeModes.size }, padding = PaddingValues(horizontal = 12.dp, vertical = 9.dp)) { fg ->
+                            Icon(Icons.Default.AspectRatio, null, tint = fg, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(4.dp))
+                        }
+                        TvButton("Audio", onClick = { activePanel = TrackPanel.AUDIO }, padding = PaddingValues(horizontal = 12.dp, vertical = 9.dp)) { fg ->
+                            Icon(Icons.Default.Audiotrack, null, tint = fg, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(4.dp))
+                        }
+                        TvButton("Sous-titres", onClick = { activePanel = TrackPanel.SUBTITLES }, padding = PaddingValues(horizontal = 12.dp, vertical = 9.dp)) { fg ->
+                            Icon(Icons.Default.ClosedCaption, null, tint = fg, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(4.dp))
                         }
                         if (session.links.size > 1) {
-                            TvButton("Sources (${session.links.size})", onClick = { activePanel = TrackPanel.SOURCES }) {
-                                Icon(Icons.Default.Settings, null, tint = Color.White, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
+                            TvButton("Sources (${session.links.size})", onClick = { activePanel = TrackPanel.SOURCES }, padding = PaddingValues(horizontal = 12.dp, vertical = 9.dp)) { fg ->
+                                Icon(Icons.Default.Settings, null, tint = fg, modifier = Modifier.size(17.dp))
+                                Spacer(Modifier.width(4.dp))
                             }
                         }
                     }
@@ -498,91 +653,97 @@ fun TvPlayerScreen(
             }
         }
 
-        // Slide-over Audio / Subtitles / Sources selector panel
+        // Right slide-over panels (Sources, Audio, Subtitles, Speed)
         if (activePanel != TrackPanel.NONE) {
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
-                    .padding(32.dp)
+                    .padding(24.dp)
                     .width(420.dp)
                     .clip(RoundedCornerShape(16.dp))
-                    .background(TvColors.Surface.copy(alpha = 0.96f))
-                    .padding(22.dp),
+                    .background(CsColors.Surface.copy(alpha = 0.97f))
+                    .padding(20.dp),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    val heading = when (activePanel) {
-                        TrackPanel.SOURCES -> "Sources (${session.links.size})"
+                    val panelTitle = when (activePanel) {
+                        TrackPanel.SOURCES -> "Sources vidéo (${session.links.size})"
                         TrackPanel.AUDIO -> "Pistes audio"
                         TrackPanel.SUBTITLES -> "Sous-titres"
+                        TrackPanel.SPEED -> "Vitesse de lecture"
                         TrackPanel.NONE -> ""
                     }
-                    Text(heading, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(panelTitle, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White, modifier = Modifier.weight(1f))
+                        TvButton("Fermer", onClick = { activePanel = TrackPanel.NONE }, padding = PaddingValues(horizontal = 12.dp, vertical = 6.dp))
+                    }
 
                     when (activePanel) {
                         TrackPanel.SOURCES -> {
-                            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.height(340.dp)) {
+                            LazyColumn(Modifier.height(340.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 itemsIndexed(session.links) { idx, link ->
                                     val selected = idx == sourceIndex
                                     TvFocusBox(
                                         onClick = {
+                                            failedCount = 0
                                             sourceIndex = idx
+                                            TvStore.setPreferredSource(session.apiName, session.itemUrl, link.name)
                                             activePanel = TrackPanel.NONE
                                         },
-                                        containerColor = if (selected) TvColors.Primary.copy(alpha = 0.35f) else TvColors.SurfaceHigh,
+                                        containerColor = if (selected) CsColors.Primary.copy(alpha = 0.35f) else CsColors.SurfaceHigh,
                                         modifier = Modifier.fillMaxWidth(),
                                         contentAlignment = Alignment.CenterStart,
                                     ) {
-                                        Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            Text(
-                                                (if (selected) "✓ " else "") + link.name,
-                                                color = Color.White,
-                                                fontSize = 15.sp,
-                                                modifier = Modifier.weight(1f),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            if (link.quality > 0) {
-                                                Text("${link.quality}p", color = TvColors.PrimarySoft, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                            }
+                                        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            androidx.compose.material3.Text(link.name, color = Color.White, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            if (link.quality > 0) androidx.compose.material3.Text("${link.quality}p", color = CsColors.Primary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                                         }
                                     }
                                 }
                             }
                         }
+
+                        TrackPanel.SPEED -> {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                speedOptions.forEach { spd ->
+                                    TvButton("${spd}×", primary = speed == spd, modifier = Modifier.fillMaxWidth(), onClick = {
+                                        speed = spd
+                                        activePanel = TrackPanel.NONE
+                                    })
+                                }
+                            }
+                        }
+
                         TrackPanel.AUDIO -> {
-                            val opts = collectTracks(C.TRACK_TYPE_AUDIO)
+                            val opts = remember(tracks) { extractTrackOptions(tracks, C.TRACK_TYPE_AUDIO) }
                             if (opts.isEmpty()) {
-                                Text("Une seule piste audio disponible.", color = TvColors.TextMuted)
+                                Text("Une seule piste audio détectée.", color = CsColors.TextMuted)
                             } else {
-                                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.height(320.dp)) {
+                                LazyColumn(Modifier.height(320.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     itemsIndexed(opts) { _, opt ->
                                         TvFocusBox(
                                             onClick = {
                                                 opt.group?.let { g ->
                                                     player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
-                                                        .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, opt.trackIndex))
+                                                        .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, listOf(opt.trackIndex)))
                                                         .build()
                                                 }
                                                 activePanel = TrackPanel.NONE
                                             },
-                                            containerColor = if (opt.selected) TvColors.Primary.copy(alpha = 0.35f) else TvColors.SurfaceHigh,
+                                            containerColor = if (opt.selected) CsColors.Primary.copy(alpha = 0.35f) else CsColors.SurfaceHigh,
                                             modifier = Modifier.fillMaxWidth(),
                                             contentAlignment = Alignment.CenterStart,
                                         ) {
-                                            Text(
-                                                (if (opt.selected) "✓ " else "") + opt.label,
-                                                color = Color.White,
-                                                fontSize = 15.sp,
-                                                modifier = Modifier.padding(14.dp),
-                                            )
+                                            androidx.compose.material3.Text(opt.label, color = Color.White, modifier = Modifier.padding(14.dp))
                                         }
                                     }
                                 }
                             }
                         }
+
                         TrackPanel.SUBTITLES -> {
-                            val opts = collectTracks(C.TRACK_TYPE_TEXT)
-                            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.height(320.dp)) {
+                            val opts = remember(tracks) { extractTrackOptions(tracks, C.TRACK_TYPE_TEXT) }
+                            val disabled = player.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
+                            LazyColumn(Modifier.height(320.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 item {
                                     TvFocusBox(
                                         onClick = {
@@ -591,10 +752,11 @@ fun TvPlayerScreen(
                                                 .build()
                                             activePanel = TrackPanel.NONE
                                         },
+                                        containerColor = if (disabled) CsColors.Primary.copy(alpha = 0.35f) else CsColors.SurfaceHigh,
                                         modifier = Modifier.fillMaxWidth(),
                                         contentAlignment = Alignment.CenterStart,
                                     ) {
-                                        Text("Désactiver les sous-titres", color = Color.White, fontSize = 15.sp, modifier = Modifier.padding(14.dp))
+                                        Text("Désactivés", color = Color.White, modifier = Modifier.padding(14.dp))
                                     }
                                 }
                                 itemsIndexed(opts) { _, opt ->
@@ -603,39 +765,53 @@ fun TvPlayerScreen(
                                             opt.group?.let { g ->
                                                 player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
                                                     .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                                                    .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, opt.trackIndex))
+                                                    .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, listOf(opt.trackIndex)))
                                                     .build()
                                             }
                                             activePanel = TrackPanel.NONE
                                         },
-                                        containerColor = if (opt.selected) TvColors.Primary.copy(alpha = 0.35f) else TvColors.SurfaceHigh,
+                                        containerColor = if (!disabled && opt.selected) CsColors.Primary.copy(alpha = 0.35f) else CsColors.SurfaceHigh,
                                         modifier = Modifier.fillMaxWidth(),
                                         contentAlignment = Alignment.CenterStart,
                                     ) {
-                                        Text(
-                                            (if (opt.selected) "✓ " else "") + opt.label,
-                                            color = Color.White,
-                                            fontSize = 15.sp,
-                                            modifier = Modifier.padding(14.dp),
-                                        )
+                                        androidx.compose.material3.Text(opt.label, color = Color.White, modifier = Modifier.padding(14.dp))
                                     }
                                 }
                             }
                         }
+
                         TrackPanel.NONE -> Unit
                     }
-
-                    TvButton("Fermer", onClick = { activePanel = TrackPanel.NONE }, padding = PaddingValues(horizontal = 18.dp, vertical = 10.dp))
                 }
             }
         }
     }
 }
 
-private fun formatClock(ms: Long): String {
+@OptIn(UnstableApi::class)
+private fun extractTrackOptions(tracks: Tracks, trackType: Int): List<ExoTrackOption> {
+    val out = mutableListOf<ExoTrackOption>()
+    for (group in tracks.groups) {
+        if (group.type != trackType) continue
+        for (i in 0 until group.length) {
+            if (!group.isTrackSupported(i)) continue
+            val fmt = group.getTrackFormat(i)
+            val parts = listOfNotNull(
+                fmt.label?.takeIf { it.isNotBlank() },
+                fmt.language?.takeIf { it.isNotBlank() && it != "und" }?.uppercase(),
+                fmt.channelCount.takeIf { it > 0 && trackType == C.TRACK_TYPE_AUDIO }?.let { "${it}ch" },
+            )
+            val label = parts.joinToString(" · ").ifBlank { "Piste ${out.size + 1}" }
+            out += ExoTrackOption(label, group, i, group.isTrackSelected(i))
+        }
+    }
+    return out
+}
+
+private fun formatMs(ms: Long): String {
     val total = (ms / 1000L).coerceAtLeast(0L)
-    val h = total / 3600L
-    val m = (total % 3600L) / 60L
-    val s = total % 60L
-    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+    val h = total / 3600
+    val m = (total % 3600) / 60
+    val s = total % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
 }

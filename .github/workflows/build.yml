@@ -363,8 +363,7 @@ jobs:
           mkdir -p ../dist
           v="${{ steps.version.outputs.version }}"
           cp app/build/outputs/apk/release/app-release.apk "../dist/MonCloudi-$v-android-tv.apk"
-          cp app/build/outputs/apk/release/app-release.apk "../dist/MonCloudi-$v-android.apk"
-          # Fixed evergreen filename so AFTVnews Downloader short code always fetches the latest release!
+          # Fixed evergreen filename so AFTVnews Downloader short code (6457919) always fetches the latest TV release!
           cp app/build/outputs/apk/release/app-release.apk "../dist/MonCloudi-android-tv.apk"
           ls -lh ../dist
 
@@ -373,54 +372,8 @@ jobs:
           name: MonCloudi-android-tv
           path: dist/*
 
-  ios:
-    runs-on: macos-15-intel
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Read version
-        id: version
-        run: echo "version=$(sed -n 's/^version = "\(.*\)"/\1/p' build.gradle.kts)" >> "$GITHUB_OUTPUT"
-
-      - name: Install XcodeGen
-        run: brew install xcodegen
-
-      - name: Build unsigned iOS IPA (with MobileVLCKit universal engine)
-        run: |
-          v="${{ steps.version.outputs.version }}"
-          cd ios
-          sed -i '' "s/MARKETING_VERSION: \".*\"/MARKETING_VERSION: \"$v\"/" project.yml
-          xcodegen generate
-          xcodebuild \
-            -project MonCloudi.xcodeproj \
-            -scheme MonCloudi \
-            -resolvePackageDependencies \
-            -clonedSourcePackagesDirPath build/SourcePackages
-          xcodebuild \
-            -project MonCloudi.xcodeproj \
-            -scheme MonCloudi \
-            -configuration Release \
-            -sdk iphoneos \
-            -derivedDataPath build \
-            -clonedSourcePackagesDirPath build/SourcePackages \
-            ARCHS=arm64 \
-            ONLY_ACTIVE_ARCH=NO \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            build
-          mkdir -p Payload ../dist
-          cp -R build/Build/Products/Release-iphoneos/MonCloudi.app Payload/
-          zip -qry "../dist/MonCloudi-$v-ios.ipa" Payload
-          ls -lh ../dist
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: MonCloudi-ios
-          path: dist/*
-
   release:
-    needs: [ windows, linux, macos, android-tv, ios ]
+    needs: [ windows, linux, macos, android-tv ]
     # The ARM Windows and Intel Mac builds are optional: the files below are checked instead.
     if: always() && !cancelled() && github.ref == 'refs/heads/main' && inputs.test_signing != true
     runs-on: ubuntu-latest
@@ -471,12 +424,8 @@ jobs:
           puis installez mpv (\`brew install mpv\`). L'application n'est pas notariée par Apple :
           au premier lancement, clic droit sur MonCloudi → « Ouvrir ».
 
-          **Android / Android TV :** téléchargez \`MonCloudi-${v}-android.apk\` (smartphones & tablettes) ou \`MonCloudi-${v}-android-tv.apk\` / \`MonCloudi-android-tv.apk\` (Android TV, Google TV, Fire TV — via clé USB, l'application Downloader d'AFTVnews ou \`adb install\`).
-          Interface adaptative téléphone + télécommande TV (D-Pad), ExoPlayer, extensions CloudStream \`.cs3\` natives, Stremio, IPTV et 32 avatars de profil.
-
-          **iOS (iPhone / iPad) :** téléchargez \`MonCloudi-${v}-ios.ipa\` et installez-le via
-          **AltStore**, **SideStore**, **Sideloadly** ou **TrollStore** (IPA non signé).
-          Version complète embarquant le lecteur universel **MobileVLCKit** (MKV, MPEG-TS, HLS, MP4, sous-titres ASS/SRT, multi-audio) + mode AirPlay/PiP \`AVPlayer\`, Stremio, IPTV (Xtream/M3U + EPG), profils 32 avatars et fiches acteurs.
+          **Android TV / Google TV / Fire TV :** tapez le code **Downloader** \`6457919\` (\`aftv.news/6457919\`) ou téléchargez \`MonCloudi-${v}-android-tv.apk\` / \`MonCloudi-android-tv.apk\` (clé USB ou \`adb install\`).
+          Interface 100 % identique à la version PC optimisée pour télécommande (D-Pad), ExoPlayer, extensions CloudStream \`.cs3\` natives, Stremio, IPTV + Guide TV EPG, profils 32 avatars, 6 thèmes, 7 langues et mise à jour intégrée.
 
           Les versions suivantes s'installent depuis l'application (Paramètres → Mises à jour et Sauvegarde).
           Le moteur torrent et le lecteur de bandes-annonces se téléchargent la première fois qu'on s'en sert.

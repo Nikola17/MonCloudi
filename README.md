@@ -5,11 +5,11 @@
 # MonCloudi
 
 **Votre lecteur multimédia tout-en-un pour Films, Séries, Animés et TV en direct**  
-*Disponible sur Windows, macOS, Linux, Android, Android TV / Fire TV et iPhone / iPad*
+*Disponible sur Windows, macOS, Linux et Android TV / Google TV / Fire TV — interface identique sur tous vos écrans*
 
 [![Dernière version](https://img.shields.io/github/v/release/Nikola17/MonCloudi?style=for-the-badge&color=3D50FA&label=Derni%C3%A8re%20version)](https://github.com/Nikola17/MonCloudi/releases/latest)
 [![Licence](https://img.shields.io/badge/Licence-GPL--3.0-22C55E?style=for-the-badge)](https://github.com/Nikola17/MonCloudi/blob/main/LICENSE)
-[![Plateformes](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20TV%20%7C%20iOS-1F2232?style=for-the-badge)](https://github.com/Nikola17/MonCloudi/releases/latest)
+[![Plateformes](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20TV-1F2232?style=for-the-badge)](https://github.com/Nikola17/MonCloudi/releases/latest)
 
 ### [⬇️ Télécharger la dernière version](https://github.com/Nikola17/MonCloudi/releases/latest)
 
@@ -35,9 +35,9 @@
 
 ### Ce que propose MonCloudi
 - **Profils style Netflix (32 avatars illustrés)** : chaque membre de la famille a son profil, ses favoris, son historique, sa reprise de lecture et son contrôle parental (profil enfant + code PIN).
-- **Lecteur vidéo intégré tout format** : `mpv` sur PC, **ExoPlayer** sur Android / Android TV et **MobileVLCKit** sur iOS (MKV, MP4, HLS, MPEG-TS, pistes audio multiples, sous-titres SRT/VTT/ASS, reprise automatique).
+- **Lecteur vidéo intégré tout format** : `mpv` sur PC et **ExoPlayer (Media3)** sur Android TV (MKV, MP4, HLS, MPEG-TS, pistes audio multiples, sous-titres SRT/VTT/ASS personnalisables, reprise automatique).
 - **Fiches riches & Acteurs** : photos des acteurs et filmographie récente cliquable **sans aucune configuration** (aucune clé API requise).
-- **Compatibilité multi-sources** : extensions **CloudStream** (`.cs3` sur PC & Android/TV), addons **Stremio** et abonnements **IPTV** (Xtream Codes + playlists M3U + Guide TV).
+- **Compatibilité multi-sources** : extensions **CloudStream** (`.cs3`), addons **Stremio** et abonnements **IPTV** (Xtream Codes + playlists M3U + Guide TV EPG) dans la même interface moderne façon Netflix / HBO / Prime.
 - **100 % gratuit, sans pub et sans compte obligatoire** : toutes vos données restent sur votre appareil.
 
 ---
@@ -47,8 +47,6 @@
 | Appareil | Fichier ou méthode | Lien rapide |
 |---|---|---|
 | **📺 Android TV / Google TV / Fire TV** | Code **Downloader** : **`6457919`** | [Télécharger l'APK TV](https://github.com/Nikola17/MonCloudi/releases/latest/download/MonCloudi-android-tv.apk) |
-| **📱 Smartphone & Tablette Android** | `MonCloudi-x.y.z-android.apk` | [Page Releases](https://github.com/Nikola17/MonCloudi/releases/latest) |
-| **🍏 iPhone & iPad (iOS 16+)** | `MonCloudi-x.y.z-ios.ipa` *(sideload)* | [Page Releases](https://github.com/Nikola17/MonCloudi/releases/latest) |
 | **💻 Windows 10 / 11** | `MonCloudi-x.y.z-setup.exe` *(ou `.zip` portable)* | [Page Releases](https://github.com/Nikola17/MonCloudi/releases/latest) |
 | **🍎 macOS (Apple Silicon & Intel)** | `MonCloudi-x.y.z-macos-arm64.dmg` ou `-x64.dmg` | [Page Releases](https://github.com/Nikola17/MonCloudi/releases/latest) |
 | **🐧 Linux (64 bits)** | `.deb`, `.rpm`, `.AppImage` ou `.tar.xz` | [Page Releases](https://github.com/Nikola17/MonCloudi/releases/latest) |
@@ -79,59 +77,7 @@ Vous n'avez rien à copier sur clé USB : un simple code suffit grâce à l'appl
 
 ---
 
-### 📱 Smartphone & Tablette Android (installer un fichier APK)
 
-1. Depuis votre téléphone, ouvrez la page **[Releases](https://github.com/Nikola17/MonCloudi/releases/latest)** et téléchargez **`MonCloudi-x.y.z-android.apk`**.
-2. Ouvrez le fichier téléchargé (dans votre barre de notifications ou dans l'application *Mes fichiers / Téléchargements*).
-3. **Si Android bloque l'installation (Sources inconnues)** :
-   - Un message affiche *« Pour votre sécurité, votre téléphone n'est pas autorisé à installer des applis inconnues »*.
-   - Appuyez sur **Paramètres**.
-   - Activez l'interrupteur **Autoriser depuis cette source**.
-   - Revenez en arrière et appuyez sur **Installer**.
-4. Lancez **MonCloudi** !
-
----
-
-### 🍏 iPhone & iPad (installer le fichier `.ipa` par Sideload)
-
-MonCloudi n'est pas sur l'App Store d'Apple : il s'installe facilement via un fichier **`.ipa`** (une opération appelée *sideloading*, totalement sûre et gratuite).  
-Téléchargez d'abord **`MonCloudi-x.y.z-ios.ipa`** sur la page **[Releases](https://github.com/Nikola17/MonCloudi/releases/latest)**, puis choisissez **une** des méthodes ci-dessous :
-
-<details open>
-<summary><b>Méthode 1 — Sideloadly (la plus simple, avec un PC Windows ou Mac)</b></summary>
-
-1. Installez **[Sideloadly](https://sideloadly.io/)** sur votre ordinateur (Windows ou macOS). *(Sur Windows, installez aussi iTunes et iCloud depuis le site d'Apple, pas le Microsoft Store.)*
-2. Branchez votre iPhone ou iPad en USB et déverrouillez-le (*Faire confiance à cet ordinateur*).
-3. Ouvrez **Sideloadly**, glissez-déposez le fichier **`MonCloudi-x.y.z-ios.ipa`** dans la fenêtre.
-4. Entrez votre **identifiant Apple** (compte Apple gratuit) et cliquez sur **Start**.
-5. Une fois terminé, sur votre iPhone/iPad :
-   - Allez dans **Réglages → Général → VPN et gestion de l'appareil** → appuyez sur votre adresse Apple → **Faire confiance**.
-   - Si iOS demande le Mode Développeur : **Réglages → Confidentialité et sécurité → Mode développeur → Activer** (l'iPhone redémarre).
-6. Ouvrez **MonCloudi** ! *(Avec un compte Apple gratuit, pensez à re-cliquer « Start » dans Sideloadly une fois tous les 7 jours, ou utilisez AltStore/SideStore pour le faire automatiquement.)*
-
-</details>
-
-<details>
-<summary><b>Méthode 2 — AltStore ou SideStore (renouvellement automatique en Wi-Fi)</b></summary>
-
-1. Installez **[AltStore](https://altstore.io/)** ou **[SideStore](https://sidestore.io/)** sur votre iPhone/iPad.
-2. Téléchargez **`MonCloudi-x.y.z-ios.ipa`** dans Safari sur votre iPhone.
-3. Ouvrez AltStore / SideStore → onglet **My Apps** → bouton **`+`** en haut à gauche → sélectionnez le fichier `.ipa`.
-4. L'application s'installe et peut se rafraîchir automatiquement avant les 7 jours.
-
-</details>
-
-<details>
-<summary><b>Méthode 3 — TrollStore (installation permanente sur iOS compatible)</b></summary>
-
-Si votre iPhone/iPad dispose de **TrollStore**, téléchargez simplement `MonCloudi-x.y.z-ios.ipa`, touchez **Partager → TrollStore** : l'application est installée de façon permanente sans jamais expirer.
-
-</details>
-
-> [!NOTE]
-> **À savoir sur iOS :** la version iPhone/iPad embarque le lecteur universel **MobileVLCKit** (lit MKV, MP4, HLS, MPEG-TS, sous-titres ASS/SRT) ainsi qu'un mode **AVPlayer** (AirPlay & Picture-in-Picture). En raison des règles techniques d'Apple qui interdisent le bytecode Android sur iOS, les extensions `.cs3` ne fonctionnent que sur PC et Android — sur iOS, utilisez les **addons Stremio** et l'**IPTV**.
-
----
 
 ### 💻 Windows 10 & 11
 
@@ -180,23 +126,23 @@ Si votre iPhone/iPad dispose de **TrollStore**, téléchargez simplement `MonClo
 
 | Langue | Type de source | Site communautaire *(externe à MonCloudi)* | Appareils compatibles |
 |---|---|---|---|
-| 🇫🇷 **Français** | Addons **Stremio** FR | [stremiofr.me](https://stremiofr.me/) | PC, Android, Android TV, iOS |
-| 🇫🇷 **Français** & 🌍 **Multi** | Dépôts **CloudStream** (`.cs3`) | [cloudstreamrepo.com](https://cloudstreamrepo.com/) | PC, Android, Android TV |
-| 🌍 **International / Toutes langues** | Liste wiki **CloudStream** classée par langue | [cloudstream.miraheze.org/wiki/List_of_extensions](https://cloudstream.miraheze.org/wiki/List_of_extensions) | PC, Android, Android TV |
-| 🌍 **International / Toutes langues** | Catalogue **Stremio** mondial | [stremio-addons.net](https://stremio-addons.net/) | PC, Android, Android TV, iOS |
+| 🇫🇷 **Français** | Addons **Stremio** FR | [stremiofr.me](https://stremiofr.me/) | PC, Android TV |
+| 🇫🇷 **Français** & 🌍 **Multi** | Dépôts **CloudStream** (`.cs3`) | [cloudstreamrepo.com](https://cloudstreamrepo.com/) | PC, Android TV |
+| 🌍 **International / Toutes langues** | Liste wiki **CloudStream** classée par langue | [cloudstream.miraheze.org/wiki/List_of_extensions](https://cloudstream.miraheze.org/wiki/List_of_extensions) | PC, Android TV |
+| 🌍 **International / Toutes langues** | Catalogue **Stremio** mondial | [stremio-addons.net](https://stremio-addons.net/) | PC, Android TV |
 
 ### Étape 2 — Les ajouter dans MonCloudi (30 secondes)
 
-- **Pour une extension CloudStream (PC, Android & Android TV)** :
+- **Pour une extension CloudStream (PC & Android TV)** :
   1. Ouvrez l'onglet **Addons** → section **CloudStream**.
   2. Cliquez sur **Ajouter un dépôt**.
   3. Collez le lien du dépôt (`repo.json`, `cloudstreamrepo://…` ou son **code court**) puis validez.
   4. Cliquez sur **Installer** en face des extensions qui vous intéressent.
-- **Pour un addon Stremio (PC, Android, Android TV & iOS)** :
+- **Pour un addon Stremio (PC & Android TV)** :
   1. Sur un site externe Stremio, copiez le lien de l'addon se terminant par **`manifest.json`** (ou `stremio://…`).
   2. Dans MonCloudi, ouvrez **Addons → Stremio → Ajouter un addon**.
   3. Collez le lien et validez : les catalogues et sources apparaissent immédiatement.
-- **Pour un compte IPTV (PC, Android, Android TV & iOS)** :
+- **Pour un compte IPTV (PC & Android TV)** :
   1. Ouvrez **Addons → IPTV → Ajouter un compte**.
   2. Choisissez **Xtream Codes** (serveur + identifiant + mot de passe) ou **Playlist M3U** (lien `.m3u`) et enregistrez.
 

@@ -45,6 +45,7 @@ data class IptvChannel(
     val type: TvType,
     val streamId: String? = null,
     val containerExt: String? = null,
+    val epgId: String? = null,
 )
 
 data class EpgProgram(
@@ -55,14 +56,21 @@ data class EpgProgram(
 )
 
 class IptvProvider(val account: IptvAccount) : MainAPI() {
-    override var name = account.name.ifBlank { "IPTV" }
+    override var name = "IPTV · ${account.name.ifBlank { "IPTV" }}"
     override var mainUrl = account.url.trimEnd('/')
     override var lang = "fr"
     override val hasMainPage = true
-    override val supportedTypes = setOf(TvType.Live, TvType.Movie, TvType.TvSeries)
+    override val supportedTypes = buildSet {
+        if (account.showLive) add(TvType.Live)
+        if (account.showMovies) add(TvType.Movie)
+        if (account.showSeries) add(TvType.TvSeries)
+    }.ifEmpty { setOf(TvType.Live) }
 
     private val loadMutex = Mutex()
     @Volatile private var allItems: List<IptvChannel>? = null
+    @Volatile private var m3uGuideUrl: String? = null
+
+    val guide = EpgStore(account.id.ifBlank { Integer.toHexString(account.url.hashCode()) })
 
     private val nsfwWords = listOf("xxx", "adult", "18+", "+18", "porn", "erotic", "hentai", "for adults")
 
@@ -85,6 +93,15 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
         return "$mainUrl/player_api.php?username=$u&password=$p&action=$action$extra"
     }
 
+    private fun epgFeedUrl(): String? = when (account.type) {
+        IptvType.XTREAM -> {
+            val u = URLEncoder.encode(account.username, "UTF-8")
+            val p = URLEncoder.encode(account.password, "UTF-8")
+            "$mainUrl/xmltv.php?username=$u&password=$p"
+        }
+        IptvType.M3U -> m3uGuideUrl
+    }
+
     suspend fun ensureLoaded(): List<IptvChannel> {
         allItems?.let { return it }
         return loadMutex.withLock {
@@ -100,6 +117,17 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
 
     suspend fun liveChannels(): List<IptvChannel> =
         ensureLoaded().filter { it.type == TvType.Live && !isHidden("${it.group} ${it.name}") }
+
+    /** Full XMLTV guide map keyed by lowercase channel epgId (matches Desktop `IptvProvider.loadGuide()`). */
+    suspend fun loadGuide(): Map<String, List<TvProgramme>> {
+        ensureLoaded()
+        return guide.ensure(epgFeedUrl(), headersMap())
+    }
+
+    fun programmesFor(channel: IptvChannel, map: Map<String, List<TvProgramme>>): List<TvProgramme> {
+        channel.epgId?.lowercase()?.let { id -> map[id]?.let { return it } }
+        return map[channel.name.lowercase()] ?: emptyList()
+    }
 
     suspend fun shortEpg(streamId: String): List<EpgProgram> = withContext(Dispatchers.IO) {
         if (account.type != IptvType.XTREAM) return@withContext emptyList()
@@ -145,6 +173,7 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
                 val title = n.path("name").asText().takeIf { it.isNotBlank() } ?: return@forEach
                 val group = cats[n.path("category_id").asText()] ?: "TV en direct"
                 val logo = n.path("stream_icon").asText().takeIf { it.startsWith("http") }
+                val epgId = n.path("epg_channel_id").asText().takeIf { it.isNotBlank() }
                 result += IptvChannel(
                     id = "live:$id",
                     name = title,
@@ -153,6 +182,7 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
                     streamUrl = "$mainUrl/live/$u/$p/$id.m3u8",
                     type = TvType.Live,
                     streamId = id,
+                    epgId = epgId,
                 )
             }
         }
@@ -209,16 +239,22 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
         if (res.code !in 200..299) return emptyList()
         val logoRx = Regex("""tvg-logo="([^"]+)"""")
         val groupRx = Regex("""group-title="([^"]+)"""")
+        val idRx = Regex("""tvg-id="([^"]+)"""")
+        val epgHeaderRx = Regex("""(?:url-tvg|x-tvg-url)="([^"]+)"""")
         var curName = ""
         var curGroup = "TV en direct"
         var curLogo: String? = null
+        var curEpgId: String? = null
         var idx = 0
         BufferedReader(InputStreamReader(res.body.byteStream(), Charsets.UTF_8)).use { reader ->
             while (true) {
                 val line = reader.readLine()?.trim() ?: break
-                if (line.startsWith("#EXTINF")) {
+                if (line.startsWith("#EXTM3U")) {
+                    m3uGuideUrl = epgHeaderRx.find(line)?.groupValues?.getOrNull(1)?.split(',')?.firstOrNull()?.trim()?.takeIf { it.startsWith("http") }
+                } else if (line.startsWith("#EXTINF")) {
                     curLogo = logoRx.find(line)?.groupValues?.getOrNull(1)?.takeIf { it.startsWith("http") }
                     curGroup = groupRx.find(line)?.groupValues?.getOrNull(1)?.ifBlank { "TV en direct" } ?: "TV en direct"
+                    curEpgId = idRx.find(line)?.groupValues?.getOrNull(1)?.ifBlank { null }
                     curName = line.substringAfterLast(",", "").trim()
                 } else if (line.startsWith("http")) {
                     val tvType = when {
@@ -237,9 +273,11 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
                             logo = curLogo,
                             streamUrl = line,
                             type = tvType,
+                            epgId = curEpgId,
                         )
                     }
                     curName = ""
+                    curEpgId = null
                 }
             }
         }
@@ -258,9 +296,9 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         val visible = ensureLoaded().filterNot { isHidden("${it.group} ${it.name}") }
         val lists = visible.groupBy { it.group }.entries
-            .take(10)
+            .take(16)
             .map { (group, channels) ->
-                HomePageList(group, channels.take(25).map(::toSearchResponse))
+                HomePageList(group, channels.take(30).map(::toSearchResponse), channels.all { it.type == TvType.Live })
             }
         return newHomePageResponse(lists, false)
     }
@@ -282,8 +320,9 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
         val ch = ensureLoaded().firstOrNull { it.id == id } ?: return null
         return when (ch.type) {
             TvType.Live -> {
-                val epg = ch.streamId?.let { shortEpg(it) }.orEmpty()
-                val nowText = epg.firstOrNull()?.let { "En cours : ${it.title}" + (it.description?.let { d -> "\n$d" } ?: "") }
+                val nowProg = guide.currentProgramme(ch.epgId ?: ch.name)
+                val nowText = nowProg?.let { "En cours : ${it.title}" + (it.description?.let { d -> "\n$d" } ?: "") }
+                    ?: ch.streamId?.let { shortEpg(it).firstOrNull() }?.let { "En cours : ${it.title}" + (it.description?.let { d -> "\n$d" } ?: "") }
                 newLiveStreamLoadResponse(ch.name, url, ch.streamUrl) {
                     posterUrl = ch.logo
                     backgroundPosterUrl = ch.logo
@@ -371,7 +410,6 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
                 this.headers = headersMap()
             },
         )
-        // For Xtream live HLS, also offer raw MPEG-TS fallback (.ts) in case HLS isn't enabled on the server.
         if (account.type == IptvType.XTREAM && data.endsWith(".m3u8")) {
             val tsUrl = data.removeSuffix(".m3u8") + ".ts"
             callback(
@@ -381,5 +419,16 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
             )
         }
         return true
+    }
+
+    companion object {
+        suspend fun test(account: IptvAccount): String {
+            val provider = IptvProvider(account)
+            val items = provider.ensureLoaded()
+            val lives = items.count { it.type == TvType.Live }
+            val movies = items.count { it.type == TvType.Movie }
+            val series = items.count { it.type == TvType.TvSeries }
+            return "$lives chaînes, $movies films, $series séries"
+        }
     }
 }

@@ -5,11 +5,11 @@
 # MonCloudi
 
 **Your all-in-one media player for Movies, TV Shows, Anime & Live TV**  
-*Available on Windows, macOS, Linux, Android, Android TV / Fire TV, and iPhone / iPad*
+*Available on Windows, macOS, Linux, and Android TV / Google TV / Fire TV — identical PC experience on every screen*
 
 [![Latest Release](https://img.shields.io/github/v/release/Nikola17/MonCloudi?style=for-the-badge&color=3D50FA&label=Latest%20Release)](https://github.com/Nikola17/MonCloudi/releases/latest)
 [![License](https://img.shields.io/badge/License-GPL--3.0-22C55E?style=for-the-badge)](https://github.com/Nikola17/MonCloudi)
-[![Platforms](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20TV%20%7C%20iOS-1F2232?style=for-the-badge)](https://github.com/Nikola17/MonCloudi/releases/latest)
+[![Platforms](https://img.shields.io/badge/Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20TV-1F2232?style=for-the-badge)](https://github.com/Nikola17/MonCloudi/releases/latest)
 
 ### [⬇️ Download Latest Release](https://github.com/Nikola17/MonCloudi/releases/latest)
 
@@ -35,9 +35,9 @@
 
 ### Key Features
 - **Netflix-style Profiles (32 illustrated avatars)**: every family member gets their own favorites, watch history, resume positions, and parental controls (Kids profile + PIN lock).
-- **All-format built-in player**: `mpv` on Desktop, **ExoPlayer** on Android / Android TV, and **MobileVLCKit** on iOS (MKV, MP4, HLS, MPEG-TS, multi-audio, SRT/VTT/ASS subtitles, auto-resume).
+- **All-format built-in player**: `mpv` on Desktop and **ExoPlayer (Media3)** on Android TV (MKV, MP4, HLS, MPEG-TS, multi-audio, customizable SRT/VTT/ASS subtitles, auto-resume).
 - **Rich Details & Cast Photos**: actor portraits and clickable latest filmography **out of the box** (no API key required).
-- **Multi-source support**: **CloudStream** extensions (`.cs3` on Desktop & Android/TV), **Stremio** addons, and **IPTV** accounts (Xtream Codes + M3U + EPG TV Guide).
+- **Multi-source support**: **CloudStream** extensions (`.cs3`), **Stremio** addons, and **IPTV** accounts (Xtream Codes + M3U + EPG TV Guide) in one modern Netflix / HBO / Prime-style VOD UI.
 - **100% free, ad-free, no account needed**: your data stays locally on your device.
 
 ---
@@ -47,8 +47,6 @@
 | Device | File or method | Quick link |
 |---|---|---|
 | **📺 Android TV / Google TV / Fire TV** | **Downloader** code: **`6457919`** | [Download TV APK](https://github.com/Nikola17/MonCloudi/releases/latest/download/MonCloudi-android-tv.apk) |
-| **📱 Android Phone & Tablet** | `MonCloudi-x.y.z-android.apk` | [Releases Page](https://github.com/Nikola17/MonCloudi/releases/latest) |
-| **🍏 iPhone & iPad (iOS 16+)** | `MonCloudi-x.y.z-ios.ipa` *(sideload)* | [Releases Page](https://github.com/Nikola17/MonCloudi/releases/latest) |
 | **💻 Windows 10 / 11** | `MonCloudi-x.y.z-setup.exe` *(or portable `.zip`)* | [Releases Page](https://github.com/Nikola17/MonCloudi/releases/latest) |
 | **🍎 macOS (Apple Silicon & Intel)** | `MonCloudi-x.y.z-macos-arm64.dmg` or `-x64.dmg` | [Releases Page](https://github.com/Nikola17/MonCloudi/releases/latest) |
 | **🐧 Linux (64-bit)** | `.deb`, `.rpm`, `.AppImage` or `.tar.xz` | [Releases Page](https://github.com/Nikola17/MonCloudi/releases/latest) |
@@ -79,57 +77,7 @@ No USB drive required — just enter a single code in the free **Downloader** ap
 
 ---
 
-### 📱 Android Phone & Tablet (installing an APK)
 
-1. Open the **[Releases](https://github.com/Nikola17/MonCloudi/releases/latest)** page on your phone and download **`MonCloudi-x.y.z-android.apk`**.
-2. Tap the downloaded file in your notifications or *My Files / Downloads*.
-3. **If Android asks about Unknown Sources**:
-   - Tap **Settings** on the prompt (*"Your phone isn't allowed to install unknown apps"*).
-   - Toggle **Allow from this source** ON.
-   - Go back and tap **Install**.
-4. Open **MonCloudi**!
-
----
-
-### 🍏 iPhone & iPad (Sideloading the `.ipa`)
-
-MonCloudi is installed outside the App Store using a standard **`.ipa`** file (*sideloading* — completely free and safe).  
-First download **`MonCloudi-x.y.z-ios.ipa`** from **[Releases](https://github.com/Nikola17/MonCloudi/releases/latest)**, then pick **one** method:
-
-<details open>
-<summary><b>Method 1 — Sideloadly (easiest, with a Windows PC or Mac)</b></summary>
-
-1. Install **[Sideloadly](https://sideloadly.io/)** on your computer. *(On Windows, install iTunes and iCloud directly from Apple's website, not the Microsoft Store.)*
-2. Connect your iPhone/iPad via USB and tap *Trust This Computer*.
-3. Open **Sideloadly**, drag and drop **`MonCloudi-x.y.z-ios.ipa`** into the window.
-4. Enter your free **Apple ID** and click **Start**.
-5. On your iPhone/iPad:
-   - Open **Settings → General → VPN & Device Management** → tap your Apple ID → **Trust**.
-   - If prompted for Developer Mode: **Settings → Privacy & Security → Developer Mode → ON** (your device will restart).
-6. Launch **MonCloudi**! *(With a free Apple account, refresh once every 7 days by clicking Start again, or use AltStore/SideStore for automatic Wi-Fi refresh.)*
-
-</details>
-
-<details>
-<summary><b>Method 2 — AltStore or SideStore (automatic Wi-Fi refresh)</b></summary>
-
-1. Install **[AltStore](https://altstore.io/)** or **[SideStore](https://sidestore.io/)** on your iPhone/iPad.
-2. Download **`MonCloudi-x.y.z-ios.ipa`** in Safari.
-3. Open AltStore / SideStore → **My Apps** → tap **`+`** → pick the `.ipa` file.
-
-</details>
-
-<details>
-<summary><b>Method 3 — TrollStore (permanent install on supported iOS versions)</b></summary>
-
-If you have **TrollStore**, download `MonCloudi-x.y.z-ios.ipa` and tap **Share → TrollStore** for a permanent installation with no 7-day limit.
-
-</details>
-
-> [!NOTE]
-> **iOS note:** The iOS build includes the full **MobileVLCKit** universal player (MKV, MP4, HLS, MPEG-TS, ASS/SRT subtitles) plus an **AVPlayer** toggle (AirPlay & Picture-in-Picture). Because Apple forbids running Android bytecode on iOS, `.cs3` extensions only run on Desktop & Android — on iOS, use **Stremio addons** and **IPTV**.
-
----
 
 ### 💻 Windows 10 & 11
 
@@ -174,21 +122,21 @@ If you have **TrollStore**, download `MonCloudi-x.y.z-ios.ipa` and tap **Share �
 
 | Language | Source type | External community site *(not affiliated with MonCloudi)* | Supported devices |
 |---|---|---|---|
-| 🇫🇷 **French** | French **Stremio** addons | [stremiofr.me](https://stremiofr.me/) | Desktop, Android, Android TV, iOS |
-| 🇫🇷 **French** & 🌍 **Multi** | **CloudStream** repositories (`.cs3`) | [cloudstreamrepo.com](https://cloudstreamrepo.com/) | Desktop, Android, Android TV |
-| 🌍 **International / All languages** | **CloudStream** Wiki list sorted by language | [cloudstream.miraheze.org/wiki/List_of_extensions](https://cloudstream.miraheze.org/wiki/List_of_extensions) | Desktop, Android, Android TV |
-| 🌍 **International / All languages** | Worldwide **Stremio** addon catalog | [stremio-addons.net](https://stremio-addons.net/) | Desktop, Android, Android TV, iOS |
+| 🇫🇷 **French** | French **Stremio** addons | [stremiofr.me](https://stremiofr.me/) | Desktop, Android TV |
+| 🇫🇷 **French** & 🌍 **Multi** | **CloudStream** repositories (`.cs3`) | [cloudstreamrepo.com](https://cloudstreamrepo.com/) | Desktop, Android TV |
+| 🌍 **International / All languages** | **CloudStream** Wiki list sorted by language | [cloudstream.miraheze.org/wiki/List_of_extensions](https://cloudstream.miraheze.org/wiki/List_of_extensions) | Desktop, Android TV |
+| 🌍 **International / All languages** | Worldwide **Stremio** addon catalog | [stremio-addons.net](https://stremio-addons.net/) | Desktop, Android TV |
 
 ### Step 2 — Add them in MonCloudi (30 seconds)
 
-- **CloudStream extensions (Desktop, Android & Android TV)**:
+- **CloudStream extensions (Desktop & Android TV)**:
   1. Open **Addons → CloudStream → Add repository**.
   2. Paste a repository link (`repo.json`, `cloudstreamrepo://…`, or its **short code**) and confirm.
   3. Click **Install** next to the extensions you want.
-- **Stremio addons (Desktop, Android, Android TV & iOS)**:
+- **Stremio addons (Desktop & Android TV)**:
   1. Copy the addon's **`manifest.json`** URL (or `stremio://…` link) from an external Stremio directory.
   2. In MonCloudi, open **Addons → Stremio → Add addon**, paste the link, and save.
-- **IPTV accounts (Desktop, Android, Android TV & iOS)**:
+- **IPTV accounts (Desktop & Android TV)**:
   1. Open **Addons → IPTV → Add account**.
   2. Choose **Xtream Codes** (server + username + password) or **M3U Playlist** (`.m3u` URL) and save.
 

@@ -7,7 +7,7 @@
 # MonCloudi
 
 **مشغّل الوسائط الشامل للأفلام والمسلسلات والأنمي والبث التلفزيوني المباشر**  
-*متوفر على Windows و macOS و Linux و Android و Android TV / Fire TV و iPhone / iPad*
+*متوفر على Windows و macOS و Linux و Android TV / Google TV / Fire TV — نفس الواجهة والميزات تماماً على الحاسوب والتلفاز*
 
 [![أحدث إصدار](https://img.shields.io/github/v/release/Nikola17/MonCloudi?style=for-the-badge&color=3D50FA&label=Latest%20Release)](https://github.com/Nikola17/MonCloudi/releases/latest)
 [![الترخيص](https://img.shields.io/badge/License-GPL--3.0-22C55E?style=for-the-badge)](https://github.com/Nikola17/MonCloudi)
@@ -36,9 +36,9 @@
 
 ### أبرز المميزات
 - **ملفات شخصية بأسلوب Netflix (32 صورة رمزية مرسومة)**: لكل فرد من العائلة مفضلته وسجله واستئناف المشاهدة مع وضع الأطفال ورمز PIN.
-- **مشغّل مدمج يدعم كل الصيغ**: `mpv` على الكمبيوتر، و **ExoPlayer** على Android / TV، و **MobileVLCKit** الكامل على iOS (MKV و MP4 و HLS و MPEG-TS وترجمة SRT/VTT/ASS).
+- **مشغّل مدمج يدعم كل الصيغ**: `mpv` على الكمبيوتر، و **ExoPlayer (Media3)** على Android TV (MKV و MP4 و HLS و MPEG-TS وترجمة SRT/VTT/ASS).
 - **صور الممثلين وأعمالهم**: تعمل تلقائياً بدون الحاجة لأي مفتاح API.
-- **مصادر متعددة**: إضافات **CloudStream** (`.cs3` على الكمبيوتر و Android/TV)، وإضافات **Stremio**، واشتراكات **IPTV** (Xtream Codes + M3U + دليل البرامج EPG).
+- **مصادر متعددة**: إضافات **CloudStream** (`.cs3`)، وإضافات **Stremio**، واشتراكات **IPTV** (Xtream Codes + M3U + دليل البرامج EPG).
 
 ---
 
@@ -47,8 +47,6 @@
 | الجهاز | الملف أو الطريقة | رابط سريع |
 |---|---|---|
 | **📺 Android TV / Google TV / Fire TV** | كود تطبيق **Downloader**: **`6457919`** | [تحميل APK للتلفاز](https://github.com/Nikola17/MonCloudi/releases/latest/download/MonCloudi-android-tv.apk) |
-| **📱 هواتف وأجهزة Android اللوحية** | `MonCloudi-x.y.z-android.apk` | [صفحة الإصدارات](https://github.com/Nikola17/MonCloudi/releases/latest) |
-| **🍏 iPhone و iPad (iOS 16+)** | `MonCloudi-x.y.z-ios.ipa` *(تثبيت جانبي)* | [صفحة الإصدارات](https://github.com/Nikola17/MonCloudi/releases/latest) |
 | **💻 Windows 10 / 11** | `MonCloudi-x.y.z-setup.exe` | [صفحة الإصدارات](https://github.com/Nikola17/MonCloudi/releases/latest) |
 | **🍎 macOS** | `MonCloudi-x.y.z-macos-arm64.dmg` أو `-x64.dmg` | [صفحة الإصدارات](https://github.com/Nikola17/MonCloudi/releases/latest) |
 | **🐧 Linux (64-bit)** | `.deb` أو `.rpm` أو `.AppImage` | [صفحة الإصدارات](https://github.com/Nikola17/MonCloudi/releases/latest) |
@@ -74,26 +72,7 @@
 
 ---
 
-### 📱 هواتف وأجهزة Android (تثبيت ملف APK)
 
-1. افتح صفحة **[الإصدارات](https://github.com/Nikola17/MonCloudi/releases/latest)** على هاتفك وحمّل **`MonCloudi-x.y.z-android.apk`**.
-2. افتح الملف من *التنزيلات / ملفاتي*.
-3. **عند ظهور تنبيه المصادر غير المعروفة**: اضغط **الإعدادات** ← فعّل **السماح من هذا المصدر** ← ارجع واضغط **تثبيت**.
-
----
-
-### 🍏 iPhone و iPad (تثبيت ملف `.ipa` عبر Sideload)
-
-حمّل أولاً **`MonCloudi-x.y.z-ios.ipa`** من **[الإصدارات](https://github.com/Nikola17/MonCloudi/releases/latest)** ثم اختر إحدى الطرق المجانية:
-
-- **Sideloadly (الأسهل عبر كمبيوتر Windows أو Mac)**: ثبّت [Sideloadly](https://sideloadly.io/)، وصل الآيفون بكابل USB، اسحب ملف `.ipa` إلى البرنامج، أدخل حساب Apple ID المجاني واضغط **Start**. بعد الانتهاء، على الآيفون اذهب إلى *الإعدادات ← عام ← VPN وإدارة الجهاز ← الوثوق* (وفعّل *الخصوصية والأمن ← نمط المطور* إذا طُلب).
-- **AltStore / SideStore**: ثبّت [AltStore](https://altstore.io/) أو [SideStore](https://sidestore.io/) واضغط **`+`** لاختيار ملف `.ipa` (تحديث تلقائي كل 7 أيام عبر Wi-Fi).
-- **TrollStore**: شارك ملف `.ipa` مع TrollStore لتثبيت دائم بدون انتهاء صلاحية.
-
-> [!NOTE]
-> تتضمن نسخة iOS مشغّل **MobileVLCKit** الشامل (MKV/MP4/HLS/MPEG-TS وترجمة ASS/SRT) مع خيار **AVPlayer** (لـ AirPlay و Picture-in-Picture). بسبب قيود Apple لا تعمل إضافات أندرويد `.cs3` على iOS، لذا استخدم إضافات **Stremio** و **IPTV**.
-
----
 
 ### 💻 Windows و 🍎 macOS و 🐧 Linux
 
@@ -112,14 +91,14 @@
 
 | اللغة | النوع | موقع مجتمعي خارجي *(غير تابع لـ MonCloudi)* | الأجهزة المدعومة |
 |---|---|---|---|
-| 🇫🇷 **الفرنسية** | إضافات **Stremio** الفرنسية | [stremiofr.me](https://stremiofr.me/) | الكمبيوتر، Android، TV، iOS |
-| 🇫🇷 **الفرنسية** و 🌍 **متعدد اللغات** | مستودعات **CloudStream** (`.cs3`) | [cloudstreamrepo.com](https://cloudstreamrepo.com/) | الكمبيوتر، Android، TV |
-| 🌍 **دولي / جميع اللغات** | قائمة ويكي **CloudStream** حسب اللغة | [cloudstream.miraheze.org/wiki/List_of_extensions](https://cloudstream.miraheze.org/wiki/List_of_extensions) | الكمبيوتر، Android، TV |
-| 🌍 **دولي / جميع اللغات** | دليل إضافات **Stremio** العالمي | [stremio-addons.net](https://stremio-addons.net/) | الكمبيوتر، Android، TV، iOS |
+| 🇫🇷 **الفرنسية** | إضافات **Stremio** الفرنسية | [stremiofr.me](https://stremiofr.me/) | الكمبيوتر، Android TV |
+| 🇫🇷 **الفرنسية** و 🌍 **متعدد اللغات** | مستودعات **CloudStream** (`.cs3`) | [cloudstreamrepo.com](https://cloudstreamrepo.com/) | الكمبيوتر، Android TV |
+| 🌍 **دولي / جميع اللغات** | قائمة ويكي **CloudStream** حسب اللغة | [cloudstream.miraheze.org/wiki/List_of_extensions](https://cloudstream.miraheze.org/wiki/List_of_extensions) | الكمبيوتر، Android TV |
+| 🌍 **دولي / جميع اللغات** | دليل إضافات **Stremio** العالمي | [stremio-addons.net](https://stremio-addons.net/) | الكمبيوتر، Android TV |
 
-- **إضافات CloudStream (الكمبيوتر و Android/TV)**: افتح *Addons ← CloudStream ← إضافة مستودع* ← الصق رابط `repo.json` أو `cloudstreamrepo://` أو الكود المختصر ← **تثبيت**.
-- **إضافات Stremio (جميع الأجهزة بما فيها iOS)**: انسخ رابط **`manifest.json`** ← افتح *Addons ← Stremio ← إضافة* والصق الرابط.
-- **حسابات IPTV (جميع الأجهزة بما فيها iOS)**: *Addons ← IPTV ← إضافة حساب* ← اختر **Xtream Codes** أو قائمة **.m3u**.
+- **إضافات CloudStream (الكمبيوتر و Android TV)**: افتح *Addons ← CloudStream ← إضافة مستودع* ← الصق رابط `repo.json` أو `cloudstreamrepo://` أو الكود المختصر ← **تثبيت**.
+- **إضافات Stremio (الكمبيوتر و Android TV)**: انسخ رابط **`manifest.json`** ← افتح *Addons ← Stremio ← إضافة* والصق الرابط.
+- **حسابات IPTV (الكمبيوتر و Android TV)**: *Addons ← IPTV ← إضافة حساب* ← اختر **Xtream Codes** أو قائمة **.m3u**.
 
 <p align="center">
   <img src="screenshots/extensions.jpg" alt="مركز إضافات MonCloudi الموحّد" width="85%" />

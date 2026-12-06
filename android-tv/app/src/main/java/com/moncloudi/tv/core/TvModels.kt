@@ -36,6 +36,8 @@ data class Profile(
     val pin: String? = null,
     val kids: Boolean = false,
     val maxAge: Int = 12,
+    val blockUnrated: Boolean = false,
+    val hiddenProviders: Set<String> = emptySet(),
 )
 
 enum class IptvType { XTREAM, M3U }
@@ -64,19 +66,48 @@ data class StremioAddonEntry(
     val enabled: Boolean = true,
 )
 
+/** Mirror of Desktop Settings so Android TV matches PC 1:1. */
 data class TvSettings(
     val repositories: List<RepositoryEntry> = emptyList(),
     val installedPlugins: List<InstalledPlugin> = emptyList(),
     val stremioAddons: List<StremioAddonEntry> = emptyList(),
     val iptvAccounts: List<IptvAccount> = emptyList(),
     val homeProvider: String? = null,
-    val preferredQuality: Int? = null, // null = best
+    val autoUpdatePlugins: Boolean = true,
+
+    // Général
+    val language: String = "fr",
+    val searchHistoryEnabled: Boolean = true,
+    val checkAppUpdates: Boolean = true,
+
+    // Lecteur & Sous-titres (parité PC)
+    val preferredQuality: Int? = null, // null = meilleure
+    val autoPlayBestSource: Boolean = true,
     val autoPlayNextEpisode: Boolean = true,
     val resumePlayback: Boolean = true,
+    val playbackSpeed: Float = 1.0f,
     val audioLanguages: String = "fr,fre,fra,french",
     val subtitleLanguages: String = "fr,fre,fra,french",
-    val tmdbApiKey: String = "",
+    val subtitleSize: Int = 55, // 35..80 mapped onto ExoPlayer fractional text size
+    val subtitleColor: Long = 0xFFFFFFFF,
+    val subtitleOutlineColor: Long = 0xFF000000,
+    val subtitleBackground: Int = 0, // 0..100 %
+    val subtitleBold: Boolean = false,
+
+    // Fournisseurs
+    val providerLanguages: Set<String> = emptySet(),
+    val preferredMedia: Set<String> = emptySet(),
     val nsfw: Boolean = false,
+
+    // Disposition (exact 6 PC themes + 10 PC primary accent colors)
+    val theme: String = "black", // "black", "dark", "gray", "navy", "wine", "forest"
+    val primaryColor: Long = 0xFF3D50FA,
+    val showHero: Boolean = true,
+    val showCast: Boolean = true,
+
+    // Comptes & Sécurité
+    val tmdbApiKey: String = "",
+    val parentalPin: String? = null,
     val profiles: List<Profile> = listOf(Profile()),
     val currentProfile: String = "default",
     val askProfileAtStartup: Boolean = true,
@@ -107,10 +138,38 @@ data class WatchProgress(
     val finished: Boolean get() = durationSec > 0 && positionSec / durationSec >= 0.90
 }
 
+enum class WatchStatus(val label: String) {
+    WATCHING("En cours"),
+    PLAN_TO_WATCH("À voir"),
+    ON_HOLD("En pause"),
+    DROPPED("Abandonné"),
+    COMPLETED("Terminé"),
+}
+
+data class StatusEntry(
+    val item: SavedItem = SavedItem(),
+    val status: WatchStatus = WatchStatus.WATCHING,
+    val updatedAt: Long = System.currentTimeMillis(),
+)
+
+data class UserCollection(
+    val id: String = "",
+    val name: String = "",
+    val items: List<SavedItem> = emptyList(),
+    val modifiedAt: Long = System.currentTimeMillis(),
+)
+
 data class LibraryData(
     val favorites: List<SavedItem> = emptyList(),
     val history: List<HistoryEntry> = emptyList(),
+    val watched: Set<String> = emptySet(),
     val progress: Map<String, WatchProgress> = emptyMap(),
+    val statuses: Map<String, StatusEntry> = emptyMap(),
+    val collections: List<UserCollection> = emptyList(),
+    val playQueue: List<SavedItem> = emptyList(),
+    val channelFavorites: List<SavedItem> = emptyList(),
+    val searchHistory: List<String> = emptyList(),
+    val preferredSources: Map<String, String> = emptyMap(),
 )
 
 data class PlayableLink(
@@ -138,10 +197,27 @@ data class PlaySession(
     val type: TvType = TvType.Movie,
     val episodeData: String,
     val links: List<PlayableLink>,
+    val initialSourceIndex: Int = 0,
     val subtitles: List<ExternalSubtitle> = emptyList(),
     val isLive: Boolean = false,
     val resumeFromSec: Double = 0.0,
+    val nextEpisodeTitle: String? = null,
     val nextEpisode: (() -> Unit)? = null,
+    val onPrevChannel: (() -> Unit)? = null,
+    val onNextChannel: (() -> Unit)? = null,
+    val liveProgramLabel: String? = null,
+)
+
+data class ProfileStats(
+    val totalWatchMinutes: Long,
+    val watchedCount: Int,
+    val historyCount: Int,
+    val favoritesCount: Int,
+    val collectionsCount: Int,
+    val moviesCount: Int,
+    val seriesCount: Int,
+    val animeCount: Int,
+    val topProviders: List<Pair<String, Int>>,
 )
 
 fun LoadResponse.toSavedItem() = SavedItem(

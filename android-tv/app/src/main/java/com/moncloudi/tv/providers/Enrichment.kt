@@ -21,6 +21,34 @@ data class TvPerson(
     val imdbId: String? = null,
 )
 
+data class TvSimilarTitle(
+    val title: String,
+    val posterUrl: String?,
+    val year: Int?,
+    val rating: Double? = null,
+    val genres: List<String> = emptyList(),
+)
+
+data class TvEpisodeExtra(
+    val title: String? = null,
+    val overview: String? = null,
+    val thumbnail: String? = null,
+)
+
+/** Full PC-parity metadata enrichment (IMDb badge, directors, backdrop, logo, cast photos, similar titles, episode thumbnails). */
+data class TvEnriched(
+    val imdbRating: String? = null,
+    val directors: List<String> = emptyList(),
+    val overview: String? = null,
+    val background: String? = null,
+    val logo: String? = null,
+    val cast: List<TvPerson> = emptyList(),
+    val similar: List<TvSimilarTitle> = emptyList(),
+    val episodes: Map<String, TvEpisodeExtra> = emptyMap(),
+) {
+    fun episode(season: Int?, episode: Int?) = if (episode == null) null else episodes["${season ?: 1}:$episode"]
+}
+
 data class TvCredit(
     val title: String,
     val year: Int? = null,
@@ -41,46 +69,94 @@ data class TvPersonDetails(
 )
 
 /**
- * Zero-config cast face photos + clickable actor filmography (same proven pipeline as MonCloudi Desktop):
- * - Uses TMDB automatically if user entered an API key.
- * - Otherwise works out of the box via Cinemeta + Wikidata SPARQL + IMDb Suggestion portraits + Wikipedia FR + Metahub posters!
+ * Zero-config enrichment mirroring MonCloudi Desktop:
+ * - IMDb rating, directors, logo, backdrop, episode thumbnails/descriptions, similar titles, cast face photos & clickable filmography!
+ * - Uses TMDB automatically if an API key is provided; otherwise works 100% out of the box via Cinemeta + Wikidata + IMDb Suggestions + Wikipedia FR + Metahub.
  */
 object TvEnrichment {
-    private val castCache = ConcurrentHashMap<String, List<TvPerson>>()
+    private val enrichedCache = ConcurrentHashMap<String, TvEnriched>()
     private val personCache = ConcurrentHashMap<String, TvPersonDetails>()
-    private val headshotCache = ConcurrentHashMap<String, Pair<String?, String?>>() // name -> (imdbId, photo)
-    private val headers = mapOf("User-Agent" to "MonCloudiTV/3.6 (https://github.com/Nikola17/MonCloudi)")
+    private val headshotCache = ConcurrentHashMap<String, Pair<String?, String?>>()
+    private val genreCatalogCache = ConcurrentHashMap<String, List<TvSimilarTitle>>()
+    private val headers = mapOf("User-Agent" to "MonCloudiTV/3.8 (https://github.com/Nikola17/MonCloudi)")
 
     fun clear() {
-        castCache.clear()
+        enrichedCache.clear()
         personCache.clear()
+        genreCatalogCache.clear()
     }
 
-    private fun cleanTitle(raw: String): String =
+    internal fun cleanTitle(raw: String): String =
         raw.replace(Regex("\\s*[(\\[](VF|VOSTFR|VO|FR|HD|4K|\\d{4})[^)\\]]*[)\\]]", RegexOption.IGNORE_CASE), "").trim()
 
-    suspend fun castFor(response: LoadResponse): List<TvPerson> {
+    suspend fun of(response: LoadResponse): TvEnriched? {
+        if (response.type == TvType.Live) return null
         val key = "${response.apiName}|${response.url}"
-        castCache[key]?.let { return it }
+        enrichedCache[key]?.let { return it }
         val result = withContext(Dispatchers.IO) {
             val tmdbKey = TvStore.settings.tmdbApiKey.trim()
-            if (tmdbKey.isNotEmpty()) {
-                fetchTmdbCast(response, tmdbKey)?.takeIf { it.isNotEmpty() }?.let { return@withContext it }
-            }
-            fetchZeroConfigCast(response)
+            val base = fetchCinemetaEnriched(response) ?: TvEnriched()
+            val withTmdb = if (tmdbKey.isNotEmpty()) fetchTmdbOverlay(response, base, tmdbKey) else base
+            val finalCast = if (withTmdb.cast.none { it.photo != null }) {
+                hydrateCastHeadshots(withTmdb.cast, response)
+            } else withTmdb.cast
+            val finalSimilar = if (withTmdb.similar.size < 6) {
+                (withTmdb.similar + fetchGenreSimilar(response)).distinctBy { it.title.lowercase() }.take(16)
+            } else withTmdb.similar
+            withTmdb.copy(cast = finalCast, similar = finalSimilar)
         }
-        castCache[key] = result
+        enrichedCache[key] = result
         return result
     }
 
-    private suspend fun fetchTmdbCast(response: LoadResponse, apiKey: String): List<TvPerson>? = runCatching {
+    suspend fun castFor(response: LoadResponse): List<TvPerson> = of(response)?.cast.orEmpty()
+
+    private suspend fun fetchCinemetaEnriched(response: LoadResponse): TvEnriched? = runCatching {
+        val cinemetaType = if (response.type == TvType.TvSeries || response.type == TvType.Anime || response.type == TvType.AsianDrama) "series" else "movie"
+        val q = URLEncoder.encode(cleanTitle(response.name), "UTF-8").replace("+", "%20")
+        val cat = tvMapper.readTree(app.get("https://v3-cinemeta.strem.io/catalog/$cinemetaType/top/search=$q.json", timeout = 12).text)
+        val imdb = cat.path("metas").firstOrNull()?.path("id")?.asText()?.takeIf { it.startsWith("tt") } ?: return null
+        val meta = tvMapper.readTree(app.get("https://v3-cinemeta.strem.io/meta/$cinemetaType/$imdb.json", timeout = 12).text).path("meta")
+
+        val episodes = mutableMapOf<String, TvEpisodeExtra>()
+        meta.path("videos").forEach { v ->
+            val s = v.path("season").asInt(1)
+            val e = v.path("episode").asInt(v.path("number").asInt(0))
+            if (e > 0) {
+                episodes["$s:$e"] = TvEpisodeExtra(
+                    title = v.path("name").asText().ifBlank { null },
+                    overview = v.path("overview").asText().ifBlank { v.path("description").asText() }.ifBlank { null },
+                    thumbnail = v.path("thumbnail").asText().takeIf { it.startsWith("http") },
+                )
+            }
+        }
+        val castNames = meta.path("cast").mapNotNull { it.asText().takeIf { n -> n.isNotBlank() } }
+        val wikiCast = fetchWikidataCast(imdb)
+        val mergedCast = linkedMapOf<String, TvPerson>()
+        wikiCast.forEach { mergedCast.putIfAbsent(it.name.lowercase(), it) }
+        castNames.forEach { mergedCast.putIfAbsent(it.lowercase(), TvPerson(name = it)) }
+
+        TvEnriched(
+            imdbRating = meta.path("imdbRating").asText().takeIf { it.isNotBlank() && it != "0" },
+            directors = meta.path("director").mapNotNull { it.asText().takeIf { d -> d.isNotBlank() } },
+            overview = meta.path("description").asText().takeIf { it.isNotBlank() },
+            background = meta.path("background").asText().takeIf { it.startsWith("http") },
+            logo = meta.path("logo").asText().takeIf { it.startsWith("http") },
+            cast = mergedCast.values.take(14).toList(),
+            episodes = episodes,
+        )
+    }.getOrNull()
+
+    private suspend fun fetchTmdbOverlay(response: LoadResponse, base: TvEnriched, apiKey: String): TvEnriched = runCatching {
         val type = if (response.type == TvType.TvSeries || response.type == TvType.Anime) "tv" else "movie"
         val q = URLEncoder.encode(cleanTitle(response.name), "UTF-8")
         val search = tvMapper.readTree(app.get("https://api.themoviedb.org/3/search/$type?api_key=$apiKey&language=fr-FR&query=$q", timeout = 12).text)
-        val first = search.path("results").firstOrNull() ?: return null
-        val tmdbId = first.path("id").asInt(0).takeIf { it > 0 } ?: return null
-        val credits = tvMapper.readTree(app.get("https://api.themoviedb.org/3/$type/$tmdbId/credits?api_key=$apiKey&language=fr-FR", timeout = 12).text)
-        credits.path("cast").take(14).mapNotNull { c ->
+        val first = search.path("results").firstOrNull() ?: return base
+        val tmdbId = first.path("id").asInt(0).takeIf { it > 0 } ?: return base
+        val details = tvMapper.readTree(
+            app.get("https://api.themoviedb.org/3/$type/$tmdbId?api_key=$apiKey&language=fr-FR&append_to_response=credits,recommendations", timeout = 12).text,
+        )
+        val cast = details.path("credits").path("cast").take(14).mapNotNull { c ->
             val name = c.path("name").asText().takeIf { it.isNotBlank() } ?: return@mapNotNull null
             val profile = c.path("profile_path").asText().takeIf { it.startsWith("/") }
             TvPerson(
@@ -90,39 +166,68 @@ object TvEnrichment {
                 tmdbId = c.path("id").asInt(0).takeIf { it > 0 },
             )
         }
-    }.getOrNull()
-
-    private suspend fun fetchZeroConfigCast(response: LoadResponse): List<TvPerson> = coroutineScope {
-        val existingActors = response.actors?.mapNotNull { it.actor.name.takeIf { n -> n.isNotBlank() } }.orEmpty()
-        val cinemetaType = if (response.type == TvType.TvSeries || response.type == TvType.Anime) "series" else "movie"
-        val q = URLEncoder.encode(cleanTitle(response.name), "UTF-8").replace("+", "%20")
-        val meta = runCatching {
-            val cat = tvMapper.readTree(app.get("https://v3-cinemeta.strem.io/catalog/$cinemetaType/top/search=$q.json", timeout = 12).text)
-            val imdb = cat.path("metas").firstOrNull()?.path("id")?.asText()?.takeIf { it.startsWith("tt") } ?: return@runCatching null
-            tvMapper.readTree(app.get("https://v3-cinemeta.strem.io/meta/$cinemetaType/$imdb.json", timeout = 12).text).path("meta")
-        }.getOrNull()
-
-        val imdbId = meta?.path("id")?.asText()?.takeIf { it.startsWith("tt") }
-        val cinemetaCast = meta?.path("cast")?.mapNotNull { it.asText().takeIf { n -> n.isNotBlank() } }.orEmpty()
-        val wikiCast = if (imdbId != null) fetchWikidataCast(imdbId) else emptyList()
-
-        val merged = linkedMapOf<String, TvPerson>()
-        for (p in wikiCast) merged.putIfAbsent(p.name.lowercase(), p)
-        for (name in (cinemetaCast + existingActors)) {
-            merged.putIfAbsent(name.lowercase(), TvPerson(name = name))
+        val similar = details.path("recommendations").path("results").take(16).mapNotNull { r ->
+            val title = r.path("title").asText().ifBlank { r.path("name").asText() }.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val poster = r.path("poster_path").asText().takeIf { it.startsWith("/") }?.let { "https://image.tmdb.org/t/p/w342$it" }
+            val date = r.path("release_date").asText().ifBlank { r.path("first_air_date").asText() }
+            TvSimilarTitle(
+                title = title,
+                posterUrl = poster,
+                year = date.take(4).toIntOrNull(),
+                rating = r.path("vote_average").asDouble(0.0).takeIf { it > 0.0 },
+            )
         }
+        val bg = details.path("backdrop_path").asText().takeIf { it.startsWith("/") }?.let { "https://image.tmdb.org/t/p/w1280$it" }
+        val directors = details.path("credits").path("crew").filter { it.path("job").asText() == "Director" }
+            .mapNotNull { it.path("name").asText().takeIf { n -> n.isNotBlank() } }
+        base.copy(
+            overview = details.path("overview").asText().takeIf { it.isNotBlank() } ?: base.overview,
+            background = bg ?: base.background,
+            directors = directors.ifEmpty { base.directors },
+            cast = cast.ifEmpty { base.cast },
+            similar = similar.ifEmpty { base.similar },
+        )
+    }.getOrDefault(base)
 
-        merged.values.take(14).map { person ->
+    private suspend fun hydrateCastHeadshots(initial: List<TvPerson>, response: LoadResponse): List<TvPerson> = coroutineScope {
+        val list = if (initial.isNotEmpty()) initial else {
+            response.actors?.mapNotNull { it.actor.name.takeIf { n -> n.isNotBlank() } }?.map { TvPerson(it) }.orEmpty()
+        }
+        list.take(14).map { person ->
             async {
                 if (person.photo != null && person.imdbId != null) return@async person
                 val (nm, photo) = imdbHeadshot(person.name)
-                person.copy(
-                    imdbId = person.imdbId ?: nm,
-                    photo = person.photo ?: photo,
-                )
+                person.copy(imdbId = person.imdbId ?: nm, photo = person.photo ?: photo)
             }
         }.awaitAll()
     }
+
+    private suspend fun fetchGenreSimilar(response: LoadResponse): List<TvSimilarTitle> = runCatching {
+        val type = if (response.type == TvType.TvSeries || response.type == TvType.Anime) "series" else "movie"
+        val genre = response.tags?.firstOrNull()?.trim()?.takeIf { it.isNotBlank() }
+        val key = "$type|${genre ?: "top"}"
+        val pool = genreCatalogCache.getOrPut(key) {
+            val url = if (genre != null) {
+                "https://v3-cinemeta.strem.io/catalog/$type/top/genre=${URLEncoder.encode(genre, "UTF-8")}.json"
+            } else {
+                "https://v3-cinemeta.strem.io/catalog/$type/top.json"
+            }
+            val root = tvMapper.readTree(app.get(url, timeout = 12).text)
+            root.path("metas").take(30).mapNotNull { m ->
+                val title = m.path("name").asText().takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val poster = m.path("poster").asText().takeIf { it.startsWith("http") }
+                TvSimilarTitle(
+                    title = title,
+                    posterUrl = poster,
+                    year = m.path("releaseInfo").asText().take(4).toIntOrNull(),
+                    rating = m.path("imdbRating").asText().toDoubleOrNull(),
+                    genres = m.path("genres").map { it.asText() },
+                )
+            }
+        }
+        val selfClean = cleanTitle(response.name).lowercase()
+        pool.filterNot { it.title.lowercase() == selfClean }.take(14)
+    }.getOrDefault(emptyList())
 
     private suspend fun fetchWikidataCast(imdbId: String): List<TvPerson> = runCatching {
         val sparql = """
@@ -208,16 +313,13 @@ object TvEnrichment {
         }
         val nm = person.imdbId ?: resolvedNm
         val wikiDeferred = async { fetchWikipediaSummary(person.name) }
-        val creditsDeferred = async {
-            if (nm != null) fetchWikidataFilmography(nm) else emptyList()
-        }
+        val creditsDeferred = async { if (nm != null) fetchWikidataFilmography(nm) else emptyList() }
         val (wikiBio, wikiThumb) = wikiDeferred.await()
-        val credits = creditsDeferred.await()
         TvPersonDetails(
             name = person.name,
             photo = person.photo ?: resolvedPhoto ?: wikiThumb,
             bio = wikiBio,
-            credits = credits,
+            credits = creditsDeferred.await(),
         )
     }
 

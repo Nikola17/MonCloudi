@@ -6,12 +6,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.fasterxml.jackson.module.kotlin.readValue
+import com.lagradost.cloudstream3.TvType
 import java.io.File
+import java.util.UUID
 
 object TvLogger {
     private const val TAG = "MonCloudiTV"
-    fun info(msg: String) = Log.i(TAG, msg)
-    fun error(msg: String, t: Throwable? = null) = Log.e(TAG, msg, t)
+    fun info(msg: String) = runCatching { Log.i(TAG, msg) }.let {}
+    fun error(msg: String, t: Throwable? = null) = runCatching { Log.e(TAG, msg, t) }.let {}
 }
 
 object TvStore {
@@ -33,9 +35,16 @@ object TvStore {
             ?: Profile()
 
     fun init(context: Context) {
-        rootDir = File(context.filesDir, "moncloudi").apply { mkdirs() }
+        initWithDirs(
+            File(context.filesDir, "moncloudi"),
+            File(context.cacheDir, "moncloudi"),
+        )
+    }
+
+    internal fun initWithDirs(root: File, cache: File) {
+        rootDir = root.apply { mkdirs() }
         pluginsDir = File(rootDir, "plugins").apply { mkdirs() }
-        cacheDir = File(context.cacheDir, "moncloudi").apply { mkdirs() }
+        cacheDir = cache.apply { mkdirs() }
         settings = readJson(File(rootDir, "settings.json")) { TvSettings() }
         if (settings.profiles.isEmpty()) {
             settings = settings.copy(profiles = listOf(Profile()), currentProfile = "default")
@@ -88,6 +97,12 @@ object TvStore {
     }
 
     @Synchronized
+    fun updateActiveProfile(transform: (Profile) -> Profile) {
+        val updated = transform(profile)
+        saveProfile(updated)
+    }
+
+    @Synchronized
     fun deleteProfile(id: String) {
         if (settings.profiles.size <= 1) return
         val remaining = settings.profiles.filterNot { it.id == id }
@@ -99,11 +114,16 @@ object TvStore {
         }
     }
 
+    fun pinRequiredFor(target: Profile): String? =
+        target.pin?.takeIf { it.isNotBlank() }
+            ?: if (profile.kids && !target.kids) settings.parentalPin?.takeIf { it.isNotBlank() } else null
+
     private fun saveLibrary(next: LibraryData) {
         library = next
         if (::rootDir.isInitialized) writeJson(libraryFile(profile.id), next)
     }
 
+    // ---- Favorites ----
     fun isFavorite(apiName: String, url: String): Boolean =
         library.favorites.any { it.apiName == apiName && it.url == url }
 
@@ -118,6 +138,111 @@ object TvStore {
         saveLibrary(library.copy(favorites = next))
     }
 
+    // ---- Watch status (PC WatchStatus parity) ----
+    fun statusOf(apiName: String, url: String): WatchStatus? =
+        library.statuses["$apiName|$url"]?.status
+
+    @Synchronized
+    fun setStatus(item: SavedItem, status: WatchStatus?) {
+        val key = "${item.apiName}|${item.url}"
+        val next = library.statuses.toMutableMap()
+        if (status == null) next.remove(key) else next[key] = StatusEntry(item, status, System.currentTimeMillis())
+        saveLibrary(library.copy(statuses = next))
+    }
+
+    // ---- Play Queue ("Lire ensuite") ----
+    fun isQueued(apiName: String, url: String): Boolean =
+        library.playQueue.any { it.apiName == apiName && it.url == url }
+
+    @Synchronized
+    fun toggleQueued(item: SavedItem) {
+        val next = if (isQueued(item.apiName, item.url)) {
+            library.playQueue.filterNot { it.apiName == item.apiName && it.url == item.url }
+        } else {
+            library.playQueue + item
+        }
+        saveLibrary(library.copy(playQueue = next))
+    }
+
+    @Synchronized
+    fun removeQueued(item: SavedItem) {
+        saveLibrary(library.copy(playQueue = library.playQueue.filterNot { it.apiName == item.apiName && it.url == item.url }))
+    }
+
+    // ---- Custom Collections ----
+    @Synchronized
+    fun createCollection(name: String): UserCollection {
+        val col = UserCollection(
+            id = UUID.randomUUID().toString().take(8),
+            name = name.trim(),
+            items = emptyList(),
+            modifiedAt = System.currentTimeMillis(),
+        )
+        saveLibrary(library.copy(collections = library.collections + col))
+        return col
+    }
+
+    @Synchronized
+    fun renameCollection(id: String, newName: String) {
+        val clean = newName.trim()
+        if (clean.isEmpty()) return
+        saveLibrary(
+            library.copy(
+                collections = library.collections.map {
+                    if (it.id == id) it.copy(name = clean, modifiedAt = System.currentTimeMillis()) else it
+                },
+            ),
+        )
+    }
+
+    @Synchronized
+    fun deleteCollection(id: String) {
+        saveLibrary(library.copy(collections = library.collections.filterNot { it.id == id }))
+    }
+
+    @Synchronized
+    fun toggleInCollection(collectionId: String, item: SavedItem) {
+        val updated = library.collections.map { col ->
+            if (col.id != collectionId) col
+            else {
+                val exists = col.items.any { it.apiName == item.apiName && it.url == item.url }
+                val nextItems = if (exists) col.items.filterNot { it.apiName == item.apiName && it.url == item.url } else listOf(item) + col.items
+                col.copy(items = nextItems, modifiedAt = System.currentTimeMillis())
+            }
+        }
+        saveLibrary(library.copy(collections = updated))
+    }
+
+    // ---- Channel Favorites (TV Guide) ----
+    fun isChannelFavorite(apiName: String, url: String): Boolean =
+        library.channelFavorites.any { it.apiName == apiName && it.url == url }
+
+    @Synchronized
+    fun toggleChannelFavorite(item: SavedItem) {
+        val exists = isChannelFavorite(item.apiName, item.url)
+        val next = if (exists) {
+            library.channelFavorites.filterNot { it.apiName == item.apiName && it.url == item.url }
+        } else {
+            listOf(item) + library.channelFavorites
+        }
+        saveLibrary(library.copy(channelFavorites = next))
+    }
+
+    // ---- Search history ----
+    @Synchronized
+    fun addSearchQuery(query: String) {
+        if (!settings.searchHistoryEnabled || query.isBlank()) return
+        val clean = query.trim()
+        val next = (listOf(clean) + library.searchHistory.filterNot { it.equals(clean, true) }).take(24)
+        saveLibrary(library.copy(searchHistory = next))
+    }
+
+    @Synchronized
+    fun clearSearchHistory() {
+        saveLibrary(library.copy(searchHistory = emptyList()))
+    }
+
+    // ---- History, Watched, Progress & Preferred Sources ----
     @Synchronized
     fun recordHistory(item: SavedItem, episodeLabel: String? = null, episodeData: String? = null) {
         val entry = HistoryEntry(item, episodeLabel, episodeData, System.currentTimeMillis())
@@ -125,17 +250,91 @@ object TvStore {
         saveLibrary(library.copy(history = (listOf(entry) + filtered).take(80)))
     }
 
+    @Synchronized
+    fun clearHistory() {
+        saveLibrary(library.copy(history = emptyList()))
+    }
+
     fun progressKey(apiName: String, episodeData: String) = "$apiName|$episodeData"
 
     fun progressOf(apiName: String, episodeData: String): WatchProgress? =
         library.progress[progressKey(apiName, episodeData)]
 
+    fun isWatched(apiName: String, episodeData: String): Boolean {
+        val key = progressKey(apiName, episodeData)
+        return key in library.watched || (library.progress[key]?.finished == true)
+    }
+
+    @Synchronized
+    fun setWatched(apiName: String, episodeData: String, watched: Boolean) {
+        val key = progressKey(apiName, episodeData)
+        val next = if (watched) library.watched + key else library.watched - key
+        saveLibrary(library.copy(watched = next))
+    }
+
     @Synchronized
     fun updateProgress(apiName: String, episodeData: String, positionSec: Double, durationSec: Double) {
         if (durationSec <= 10.0) return
         val key = progressKey(apiName, episodeData)
+        val wp = WatchProgress(positionSec.coerceAtLeast(0.0), durationSec, System.currentTimeMillis())
         val map = library.progress.toMutableMap()
-        map[key] = WatchProgress(positionSec.coerceAtLeast(0.0), durationSec, System.currentTimeMillis())
-        saveLibrary(library.copy(progress = map))
+        map[key] = wp
+        val watchedSet = if (wp.finished) library.watched + key else library.watched
+        saveLibrary(library.copy(progress = map, watched = watchedSet))
+    }
+
+    fun preferredSource(apiName: String, url: String): String? =
+        library.preferredSources["$apiName|$url"]
+
+    @Synchronized
+    fun setPreferredSource(apiName: String, url: String, sourceName: String) {
+        saveLibrary(library.copy(preferredSources = library.preferredSources + ("$apiName|$url" to sourceName)))
+    }
+
+    // ---- Backup & Cache ----
+    data class BackupBundle(val settings: TvSettings = TvSettings(), val library: LibraryData = LibraryData())
+
+    fun exportBackupFile(): File {
+        val dir = File(rootDir, "backups").apply { mkdirs() }
+        val file = File(dir, "moncloudi-tv-backup.json")
+        writeJson(file, BackupBundle(settings, library))
+        return file
+    }
+
+    @Synchronized
+    fun importBackupFile(): Boolean {
+        val file = File(File(rootDir, "backups"), "moncloudi-tv-backup.json")
+        if (!file.isFile) return false
+        val bundle = runCatching { tvMapper.readValue<BackupBundle>(file) }.getOrNull() ?: return false
+        updateSettings { bundle.settings }
+        saveLibrary(bundle.library)
+        return true
+    }
+
+    fun clearCaches() {
+        if (::cacheDir.isInitialized) {
+            runCatching { cacheDir.listFiles()?.forEach { it.deleteRecursively() } }
+        }
+    }
+
+    fun computeStats(lib: LibraryData = library): ProfileStats {
+        val totalSec = lib.progress.values.sumOf { it.positionSec.toLong() }
+        val uniqueItems = (lib.history.map { it.item } + lib.favorites).distinctBy { "${it.apiName}|${it.url}" }
+        val movies = uniqueItems.count { it.type in setOf(TvType.Movie, TvType.AnimeMovie, TvType.Documentary) }
+        val series = uniqueItems.count { it.type in setOf(TvType.TvSeries, TvType.AsianDrama, TvType.Cartoon) }
+        val anime = uniqueItems.count { it.type in setOf(TvType.Anime, TvType.OVA, TvType.AnimeMovie) }
+        val providers = lib.history.groupingBy { it.item.apiName }.eachCount().entries
+            .sortedByDescending { it.value }.take(5).map { it.key to it.value }
+        return ProfileStats(
+            totalWatchMinutes = totalSec / 60L,
+            watchedCount = lib.watched.size,
+            historyCount = lib.history.size,
+            favoritesCount = lib.favorites.size,
+            collectionsCount = lib.collections.size,
+            moviesCount = movies,
+            seriesCount = series,
+            animeCount = anime,
+            topProviders = providers,
+        )
     }
 }
