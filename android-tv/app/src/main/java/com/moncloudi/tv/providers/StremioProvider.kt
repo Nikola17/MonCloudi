@@ -27,7 +27,11 @@ import com.moncloudi.tv.core.TvStore
 import com.moncloudi.tv.core.tvMapper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 
@@ -89,6 +93,7 @@ class StremioAddon(val manifestUrl: String, val manifest: StremioManifest) {
 }
 
 object StremioHub {
+    private const val STREAM_TIMEOUT_MS = 30_000L
     private val loaded = ConcurrentHashMap<String, StremioAddon>()
 
     val addons: List<StremioAddon> get() = loaded.values.toList()
@@ -157,14 +162,16 @@ object StremioHub {
         return providers
     }
 
-    suspend fun allStreamsFor(type: String, id: String, primary: StremioAddon): List<Pair<StremioAddon, JsonNode>> {
-        val ordered = listOf(primary) + addons.filter { it.key != primary.key && it.supports("stream", type) }
-        val results = mutableListOf<Pair<StremioAddon, JsonNode>>()
-        for (addon in ordered) {
-            if (!addon.supports("stream", type)) continue
-            runCatching { addon.streams(type, id) }.getOrDefault(emptyList()).forEach { results += addon to it }
-        }
-        return results
+    suspend fun allStreamsFor(type: String, id: String, primary: StremioAddon): List<Pair<StremioAddon, JsonNode>> = coroutineScope {
+        // Parallèle : le temps total est borné par le timeout par addon (30 s) au lieu de N × 25 s séquentiels.
+        val ordered = (listOf(primary) + addons.filter { it.key != primary.key }).filter { it.supports("stream", type) }
+        ordered.map { addon ->
+            async {
+                withTimeoutOrNull(STREAM_TIMEOUT_MS) {
+                    runCatching { addon.streams(type, id) }.getOrDefault(emptyList())
+                }.orEmpty().map { addon to it }
+            }
+        }.awaitAll().flatten()
     }
 
     suspend fun allSubtitlesFor(type: String, id: String): List<JsonNode> {

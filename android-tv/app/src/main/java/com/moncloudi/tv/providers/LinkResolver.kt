@@ -13,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Collections
 
 object BuiltinProviders {
@@ -37,39 +38,46 @@ object BuiltinProviders {
 }
 
 object TvLinkResolver {
+    private const val RESOLVE_TIMEOUT_MS = 60_000L
+
     suspend fun resolve(api: MainAPI, data: String, isLive: Boolean = false): Pair<List<PlayableLink>, List<ExternalSubtitle>> =
         withContext(Dispatchers.IO) {
             val links = Collections.synchronizedList(mutableListOf<PlayableLink>())
             val subs = Collections.synchronizedList(mutableListOf<ExternalSubtitle>())
-            runCatching {
-                api.loadLinks(
-                    data = data,
-                    isCasting = false,
-                    subtitleCallback = { sub ->
-                        if (sub.url.startsWith("http")) {
-                            subs += ExternalSubtitle(label = sub.lang, url = sub.url, lang = sub.lang)
-                        }
-                    },
-                    callback = { link ->
-                        if (link.url.startsWith("http")) {
-                            val mime = when (link.type) {
-                                ExtractorLinkType.M3U8 -> "application/x-mpegURL"
-                                ExtractorLinkType.DASH -> "application/dash+xml"
-                                else -> null
+            val completed = runCatching {
+                withTimeoutOrNull(RESOLVE_TIMEOUT_MS) {
+                    api.loadLinks(
+                        data = data,
+                        isCasting = false,
+                        subtitleCallback = { sub ->
+                            if (sub.url.startsWith("http")) {
+                                subs += ExternalSubtitle(label = sub.lang, url = sub.url, lang = sub.lang)
                             }
-                            links += PlayableLink(
-                                name = listOf(link.source, link.name).filter { it.isNotBlank() }.distinct().joinToString(" · "),
-                                url = link.url,
-                                quality = link.quality,
-                                headers = link.headers,
-                                referer = link.referer,
-                                isLive = isLive,
-                                mimeType = mime,
-                            )
-                        }
-                    },
-                )
-            }.onFailure { TvLogger.error("Résolution liens ${api.name}", it) }
+                        },
+                        callback = { link ->
+                            if (link.url.startsWith("http")) {
+                                val mime = when (link.type) {
+                                    ExtractorLinkType.M3U8 -> "application/x-mpegURL"
+                                    ExtractorLinkType.DASH -> "application/dash+xml"
+                                    else -> null
+                                }
+                                links += PlayableLink(
+                                    name = listOf(link.source, link.name).filter { it.isNotBlank() }.distinct().joinToString(" · "),
+                                    url = link.url,
+                                    quality = link.quality,
+                                    headers = link.headers,
+                                    referer = link.referer,
+                                    isLive = isLive,
+                                    mimeType = mime,
+                                )
+                            }
+                        },
+                    )
+                }
+            }.getOrNull()
+            if (completed == null) {
+                TvLogger.error("Résolution liens ${api.name} : timeout ${RESOLVE_TIMEOUT_MS} ms ou erreur")
+            }
 
             val pref = TvStore.settings.preferredQuality
             val sorted = links.distinctBy { it.url }.sortedWith(

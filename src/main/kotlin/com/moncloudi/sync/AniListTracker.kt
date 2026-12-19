@@ -32,7 +32,11 @@ object AniListTracker : Tracker {
     override suspend fun login(account: TrackerAccount, ui: LoginUi): TrackerAccount {
         val clientId = account.clientId.trim()
         require(clientId.isNotEmpty()) { "Indiquez le Client ID de votre client AniList." }
-        val answer = OAuthLoopback.authorize("$authorizeBase?client_id=$clientId&response_type=token", ui::openBrowser)
+        // state: the implicit grant returns it in the fragment, which the loopback page forwards;
+        // verifying it prevents a login CSRF (a foreign page feeding the loopback a token).
+        val state = MalTracker.randomToken(16)
+        val answer = OAuthLoopback.authorize("$authorizeBase?client_id=$clientId&response_type=token&state=$state", ui::openBrowser)
+        require(answer["state"] == state) { "Réponse de connexion inattendue." }
         val token = answer["access_token"] ?: error(answer["error_description"] ?: answer["error"] ?: "AniList n'a pas donné de jeton.")
         val expires = answer["expires_in"]?.toLongOrNull()?.let { System.currentTimeMillis() + it * 1000 } ?: 0
         val viewer = graphql(token, "query { Viewer { name } }").path("Viewer").path("name").asText().ifBlank { null }

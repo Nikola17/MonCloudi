@@ -2,6 +2,22 @@
 (function (root) {
   'use strict';
 
+  // fetch avec timeout basé sur Promise.race : AbortController n'existe pas sur Tizen <= 5,
+  // sans timeout un serveur muet laisse la promesse "pending" indéfiniment (spinner infini).
+  function fetchWithTimeout(url, opts, ms) {
+    var timeoutMs = ms || 20000;
+    var timer = null;
+    var timeoutPromise = new Promise(function (_, reject) {
+      timer = setTimeout(function () {
+        reject(new Error('Délai dépassé (' + (timeoutMs >= 1000 ? Math.round(timeoutMs / 1000) + ' s' : timeoutMs + ' ms') + ') : serveur injoignable'));
+      }, timeoutMs);
+    });
+    return Promise.race([fetch(url, opts || {}), timeoutPromise]).then(
+      function (v) { if (timer) clearTimeout(timer); return v; },
+      function (e) { if (timer) clearTimeout(timer); throw e; }
+    );
+  }
+
   function hiddenKeywordsOf(account) {
     return String((account && account.hiddenKeywords) || '')
       .split(/[,;]/)
@@ -140,7 +156,7 @@
 
     testAccount: function (acc) {
       if (acc.type === 'M3U') {
-        return fetch(acc.url).then(function (r) {
+        return fetchWithTimeout(acc.url, null, 15000).then(function (r) {
           if (!r.ok) throw new Error('HTTP ' + r.status);
           return r.text();
         }).then(function (txt) {
@@ -148,7 +164,7 @@
           return 'Playlist valide : ' + parsed.channels.length + ' chaîne(s) détectée(s)';
         });
       }
-      return fetch(xtreamApiUrl(acc)).then(function (r) {
+      return fetchWithTimeout(xtreamApiUrl(acc), null, 15000).then(function (r) {
         if (!r.ok) throw new Error('HTTP ' + r.status);
         return r.json();
       }).then(function (data) {
@@ -165,7 +181,10 @@
       var keywords = hiddenKeywordsOf(acc);
 
       if (acc.type === 'M3U') {
-        return fetch(acc.url).then(function (r) { return r.text(); }).then(function (txt) {
+        return fetchWithTimeout(acc.url, null, 20000).then(function (r) {
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          return r.text();
+        }).then(function (txt) {
           var parsed = parseM3u(txt, acc);
           var bundle = { account: acc, channels: parsed.channels, movies: [], series: [], epgUrl: parsed.epgUrl };
           IptvHub.cache[acc.id] = bundle;
@@ -176,8 +195,8 @@
       var base = cleanBase(acc.url);
       var liveP = acc.showLive !== false
         ? Promise.all([
-            fetch(xtreamApiUrl(acc, 'get_live_categories')).then(function (r) { return r.json(); }).catch(function () { return []; }),
-            fetch(xtreamApiUrl(acc, 'get_live_streams')).then(function (r) { return r.json(); }).catch(function () { return []; })
+            fetchWithTimeout(xtreamApiUrl(acc, 'get_live_categories'), null, 20000).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }).catch(function () { return []; }),
+            fetchWithTimeout(xtreamApiUrl(acc, 'get_live_streams'), null, 20000).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }).catch(function () { return []; })
           ]).then(function (res) {
             var cats = {};
             (Array.isArray(res[0]) ? res[0] : []).forEach(function (c) { cats[String(c.category_id)] = c.category_name || 'Direct'; });
@@ -200,8 +219,8 @@
 
       var vodP = acc.showMovies !== false
         ? Promise.all([
-            fetch(xtreamApiUrl(acc, 'get_vod_categories')).then(function (r) { return r.json(); }).catch(function () { return []; }),
-            fetch(xtreamApiUrl(acc, 'get_vod_streams')).then(function (r) { return r.json(); }).catch(function () { return []; })
+            fetchWithTimeout(xtreamApiUrl(acc, 'get_vod_categories'), null, 20000).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }).catch(function () { return []; }),
+            fetchWithTimeout(xtreamApiUrl(acc, 'get_vod_streams'), null, 20000).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }).catch(function () { return []; })
           ]).then(function (res) {
             var cats = {};
             (Array.isArray(res[0]) ? res[0] : []).forEach(function (c) { cats[String(c.category_id)] = c.category_name || 'Films'; });
@@ -228,8 +247,8 @@
 
       var serP = acc.showSeries !== false
         ? Promise.all([
-            fetch(xtreamApiUrl(acc, 'get_series_categories')).then(function (r) { return r.json(); }).catch(function () { return []; }),
-            fetch(xtreamApiUrl(acc, 'get_series')).then(function (r) { return r.json(); }).catch(function () { return []; })
+            fetchWithTimeout(xtreamApiUrl(acc, 'get_series_categories'), null, 20000).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }).catch(function () { return []; }),
+            fetchWithTimeout(xtreamApiUrl(acc, 'get_series'), null, 20000).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }).catch(function () { return []; })
           ]).then(function (res) {
             var cats = {};
             (Array.isArray(res[0]) ? res[0] : []).forEach(function (c) { cats[String(c.category_id)] = c.category_name || 'Séries'; });
@@ -263,8 +282,11 @@
 
     loadSeriesEpisodes: function (acc, seriesId) {
       var base = cleanBase(acc.url);
-      return fetch(xtreamApiUrl(acc, 'get_series_info', 'series_id=' + encodeURIComponent(seriesId)))
-        .then(function (r) { return r.json(); })
+      return fetchWithTimeout(xtreamApiUrl(acc, 'get_series_info', 'series_id=' + encodeURIComponent(seriesId)), null, 15000)
+        .then(function (r) {
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          return r.json();
+        })
         .then(function (data) {
           var epsMap = data.episodes || {};
           var videos = [];
@@ -293,7 +315,7 @@
     loadEpg: function (acc, epgUrl) {
       if (IptvHub.epgCache[acc.id]) return Promise.resolve(IptvHub.epgCache[acc.id]);
       if (!epgUrl) return Promise.resolve({});
-      return fetch(epgUrl).then(function (r) {
+      return fetchWithTimeout(epgUrl, null, 30000).then(function (r) {
         if (!r.ok) return '';
         return r.text();
       }).then(function (xml) {
@@ -321,6 +343,7 @@
 
   var api = {
     IptvHub: IptvHub,
+    fetchWithTimeout: fetchWithTimeout,
     parseXmlTvTimeMs: parseXmlTvTimeMs,
     parseXmlTv: parseXmlTv,
     parseM3u: parseM3u,

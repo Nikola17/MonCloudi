@@ -103,6 +103,7 @@ fun main(args: Array<String>) {
     Runtime.getRuntime().addShutdownHook(Thread {
         runCatching { com.moncloudi.player.PlayerSurface.stopBlocking() }
         runCatching { com.moncloudi.player.LiveRelay.close() }
+        runCatching { com.moncloudi.core.Store.flushLibrary() }
         runCatching { SingleInstance.release() }
         runCatching { com.moncloudi.net.ChromiumBrowser.shutdown() }
     })

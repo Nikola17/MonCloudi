@@ -207,7 +207,12 @@ object PlaybackManager {
 
     private suspend fun launchLive(request: PlayRequest, link: ExtractorLink, subtitles: List<SubtitleFile>) {
         // One connection to the provider at a time: the previous live window goes first.
-        liveWindow?.process?.takeIf { it.isAlive }?.destroy()
+        // Clear liveWindow BEFORE destroying the process: the old session's follow() cleanup
+        // checks `liveWindow?.session === session` and would otherwise close the NEW relay
+        // opened below while the new window is still being launched.
+        val previous = liveWindow
+        liveWindow = null
+        previous?.process?.takeIf { it.isAlive }?.destroy()
         LiveRelay.close()
         val (target, relayed) = liveTarget(request, link)
         launch(request, target, subtitles, direct = link, relayed = relayed)

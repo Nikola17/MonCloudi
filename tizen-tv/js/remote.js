@@ -51,6 +51,29 @@
     try { el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' }); } catch (e3) {}
   }
 
+  // Signature stable d'un élément focusable (id + attributs data-*) : permet de restaurer le focus
+  // après un re-render qui reconstruit le DOM, au lieu de le voler ou de le perdre à chaque render.
+  function focusSignature(el) {
+    if (!el || !el.attributes) return null;
+    var parts = [];
+    if (el.id) parts.push('id=' + el.id);
+    for (var i = 0; i < el.attributes.length; i++) {
+      var a = el.attributes[i];
+      if (a.name.indexOf('data-') === 0) parts.push(a.name + '=' + a.value);
+    }
+    if (!parts.length) return null;
+    return el.tagName + '|' + parts.sort().join('|');
+  }
+
+  function findBySignature(rootEl, sig) {
+    if (!rootEl || !sig) return null;
+    var all = rootEl.querySelectorAll('.focusable, input, button, [tabindex="0"]');
+    for (var i = 0; i < all.length; i++) {
+      if (focusSignature(all[i]) === sig) return all[i];
+    }
+    return null;
+  }
+
   function moveSpatial(dir) {
     var container = activeContainer();
     var list = getFocusables(container);
@@ -157,7 +180,10 @@
     focusSelector: function (sel) {
       var el = document.querySelector(sel);
       if (el) focusElement(el);
-    }
+    },
+    focusElement: focusElement,
+    signature: focusSignature,
+    findBySignature: findBySignature
   };
 
   root.MonCloudiRemote = Remote;

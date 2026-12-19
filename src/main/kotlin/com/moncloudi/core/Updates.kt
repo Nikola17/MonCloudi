@@ -128,10 +128,11 @@ object Updates {
     fun downloadDetailed(release: Release, onProgress: (DownloadProgress) -> Unit = {}): File {
         val installer = release.installer ?: error("Pas d'installateur pour ce système")
         val sums = release.checksums ?: error("Empreintes SHA-256 absentes de la version")
-        val expected = fetch(sums.url).body.string().lineSequence()
-            .map { it.trim().split(Regex("\\s+"), limit = 2) }
-            .firstOrNull { it.size == 2 && it[1].removePrefix("*") == installer.name }?.get(0)?.lowercase()
-            ?: error("Empreinte de ${installer.name} introuvable")
+        val expected = fetch(sums.url).use { response ->
+            response.body.string().lineSequence()
+                .map { it.trim().split(Regex("\\s+"), limit = 2) }
+                .firstOrNull { it.size == 2 && it[1].removePrefix("*") == installer.name }?.get(0)?.lowercase()
+        } ?: error("Empreinte de ${installer.name} introuvable")
         val dir = File(AppDirs.cache, "updates").apply { deleteRecursively(); mkdirs() }
         val file = File(dir, installer.name)
         val digest = MessageDigest.getInstance("SHA-256")

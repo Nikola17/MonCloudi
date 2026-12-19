@@ -52,7 +52,18 @@ object CastProxy {
 
     private fun isPlaylist(url: String) = url.substringBefore('?').endsWith(".m3u8", ignoreCase = true)
 
+    /** LAN-only, like the phone remote control: loopback, site-local, link-local, IPv6 ULA. */
+    private fun isLocal(address: InetAddress) =
+        address.isLoopbackAddress || address.isSiteLocalAddress || address.isLinkLocalAddress ||
+            (address.address.size == 16 && (address.address[0].toInt() and 0xFE) == 0xFC)
+
     private fun serve(exchange: HttpExchange) {
+        // The proxy fetches URLs with the video host's headers: never answer outside the LAN.
+        if (!isLocal(exchange.remoteAddress.address)) {
+            exchange.sendResponseHeaders(403, -1)
+            exchange.close()
+            return
+        }
         val parts = exchange.requestURI.path.removePrefix("/v/").split("/", limit = 2)
         val target = targets[parts[0]]
         if (target == null) {
@@ -65,6 +76,12 @@ object CastProxy {
             exchange.requestURI.rawQuery?.substringAfter("u=")?.let { java.net.URLDecoder.decode(it, Charsets.UTF_8) } ?: target.url
         } else {
             target.url
+        }
+        // Only http(s): the proxy must never become a gateway to other schemes.
+        if (!upstream.startsWith("http://") && !upstream.startsWith("https://")) {
+            exchange.sendResponseHeaders(400, -1)
+            exchange.close()
+            return
         }
         val request = Request.Builder().url(upstream).apply {
             target.headers.forEach { (k, v) -> header(k, v) }

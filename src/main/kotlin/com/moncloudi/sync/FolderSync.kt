@@ -159,6 +159,11 @@ object FolderSync {
                 if (entry.updatedAt > removedAt) key to entry else null
             }.toMap(),
             modifiedAt = maxOf(local.modifiedAt, remote.modifiedAt),
+            // Queue and channel favorites: both computers' items are kept (local order first),
+            // and availability notices are merged so a title is not re-notified on the other PC.
+            playQueue = (local.playQueue + remote.playQueue).distinctBy { key(it.apiName, it.url) },
+            channelFavorites = (local.channelFavorites + remote.channelFavorites).distinctBy { key(it.apiName, it.url) },
+            availableFound = maxMerge(local.availableFound, remote.availableFound),
         )
     }
 

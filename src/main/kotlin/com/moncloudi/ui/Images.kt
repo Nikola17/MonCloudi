@@ -122,9 +122,9 @@ fun RemoteImage(
     alignment: androidx.compose.ui.Alignment = androidx.compose.ui.Alignment.Center,
     placeholder: @Composable () -> Unit = { Box(modifier.background(CsColors.SurfaceHigh)) },
 ) {
-    var bitmap by remember(url) { mutableStateOf(url?.let { ImageLoader.cached(it) }) }
+    var bitmap by remember(url, headers) { mutableStateOf(url?.let { ImageLoader.cached(it) }) }
     if (url != null && bitmap == null) {
-        LaunchedEffect(url) { bitmap = ImageLoader.load(url, headers) }
+        LaunchedEffect(url, headers) { bitmap = ImageLoader.load(url, headers) }
     }
     val image = bitmap
     if (image == null) {

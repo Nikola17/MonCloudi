@@ -110,8 +110,11 @@ fun TvGuideScreen() {
         loadingGuide = false
     }
 
-    val windowStart = remember(pastMs) { now - now % HALF_HOUR - pastMs }
-    val windowEnd = remember(pastMs) { now - now % HALF_HOUR - HALF_HOUR + WINDOW_HOURS * 3600_000L }
+    // The window slides with the current half-hour (now changes every 30 s): keying on the
+    // half-hour bucket keeps "now" inside the grid instead of letting the marker drift away.
+    val halfHourBucket = now - now % HALF_HOUR
+    val windowStart = remember(pastMs, halfHourBucket) { halfHourBucket - pastMs }
+    val windowEnd = remember(pastMs, halfHourBucket) { halfHourBucket - HALF_HOUR + WINDOW_HOURS * 3600_000L }
     val timeline = rememberScrollState()
     val density = LocalDensity.current
     fun scrollToNow() = scope.launch {

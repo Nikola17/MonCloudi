@@ -142,8 +142,10 @@ fun TvWhoIsWatchingScreen(
                                 editing = profile
                                 editingIsNew = false
                             } else {
+                                // Tout profil au PIN non blank le demande, y compris le profil courant :
+                                // au démarrage, sélectionner un profil équivaut à un changement de profil.
                                 val requiredPin = TvStore.pinRequiredFor(profile)
-                                if (requiredPin != null && profile.id != settings.currentProfile) {
+                                if (requiredPin != null) {
                                     unlocking = profile to requiredPin
                                 } else {
                                     onSelected(profile)

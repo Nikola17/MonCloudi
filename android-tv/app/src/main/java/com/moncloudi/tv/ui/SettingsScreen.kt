@@ -24,11 +24,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -52,7 +54,9 @@ import com.moncloudi.tv.core.TvStore
 import com.moncloudi.tv.core.TvUpdates
 import com.moncloudi.tv.plugins.TvPluginManager
 import com.moncloudi.tv.providers.TvEnrichment
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Exact PC `SettingsScreen` mirror:
@@ -372,6 +376,17 @@ fun TvSettingsSubScreen(
                     var foundUpdate by remember { mutableStateOf<TvAppUpdate?>(null) }
                     var downloading by remember { mutableStateOf(false) }
                     var dlProgress by remember { mutableFloatStateOf(0f) }
+                    var confirmUnverifiedUpdate by remember { mutableStateOf<TvAppUpdate?>(null) }
+
+                    fun startDownload(upd: TvAppUpdate) {
+                        downloading = true
+                        dlProgress = 0f
+                        scope.launch {
+                            val res = TvUpdates.downloadAndInstall(context, upd) { dlProgress = it }
+                            downloading = false
+                            res.onFailure { onToast("Erreur mise à jour : ${it.message}") }
+                        }
+                    }
 
                     SettingsSectionCard(
                         "Mise à jour de MonCloudi TV (actuelle : v${BuildConfig.APP_VERSION})",
@@ -392,13 +407,8 @@ fun TvSettingsSubScreen(
                             if (foundUpdate != null && !downloading) {
                                 TvButton("Installer v${foundUpdate!!.version}", primary = true, onClick = {
                                     val upd = foundUpdate ?: return@TvButton
-                                    downloading = true
-                                    dlProgress = 0f
-                                    scope.launch {
-                                        val res = TvUpdates.downloadAndInstall(context, upd) { dlProgress = it }
-                                        downloading = false
-                                        res.onFailure { onToast("Erreur mise à jour : ${it.message}") }
-                                    }
+                                    // Sans empreinte SHA-256 publiée, on demande une confirmation explicite avant d'installer.
+                                    if (upd.sha256.isNullOrBlank()) confirmUnverifiedUpdate = upd else startDownload(upd)
                                 })
                             }
                         }
@@ -419,14 +429,38 @@ fun TvSettingsSubScreen(
                     ) {
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             TvButton("Sauvegarder maintenant", onClick = {
-                                val f = TvStore.exportBackupFile()
-                                onToast("Sauvegarde créée : ${f.name}")
+                                scope.launch {
+                                    val f = withContext(Dispatchers.IO) { TvStore.exportBackupFile() }
+                                    onToast("Sauvegarde créée : ${f.name}")
+                                }
                             })
                             TvButton("Restaurer la sauvegarde", onClick = {
-                                val ok = TvStore.importBackupFile()
-                                onToast(if (ok) "Sauvegarde restaurée !" else "Aucune sauvegarde trouvée")
+                                scope.launch {
+                                    val ok = withContext(Dispatchers.IO) { TvStore.importBackupFile() }
+                                    onToast(if (ok) "Sauvegarde restaurée !" else "Aucune sauvegarde trouvée")
+                                }
                             })
                         }
+                    }
+
+                    // Avertissement explicite si l'APK n'a pas d'empreinte SHA-256 publiée.
+                    confirmUnverifiedUpdate?.let { upd ->
+                        AlertDialog(
+                            onDismissRequest = { confirmUnverifiedUpdate = null },
+                            title = { Text("Installation sans vérification SHA-256") },
+                            text = {
+                                Text("Aucune empreinte SHA-256 n'est publiée pour MonCloudi TV v${upd.version}. L'APK sera installé SANS contrôle d'intégrité. Continuer ?")
+                            },
+                            confirmButton = {
+                                TextButton(onClick = {
+                                    confirmUnverifiedUpdate = null
+                                    startDownload(upd)
+                                }) { Text("Installer quand même") }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { confirmUnverifiedUpdate = null }) { Text("Annuler") }
+                            },
+                        )
                     }
                 }
 

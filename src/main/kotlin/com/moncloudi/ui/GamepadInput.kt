@@ -44,14 +44,12 @@ object GamepadInput {
     }
 
     /**
-     * Only while MonCloudi (or a standalone external player it opened) is in front: never hijack
-     * another app or game when the integrated player is minimized/unfocused.
+     * Only while a MonCloudi window is in front: never hijack another app or game. An external
+     * player (mpv/VLC) playing in its own window does NOT count: we cannot verify which window
+     * is focused, so injecting keys then could type into a game the user alt-tabbed to.
      */
-    private fun ourWindowsInFront(): Boolean {
-        if (KeyboardFocusManager.getCurrentKeyboardFocusManager().activeWindow != null) return true
-        if (com.moncloudi.player.PlayerSurface.active) return false
-        return PlaybackManager.nowPlaying != null
-    }
+    private fun ourWindowsInFront(): Boolean =
+        KeyboardFocusManager.getCurrentKeyboardFocusManager().activeWindow != null
 
     private fun loop() {
         val manager = runCatching {

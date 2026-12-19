@@ -124,7 +124,7 @@ object Trackers {
     suspend fun eventFor(response: LoadResponse, playable: Playable): WatchEvent {
         val isAnime = SkipSegments.isAnime(response)
         val isMovie = response.type in setOf(TvType.Movie, TvType.AnimeMovie, TvType.Documentary)
-        val episodes = PlayQueue.episodesByDub(response).values.maxByOrNull { it.size }.orEmpty()
+        val episodes = PlayQueue.defaultEpisodes(response)
         val total = episodes.count { it.season == playable.season }.takeIf { it > 0 }
         val malId = if (isAnime) runCatching { SkipSegments.malId(response, playable.season) }.getOrNull() else null
         val imdbId = runCatching { Cinemeta.imdbId(response) }.getOrNull()

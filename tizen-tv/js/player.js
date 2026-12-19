@@ -53,6 +53,7 @@
     externalSubCues: [],
     nextCountdown: null,
     nextCountdownTimer: null,
+    nextCountdownDismissed: false,
 
     open: function (session) {
       var Store = root.MonCloudiCore.Store;
@@ -70,6 +71,7 @@
       this.subtitleTracks = [];
       this.externalSubCues = [];
       this.lastSavedSec = 0;
+      this.nextCountdownDismissed = false;
       this.usingAvPlay = hasSamsungAvPlay();
 
       document.getElementById('app').classList.add('hidden');
@@ -146,6 +148,7 @@
         });
 
         av.prepareAsync(function () {
+          if (!self.active || !self.session) return; // l'utilisateur a quitté le lecteur pendant le chargement asynchrone
           self.buffering = false;
           try { self.durationSec = (av.getDuration() || 0) / 1000; } catch (e) {}
           self.readAvPlayTracks();
@@ -192,6 +195,7 @@
       video.playbackRate = this.session.isLive ? 1.0 : this.speed;
 
       video.onloadedmetadata = function () {
+        if (!self.active || !self.session) return; // session fermée pendant le chargement
         self.durationSec = isFinite(video.duration) ? video.duration : 0;
         if (resumeSec > 5 && !self.session.isLive) {
           try { video.currentTime = resumeSec; } catch (e) {}
@@ -201,7 +205,12 @@
       };
       video.onplaying = function () { self.buffering = false; self.paused = false; self.renderOsd(); };
       video.onwaiting = function () { self.buffering = true; self.renderOsd(); };
-      video.onpause = function () { self.paused = true; self.renderOsd(); };
+      video.onpause = function () {
+        self.paused = true;
+        self.renderOsd();
+        // Persister immédiatement la progression en attente (sauvegarde throttlée pendant la lecture)
+        if (root.MonCloudiCore && root.MonCloudiCore.Store.flushLibrary) root.MonCloudiCore.Store.flushLibrary();
+      };
       video.ontimeupdate = function () {
         self.currentSec = video.currentTime || 0;
         self.onTimeTick();
@@ -247,7 +256,10 @@
         var av = window.webapis.avplay;
         try {
           if (this.paused) { av.play(); this.paused = false; }
-          else { av.pause(); this.paused = true; }
+          else {
+            av.pause(); this.paused = true;
+            if (root.MonCloudiCore && root.MonCloudiCore.Store.flushLibrary) root.MonCloudiCore.Store.flushLibrary();
+          }
         } catch (e) {}
       } else {
         var video = document.getElementById('html5-player');
@@ -266,6 +278,7 @@
         try { document.getElementById('html5-player').currentTime = target; } catch (e) {}
       }
       this.currentSec = target;
+      this.nextCountdownDismissed = false; // un seek ré-arme le compte à rebours de fin d'épisode
       this.showOsd();
       this.renderOsd();
     },
@@ -350,6 +363,7 @@
     },
 
     onTimeTick: function () {
+      if (!this.active || !this.session) return; // callback en file d'événements après fermeture du lecteur
       var Store = root.MonCloudiCore.Store;
       // Persist progress every 10 seconds
       if (!this.session.isLive && this.session.item && Math.abs(this.currentSec - this.lastSavedSec) >= 10) {
@@ -380,7 +394,7 @@
       // Next episode countdown 12s before end
       if (!this.session.isLive && this.session.onNextEpisode && Store.settings.autoPlayNextEpisode && this.durationSec > 60) {
         var rem = this.durationSec - this.currentSec;
-        if (rem <= 12 && rem > 0 && this.nextCountdown === null) {
+        if (rem <= 12 && rem > 0 && this.nextCountdown === null && !this.nextCountdownDismissed) {
           this.startNextCountdown();
         }
       }
@@ -432,6 +446,10 @@
     renderOsd: function () {
       var overlay = document.getElementById('player-overlay');
       if (!overlay || !this.active || !this.session) return;
+      // Mémoriser le focus (signature stable) pour le restaurer après reconstruction de l'OSD
+      var prevFocus = document.activeElement;
+      var osdFocusSig = (prevFocus && prevFocus !== document.body && overlay.contains(prevFocus) && root.MonCloudiRemote)
+        ? root.MonCloudiRemote.signature(prevFocus) : null;
       var Store = root.MonCloudiCore.Store;
       var s = Store.settings;
       var curSrc = (this.session.sources && this.session.sources[this.sourceIndex]) ? this.session.sources[this.sourceIndex] : null;
@@ -524,7 +542,17 @@
           Player.handleAction(act, this.getAttribute('data-idx'), this.getAttribute('data-val'));
         };
       }
-      if (root.MonCloudiRemote) root.MonCloudiRemote.focusFirstIn(overlay);
+      // Ne (re)prendre le focus que si l'OSD est visible : restaurer l'élément précédent si possible,
+      // sinon ne focusser le 1er élément que si le focus a été perdu par le re-render.
+      if (root.MonCloudiRemote && this.osdVisible) {
+        var restoredFocus = osdFocusSig ? root.MonCloudiRemote.findBySignature(overlay, osdFocusSig) : null;
+        if (restoredFocus) {
+          root.MonCloudiRemote.focusElement(restoredFocus);
+        } else {
+          var ae = document.activeElement;
+          if (!ae || ae === document.body || !overlay.contains(ae)) root.MonCloudiRemote.focusFirstIn(overlay);
+        }
+      }
     },
 
     handleAction: function (act, idxStr, valStr) {
@@ -557,7 +585,9 @@
         if (this.session && this.session.onNextEpisode) this.session.onNextEpisode();
       } else if (act === 'cancel-next') {
         if (this.nextCountdownTimer) clearInterval(this.nextCountdownTimer);
+        this.nextCountdownTimer = null;
         this.nextCountdown = null;
+        this.nextCountdownDismissed = true; // ne pas redémarrer le compte à rebours au prochain tick
         this.renderOsd();
       }
     },
@@ -569,6 +599,8 @@
       if (this.active && this.session && !this.session.isLive && this.session.item && this.currentSec > 3) {
         root.MonCloudiCore.Store.recordProgress(this.session.item, this.session.episodeData, this.session.subtitle, this.currentSec, this.durationSec, 0);
       }
+      // Persister immédiatement les progresses en attente (sauvegarde throttlée à 30 s pendant la lecture)
+      if (root.MonCloudiCore && root.MonCloudiCore.Store.flushLibrary) root.MonCloudiCore.Store.flushLibrary();
       if (this.usingAvPlay) {
         try { window.webapis.avplay.stop(); window.webapis.avplay.close(); } catch (e) {}
       }

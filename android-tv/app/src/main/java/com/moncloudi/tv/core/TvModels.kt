@@ -1,15 +1,14 @@
 package com.moncloudi.tv.core
 
 import com.fasterxml.jackson.databind.DeserializationFeature
-import com.fasterxml.jackson.databind.SerializationFeature
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.lagradost.cloudstream3.LoadResponse
 import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.TvType
 
+// Mapper compact (pas d'INDENT_OUTPUT) : les écritures disque fréquentes (library, settings) ne paient plus le pretty-print.
 val tvMapper = jacksonObjectMapper()
     .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
-    .enable(SerializationFeature.INDENT_OUTPUT)
 
 data class RepositoryEntry(
     val name: String = "",

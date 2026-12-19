@@ -329,11 +329,24 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
                     plot = nowText
                 }
             }
-            TvType.TvSeries -> loadXtreamSeries(ch, url)
+            // Playlist M3U : une entrée "série" est déjà l'épisode unitaire (URL directe) → lisible comme un film.
+            TvType.TvSeries -> if (account.type == IptvType.M3U) loadM3uEntryAsMovie(ch, url) else loadXtreamSeries(ch, url)
             else -> newMovieLoadResponse(ch.name, url, TvType.Movie, ch.streamUrl) {
                 posterUrl = ch.logo
                 backgroundPosterUrl = ch.logo
             }
+        }
+    }
+
+    /** Entrée "série" d'une playlist M3U : l'URL de la playlist est déjà l'épisode unitaire.
+     *  Exposée comme un MovieLoadResponse lisible ; le label SxxExx du nom est parsé s'il est présent. */
+    private suspend fun loadM3uEntryAsMovie(ch: IptvChannel, url: String): LoadResponse {
+        val epMatch = Regex("""[Ss](\d{1,2})\s*[Ee](\d{1,3})""").find(ch.name)
+        val epLabel = epMatch?.let { "S${it.groupValues[1].toInt()}·E${it.groupValues[2].toInt()}" }
+        return newMovieLoadResponse(ch.name, url, TvType.Movie, ch.streamUrl) {
+            posterUrl = ch.logo
+            backgroundPosterUrl = ch.logo
+            if (epLabel != null) plot = "Épisode $epLabel"
         }
     }
 

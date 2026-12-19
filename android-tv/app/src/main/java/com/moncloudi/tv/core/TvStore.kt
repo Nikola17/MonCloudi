@@ -9,6 +9,14 @@ import com.fasterxml.jackson.module.kotlin.readValue
 import com.lagradost.cloudstream3.TvType
 import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 object TvLogger {
     private const val TAG = "MonCloudiTV"
@@ -59,7 +67,51 @@ object TvStore {
     private inline fun <reified T> readJson(file: File, fallback: () -> T): T =
         if (file.isFile) runCatching { tvMapper.readValue<T>(file) }.getOrElse { fallback() } else fallback()
 
-    private fun writeJson(file: File, value: Any) {
+    // ---- Écritures disque débounce sur Dispatchers.IO (jamais sur le thread main) ----
+    private const val WRITE_DEBOUNCE_MS = 5_000L
+    private const val PROGRESS_TTL_MS = 30L * 24 * 60 * 60 * 1000 // purge des progress de plus de 30 jours
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val flushMutex = Mutex()
+    private var writeJob: Job? = null
+    private var lastDiskWriteAt = 0L
+    private val pendingWrites = LinkedHashMap<File, Any>()
+
+    /** Planifie une écriture disque : regroupée avec les écritures rapprochées (fenêtre de 5 s), exécutée sur IO. */
+    @Synchronized
+    private fun enqueueWrite(file: File, value: Any) {
+        pendingWrites[file] = value
+        if (writeJob?.isActive == true) return
+        val waitMs = (WRITE_DEBOUNCE_MS - (System.currentTimeMillis() - lastDiskWriteAt)).coerceAtLeast(0L)
+        writeJob = ioScope.launch {
+            if (waitMs > 0) delay(waitMs)
+            drainPendingWrites()
+        }
+    }
+
+    /** Force l'écriture immédiate (sur IO) de tout ce qui est en attente — appelée à la fermeture du lecteur. */
+    fun flushWrites() {
+        ioScope.launch { drainPendingWrites() }
+    }
+
+    private suspend fun drainPendingWrites() = flushMutex.withLock {
+        while (true) {
+            val batch = synchronized(this) {
+                if (pendingWrites.isEmpty()) {
+                    writeJob = null
+                    null
+                } else {
+                    val copy = pendingWrites.toList()
+                    pendingWrites.clear()
+                    lastDiskWriteAt = System.currentTimeMillis()
+                    copy
+                }
+            } ?: return@withLock
+            batch.forEach { (file, value) -> writeJsonNow(file, value) }
+        }
+    }
+
+    /** Écriture bloquante — appelée uniquement depuis drainPendingWrites (IO) ou exportBackupFile (action utilisateur explicite). */
+    private fun writeJsonNow(file: File, value: Any) {
         runCatching {
             file.parentFile?.mkdirs()
             val tmp = File(file.parentFile, "${file.name}.tmp")
@@ -75,7 +127,7 @@ object TvStore {
     fun updateSettings(transform: (TvSettings) -> TvSettings) {
         val next = transform(settings)
         settings = next
-        if (::rootDir.isInitialized) writeJson(File(rootDir, "settings.json"), next)
+        if (::rootDir.isInitialized) enqueueWrite(File(rootDir, "settings.json"), next)
     }
 
     @Synchronized
@@ -119,8 +171,15 @@ object TvStore {
             ?: if (profile.kids && !target.kids) settings.parentalPin?.takeIf { it.isNotBlank() } else null
 
     private fun saveLibrary(next: LibraryData) {
-        library = next
-        if (::rootDir.isInitialized) writeJson(libraryFile(profile.id), next)
+        // Purge les entrées progress de plus de 30 jours pour borner la taille de library.json.
+        val cutoff = System.currentTimeMillis() - PROGRESS_TTL_MS
+        val purged = if (next.progress.values.any { it.updatedAt < cutoff }) {
+            next.copy(progress = next.progress.filterValues { it.updatedAt >= cutoff })
+        } else {
+            next
+        }
+        library = purged
+        if (::rootDir.isInitialized) enqueueWrite(libraryFile(profile.id), purged)
     }
 
     // ---- Favorites ----
@@ -297,7 +356,8 @@ object TvStore {
     fun exportBackupFile(): File {
         val dir = File(rootDir, "backups").apply { mkdirs() }
         val file = File(dir, "moncloudi-tv-backup.json")
-        writeJson(file, BackupBundle(settings, library))
+        // Action utilisateur explicite : écriture directe (l'état en mémoire est toujours à jour).
+        writeJsonNow(file, BackupBundle(settings, library))
         return file
     }
 
@@ -308,6 +368,7 @@ object TvStore {
         val bundle = runCatching { tvMapper.readValue<BackupBundle>(file) }.getOrNull() ?: return false
         updateSettings { bundle.settings }
         saveLibrary(bundle.library)
+        flushWrites() // persiste immédiatement les paramètres/library importés
         return true
     }
 

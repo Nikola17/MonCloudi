@@ -45,7 +45,7 @@ fun TvStatsScreen(onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                StatCard("Temps visionné", timeText, Modifier.weight(1f))
+                StatCard("Position cumulée", timeText, Modifier.weight(1f))
                 StatCard("Titres terminés", "${stats.watchedCount}", Modifier.weight(1f))
                 StatCard("Favoris", "${stats.favoritesCount}", Modifier.weight(1f))
                 StatCard("Collections", "${stats.collectionsCount}", Modifier.weight(1f))

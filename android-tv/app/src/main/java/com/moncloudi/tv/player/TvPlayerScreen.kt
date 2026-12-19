@@ -131,7 +131,7 @@ fun TvPlayerScreen(
     val context = LocalContext.current
     val settings = TvStore.settings
     var sourceIndex by remember(session) { mutableIntStateOf(session.initialSourceIndex.coerceIn(0, (session.links.size - 1).coerceAtLeast(0))) }
-    var failedCount by remember(session) { mutableIntStateOf(0) }
+    val failedSources = remember(session) { mutableSetOf<Int>() }
     var hudVisible by remember { mutableStateOf(true) }
     var activePanel by remember { mutableStateOf(TrackPanel.NONE) }
     var isPlaying by remember { mutableStateOf(true) }
@@ -231,7 +231,6 @@ fun TvPlayerScreen(
             override fun onPlaybackStateChanged(state: Int) {
                 isBuffering = state == Player.STATE_BUFFERING
                 if (state == Player.STATE_READY) {
-                    failedCount = 0
                     val d = player.duration
                     if (d > 0) durMs = d
                 }
@@ -251,10 +250,13 @@ fun TvPlayerScreen(
 
             override fun onPlayerError(error: PlaybackException) {
                 TvLogger.error("ExoPlayer error on ${currentLink.name}", error)
-                // Auto-fallback to next source if available!
-                if (session.links.size > 1 && failedCount + 1 < session.links.size) {
-                    failedCount += 1
-                    val nextIdx = (sourceIndex + 1) % session.links.size
+                // Auto-fallback : on ne revient jamais sur une source déjà en échec dans cette session.
+                // failedSources n'est PAS réinitialisé sur STATE_READY (sinon boucle infinie entre sources).
+                failedSources += sourceIndex
+                val nextIdx = (1 until session.links.size)
+                    .map { (sourceIndex + it) % session.links.size }
+                    .firstOrNull { it !in failedSources }
+                if (nextIdx != null) {
                     fallbackNotice = "Source « ${currentLink.name} » en échec — bascule sur ${session.links[nextIdx].name}…"
                     sourceIndex = nextIdx
                 } else {
@@ -273,6 +275,7 @@ fun TvPlayerScreen(
                     player.duration / 1000.0,
                 )
             }
+            TvStore.flushWrites() // écriture immédiate (sur IO) de la progression à la fermeture
             player.removeListener(listener)
             player.release()
         }
@@ -485,13 +488,13 @@ fun TvPlayerScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         if (session.links.size > 1) {
                             TvButton("Source suivante", primary = true, onClick = {
-                                failedCount = 0
+                                failedSources.clear() // choix manuel : réinitialise le suivi automatique
                                 sourceIndex = (sourceIndex + 1) % session.links.size
                             })
                         }
                         TvButton("Réessayer", onClick = {
                             errorMsg = null
-                            failedCount = 0
+                            failedSources.remove(sourceIndex) // l'utilisateur demande explicitement de retenter cette source
                             player.prepare()
                             player.play()
                         })
@@ -684,7 +687,7 @@ fun TvPlayerScreen(
                                     val selected = idx == sourceIndex
                                     TvFocusBox(
                                         onClick = {
-                                            failedCount = 0
+                                            failedSources.clear() // choix manuel : réinitialise le suivi automatique
                                             sourceIndex = idx
                                             TvStore.setPreferredSource(session.apiName, session.itemUrl, link.name)
                                             activePanel = TrackPanel.NONE

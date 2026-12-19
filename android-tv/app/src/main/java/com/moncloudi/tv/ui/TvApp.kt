@@ -59,15 +59,21 @@ import com.moncloudi.tv.providers.BuiltinProviders
 import com.moncloudi.tv.providers.IptvProvider
 import com.moncloudi.tv.providers.StremioApiProvider
 import com.moncloudi.tv.providers.TvPerson
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.util.Collections
+
+/** Scope applicatif survivant aux compositions : porte les callbacks [PlaySession] (épisode suivant, zapping CH+/CH−)
+ *  invoqués depuis le lecteur, après que l'écran d'origine a quitté la composition (son scope d'écran est annulé). */
+val TvAppScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
 /** Mirrors Desktop's exact 5 sidebar tabs (Live TV Guide lives inside Home top bar, identical to PC!). */
 enum class TvTab(val label: String) {
@@ -188,8 +194,14 @@ enum class TvHomeTab(val label: String, val types: Set<TvType>?) {
 @Composable
 fun MonCloudiTvRoot() {
     MonCloudiTvTheme {
+        // Démarrage : le profil courant est « à valider » s'il est protégé par un PIN — dans ce cas le
+        // sélecteur s'affiche même avec un seul profil et ne pourra pas être fermé sans validation.
+        var profileValidated by remember { mutableStateOf(TvStore.profile.pin.isNullOrBlank()) }
         var showProfiles by remember {
-            mutableStateOf(TvStore.settings.askProfileAtStartup && TvStore.settings.profiles.size >= 2)
+            mutableStateOf(
+                (TvStore.settings.askProfileAtStartup && TvStore.settings.profiles.size >= 2) ||
+                    !TvStore.profile.pin.isNullOrBlank(),
+            )
         }
         var activePlayer by remember { mutableStateOf<PlaySession?>(null) }
         var tab by remember { mutableStateOf(TvTab.Home) }
@@ -229,7 +241,8 @@ fun MonCloudiTvRoot() {
 
         BackHandler(enabled = activePlayer == null && (showProfiles || backStack.isNotEmpty() || tab != TvTab.Home)) {
             when {
-                showProfiles -> showProfiles = false
+                // Tant qu'aucun profil n'a été validé (profil courant verrouillé par PIN), Retour ne ferme pas le sélecteur.
+                showProfiles -> if (profileValidated) showProfiles = false
                 backStack.isNotEmpty() -> backStack.removeAt(backStack.lastIndex)
                 tab != TvTab.Home -> tab = TvTab.Home
             }
@@ -355,9 +368,10 @@ fun MonCloudiTvRoot() {
                                 tab = TvTab.Home
                                 showToast("Profil : ${selected.name}")
                             }
+                            profileValidated = true
                             showProfiles = false
                         },
-                        onClose = if (TvStore.settings.profiles.isNotEmpty()) ({ showProfiles = false }) else null,
+                        onClose = if (profileValidated) ({ showProfiles = false }) else null,
                     )
                 }
             }

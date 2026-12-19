@@ -399,6 +399,7 @@ object Store {
 
     @Synchronized
     fun switchProfile(id: String) {
+        flushLibrary() // land the current profile's pending changes before leaving it
         Parental.unlocked = false
         updateSettings { it.copy(currentProfile = id) }
         library = readJsonFile(AppDirs.libraryFile(id)) { UserLibrary() }
@@ -420,6 +421,7 @@ object Store {
     /** Reloads everything from disk (after restoring a backup). */
     @Synchronized
     fun reload() {
+        flushLibrary()
         settings = migrate(readJsonFile(AppDirs.settingsFile) { Settings() })
         library = readJsonFile(AppDirs.libraryFile(settings.currentProfile)) { UserLibrary() }
     }
@@ -435,20 +437,64 @@ object Store {
         writeJsonFile(AppDirs.settingsFile, settings)
     }
 
-    @Synchronized
+    // Library disk writes go through a single worker thread: progress is saved every 10 s during
+    // playback, and writing the whole JSON under the Store monitor used to block every UI thread
+    // that touches Store. Bursts are coalesced (400 ms) and each write carries the profile it
+    // belongs to, captured when the change happened.
+    private val libraryWriter = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "library-writer").apply { isDaemon = true }
+    }
+    private val writeLock = Any()
+    private var pendingWrite: Pair<UserLibrary, String>? = null
+    private var writeScheduled = false
+
+    private fun scheduleLibraryWrite(snapshot: Pair<UserLibrary, String>) {
+        val start = synchronized(writeLock) {
+            pendingWrite = snapshot
+            if (writeScheduled) false else { writeScheduled = true; true }
+        }
+        if (!start) return
+        libraryWriter.execute {
+            try {
+                while (true) {
+                    Thread.sleep(400) // coalesce bursts
+                    val task = synchronized(writeLock) { pendingWrite?.also { pendingWrite = null } } ?: break
+                    runCatching { writeJsonFile(AppDirs.libraryFile(task.second), task.first) }
+                }
+            } finally {
+                val again = synchronized(writeLock) { writeScheduled = false; pendingWrite != null }
+                if (again) {
+                    val task = synchronized(writeLock) { pendingWrite }
+                    if (task != null) scheduleLibraryWrite(task)
+                }
+            }
+        }
+    }
+
+    /** Lands any pending library write now (profile switch, reload, app exit). */
+    fun flushLibrary() {
+        val task = synchronized(writeLock) { pendingWrite?.also { pendingWrite = null } } ?: return
+        runCatching { writeJsonFile(AppDirs.libraryFile(task.second), task.first) }
+    }
+
     fun updateLibrary(block: (UserLibrary) -> UserLibrary) {
-        val updated = block(library)
-        if (updated === library) return
-        library = updated.copy(modifiedAt = System.currentTimeMillis())
-        writeJsonFile(AppDirs.libraryFile(settings.currentProfile), library)
+        val snapshot = synchronized(this) {
+            val updated = block(library)
+            if (updated === library) return
+            library = updated.copy(modifiedAt = System.currentTimeMillis())
+            library to settings.currentProfile
+        }
+        scheduleLibraryWrite(snapshot)
         runCatching { onLibraryChanged?.invoke() }
     }
 
     /** Replaces the library with one merged from the sync folder (does not notify the sync again). */
-    @Synchronized
     fun replaceLibrary(merged: UserLibrary) {
-        library = merged
-        writeJsonFile(AppDirs.libraryFile(settings.currentProfile), library)
+        val snapshot = synchronized(this) {
+            library = merged
+            library to settings.currentProfile
+        }
+        scheduleLibraryWrite(snapshot)
     }
 
     fun isFavorite(apiName: String, url: String) =

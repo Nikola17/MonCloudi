@@ -53,9 +53,16 @@ object PlayQueue {
         }
     }
 
+    /**
+     * The episodes of the dub shown by default (the first one, like the details page and [play]).
+     * Episode counting (new-episode watcher, trackers) must use the same dub as playback,
+     * otherwise a multi-dub anime notifies for episodes of the dub nobody watches.
+     */
+    fun defaultEpisodes(response: LoadResponse): List<Episode> = episodesByDub(response).values.firstOrNull().orEmpty()
+
     /** "Lire" from anywhere: resumes where the user left off. */
     fun play(api: MainAPI, response: LoadResponse, autoPlay: Boolean = false): Boolean {
-        val queue = build(response, episodesByDub(response).values.firstOrNull().orEmpty())
+        val queue = build(response, defaultEpisodes(response))
         val index = startIndex(response, queue)
         if (index < 0) return false
         PlaybackManager.request(PlayRequest(api, response, queue, index, autoPlay = autoPlay))
@@ -70,7 +77,7 @@ object PlayQueue {
         val item = Store.library.playQueue.firstOrNull() ?: return null
         val api = com.moncloudi.plugins.PluginManager.providers.firstOrNull { it.name == item.apiName } ?: return null
         val response = runCatching { api.load(item.url) }.getOrNull() ?: return null
-        val queue = build(response, episodesByDub(response).values.firstOrNull().orEmpty())
+        val queue = build(response, defaultEpisodes(response))
         val index = startIndex(response, queue)
         if (index < 0) return null
         return PlayRequest(api, response, queue, index, autoPlay = true, fromQueue = true)

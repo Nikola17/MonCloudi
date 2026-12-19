@@ -59,7 +59,13 @@ object EpisodeWatcher {
                     runCatching {
                         val response = withTimeout(60_000) { api.load(item.url) } ?: return@runCatching
                         record(item, response)
-                    }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                    }.onFailure {
+                        // A per-series timeout (TimeoutCancellationException) is an ordinary failure:
+                        // rethrowing it would cancel the whole cycle and silence every other series.
+                        if (it is kotlinx.coroutines.CancellationException &&
+                            it !is kotlinx.coroutines.TimeoutCancellationException
+                        ) throw it
+                    }
                 }
             }
         }.awaitAll()
@@ -74,7 +80,7 @@ object EpisodeWatcher {
 
     /** Remembers the episode count of [item]; returns the release when there are more episodes than last time. */
     fun record(item: SavedItem, response: LoadResponse): NewEpisode? {
-        val episodes = PlayQueue.episodesByDub(response).values.maxByOrNull { it.size } ?: return null
+        val episodes = PlayQueue.defaultEpisodes(response).ifEmpty { return null }
         return record(item, episodes.size, latestLabel(episodes))
     }
 

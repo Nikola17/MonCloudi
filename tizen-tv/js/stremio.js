@@ -117,15 +117,21 @@
 
   function fetchJson(url, opts) {
     var options = opts || {};
-    var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    var timer = controller ? setTimeout(function () { controller.abort(); }, options.timeout || 22000) : null;
+    // Timeout basé sur Promise.race : AbortController n'existe pas sur Tizen <= 5 (Chromium < 66),
+    // l'ancienne approche désactivait silencieusement le timeout sur ces TV (requêtes pendantes à l'infini).
+    var timeoutMs = options.timeout || 22000;
+    var timer = null;
+    var timeoutPromise = new Promise(function (_, reject) {
+      timer = setTimeout(function () {
+        reject(new Error('Délai dépassé (' + (timeoutMs >= 1000 ? Math.round(timeoutMs / 1000) + ' s' : timeoutMs + ' ms') + ')'));
+      }, timeoutMs);
+    });
     var fetchOpts = {
       method: options.method || 'GET',
       headers: options.headers || {}
     };
     if (options.body) fetchOpts.body = options.body;
-    if (controller) fetchOpts.signal = controller.signal;
-    return fetch(url, fetchOpts).then(function (resp) {
+    return Promise.race([fetch(url, fetchOpts), timeoutPromise]).then(function (resp) {
       if (timer) clearTimeout(timer);
       return resp.text().then(function (txt) {
         try { return JSON.parse(txt); } catch (e) { return {}; }

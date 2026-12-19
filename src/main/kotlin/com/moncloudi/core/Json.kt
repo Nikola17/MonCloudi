@@ -21,11 +21,29 @@ inline fun <reified T> readJsonFile(file: File, default: () -> T): T =
         default()
     }
 
+/**
+ * Atomic write: a unique temporary file in the same directory, then an atomic move over the target.
+ * Readers never see a half-written or missing file, and concurrent writers can't interleave.
+ */
 fun writeJsonFile(file: File, value: Any) {
-    val tmp = File(file.parentFile, file.name + ".tmp")
-    mapper.writeValue(tmp, value)
-    if (!tmp.renameTo(file)) {
-        file.delete()
-        tmp.renameTo(file)
+    val tmp = java.nio.file.Files.createTempFile(file.parentFile.toPath(), file.name, ".tmp").toFile()
+    try {
+        mapper.writeValue(tmp, value)
+        try {
+            java.nio.file.Files.move(
+                tmp.toPath(), file.toPath(),
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+            )
+        } catch (e: java.io.IOException) {
+            // File systems without atomic moves, or refusing to replace (some network drives):
+            // replace in two steps.
+            java.nio.file.Files.move(
+                tmp.toPath(), file.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+            )
+        }
+    } finally {
+        tmp.delete()
     }
 }

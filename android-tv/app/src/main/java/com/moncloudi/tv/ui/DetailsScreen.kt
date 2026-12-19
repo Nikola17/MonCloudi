@@ -44,7 +44,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -180,8 +179,6 @@ fun TvDetailsScreen(
     var showStatusDialog by remember { mutableStateOf(false) }
     var showCollectionsDialog by remember { mutableStateOf(false) }
 
-    val scope = rememberCoroutineScope()
-
     LaunchedEffect(route) {
         if (details == null && api != null) {
             loading = true
@@ -236,42 +233,47 @@ fun TvDetailsScreen(
             fun startPlay(dataUrl: String, epLabel: String?, chooseSource: Boolean, nextEp: Pair<String, () -> Unit>? = null) {
                 if (resolving) return
                 val isLive = loaded is LiveStreamLoadResponse
-                scope.launch {
+                // TvAppScope (pas le scope d'écran, annulé dès que le lecteur ouvre) : ce callback peut être
+                // invoqué depuis le lecteur via nextEpisode, après la disposal de TvDetailsScreen.
+                TvAppScope.launch {
                     resolving = true
-                    onToast("Recherche des sources…")
-                    val (links, subs) = TvLinkResolver.resolve(api, dataUrl, isLive)
-                    resolving = false
-                    if (links.isEmpty()) {
-                        onToast("Aucune source disponible")
-                        return@launch
-                    }
-                    if (chooseSource || (!TvStore.settings.autoPlayBestSource && links.size > 1)) {
-                        sourceDialogData = Triple(dataUrl, epLabel, links to subs)
-                    } else {
-                        val pref = TvStore.preferredSource(api.name, loaded.url)
-                        val startIdx = if (pref != null) links.indexOfFirst { it.name == pref }.coerceAtLeast(0) else 0
-                        TvStore.recordHistory(saved, epLabel, dataUrl)
-                        val resumeSec = if (!isLive && TvStore.settings.resumePlayback) {
-                            TvStore.progressOf(api.name, dataUrl)?.takeIf { !it.finished }?.positionSec ?: 0.0
-                        } else 0.0
-                        onPlaySession(
-                            PlaySession(
-                                title = loaded.name,
-                                subtitle = epLabel,
-                                apiName = api.name,
-                                itemUrl = loaded.url,
-                                posterUrl = loaded.posterUrl,
-                                type = loaded.type,
-                                episodeData = dataUrl,
-                                links = links,
-                                initialSourceIndex = startIdx,
-                                subtitles = subs,
-                                isLive = isLive,
-                                resumeFromSec = resumeSec,
-                                nextEpisodeTitle = nextEp?.first,
-                                nextEpisode = nextEp?.second,
-                            ),
-                        )
+                    try {
+                        onToast("Recherche des sources…")
+                        val (links, subs) = TvLinkResolver.resolve(api, dataUrl, isLive)
+                        if (links.isEmpty()) {
+                            onToast("Aucune source disponible")
+                            return@launch
+                        }
+                        if (chooseSource || (!TvStore.settings.autoPlayBestSource && links.size > 1)) {
+                            sourceDialogData = Triple(dataUrl, epLabel, links to subs)
+                        } else {
+                            val pref = TvStore.preferredSource(api.name, loaded.url)
+                            val startIdx = if (pref != null) links.indexOfFirst { it.name == pref }.coerceAtLeast(0) else 0
+                            TvStore.recordHistory(saved, epLabel, dataUrl)
+                            val resumeSec = if (!isLive && TvStore.settings.resumePlayback) {
+                                TvStore.progressOf(api.name, dataUrl)?.takeIf { !it.finished }?.positionSec ?: 0.0
+                            } else 0.0
+                            onPlaySession(
+                                PlaySession(
+                                    title = loaded.name,
+                                    subtitle = epLabel,
+                                    apiName = api.name,
+                                    itemUrl = loaded.url,
+                                    posterUrl = loaded.posterUrl,
+                                    type = loaded.type,
+                                    episodeData = dataUrl,
+                                    links = links,
+                                    initialSourceIndex = startIdx,
+                                    subtitles = subs,
+                                    isLive = isLive,
+                                    resumeFromSec = resumeSec,
+                                    nextEpisodeTitle = nextEp?.first,
+                                    nextEpisode = nextEp?.second,
+                                ),
+                            )
+                        }
+                    } finally {
+                        resolving = false
                     }
                 }
             }

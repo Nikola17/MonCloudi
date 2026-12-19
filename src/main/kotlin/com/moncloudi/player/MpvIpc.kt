@@ -160,8 +160,28 @@ object MpvIpc {
     /**
      * Sends commands on a separate, short-lived connection (mpv accepts several clients),
      * waiting for each answer so they run in order. Returns false if mpv could not be reached.
+     * Bounded by [SEND_TIMEOUT_MS]: a frozen mpv must never block its caller (UI thread, shutdown hook).
      */
+    private const val SEND_TIMEOUT_MS = 8_000L
+    private const val GET_TIMEOUT_MS = 4_000L
+    private val io = java.util.concurrent.Executors.newCachedThreadPool { r ->
+        Thread(r, "mpv-ipc").apply { isDaemon = true }
+    }
+
     fun send(path: String, vararg commands: List<Any?>): Boolean {
+        val future = io.submit<Boolean> { sendBlocking(path, *commands) }
+        return try {
+            future.get(SEND_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+        } catch (t: Exception) {
+            // Timeout or interrupted: cancel() interrupts the blocked pipe read (the channels are
+            // InterruptibleChannel), so the worker does not linger.
+            future.cancel(true)
+            Logger.info("IPC mpv : délai dépassé (${t.javaClass.simpleName})")
+            false
+        }
+    }
+
+    private fun sendBlocking(path: String, vararg commands: List<Any?>): Boolean {
         val connection = connectWhenReady(path, null, 5_000) ?: return false
         return try {
             val reader = connection.input.bufferedReader(Charsets.UTF_8)
@@ -189,8 +209,18 @@ object MpvIpc {
         }
     }
 
-    /** Reads [properties] (missing ones are left out), on a short-lived connection. */
+    /** Reads [properties] (missing ones are left out), on a short-lived connection. Bounded by [GET_TIMEOUT_MS]. */
     fun get(path: String, vararg properties: String): Map<String, com.fasterxml.jackson.databind.JsonNode> {
+        val future = io.submit<Map<String, com.fasterxml.jackson.databind.JsonNode>> { getBlocking(path, *properties) }
+        return try {
+            future.get(GET_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+        } catch (t: Exception) {
+            future.cancel(true)
+            emptyMap()
+        }
+    }
+
+    private fun getBlocking(path: String, vararg properties: String): Map<String, com.fasterxml.jackson.databind.JsonNode> {
         val connection = connectWhenReady(path, null, 1_500) ?: return emptyMap()
         val values = mutableMapOf<String, com.fasterxml.jackson.databind.JsonNode>()
         try {

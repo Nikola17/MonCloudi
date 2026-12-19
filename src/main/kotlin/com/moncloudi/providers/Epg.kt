@@ -138,8 +138,19 @@ class EpgStore(private val key: String) {
                         tmp.outputStream().use { input.copyTo(it, 256 * 1024) }
                     }
                     if (tmp.length() > 0) {
-                        file.delete()
-                        tmp.renameTo(file)
+                        // Atomic replace: a failed rename must not lose the previous guide.
+                        try {
+                            java.nio.file.Files.move(
+                                tmp.toPath(), file.toPath(),
+                                java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                            )
+                        } catch (e: java.io.IOException) {
+                            java.nio.file.Files.move(
+                                tmp.toPath(), file.toPath(),
+                                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                            )
+                        }
                     }
                 }
                 if (file.isFile) {

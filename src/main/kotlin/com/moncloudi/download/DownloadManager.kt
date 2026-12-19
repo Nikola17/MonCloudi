@@ -105,6 +105,7 @@ object DownloadManager {
     }
 
     private var lastSave = 0L
+    @Synchronized
     private fun save(force: Boolean = false) {
         val now = System.currentTimeMillis()
         if (!force && now - lastSave < 1500) return
@@ -112,6 +113,7 @@ object DownloadManager {
         runCatching { writeJsonFile(stateFile, items.toList()) }
     }
 
+    @Synchronized
     fun find(apiName: String, episodeData: String): DownloadItem? =
         items.firstOrNull { it.apiName == apiName && it.episodeData == episodeData }
 
@@ -157,6 +159,7 @@ object DownloadManager {
         }.distinctBy { it.url }.take(2)
     }
 
+    @Synchronized
     fun enqueue(request: PlayRequest, link: ExtractorLink, subtitles: List<com.lagradost.cloudstream3.SubtitleFile> = emptyList()) {
         val playable = request.playable
         val hls = link.type == ExtractorLinkType.M3U8 || link.url.contains(".m3u8")
@@ -244,12 +247,14 @@ object DownloadManager {
         }
     }
 
+    @Synchronized
     fun pause(id: String) {
         jobs.remove(id)?.cancel()
         update(id) { it.copy(status = DownloadStatus.PAUSED) }
         save(true)
     }
 
+    @Synchronized
     fun delete(id: String, deleteFile: Boolean = true) {
         jobs.remove(id)?.cancel()
         val item = items.firstOrNull { it.id == id } ?: return
@@ -271,6 +276,15 @@ object DownloadManager {
         val file = item.file
         val existing = if (file.exists()) file.length() else 0L
         app.baseClient.newCall(request(item.linkUrl, item.headers, existing)).execute().use { response ->
+            if (response.code == 416 && existing > 0) {
+                // Range unsatisfiable: the local file is already the whole resource (download
+                // finished but the app closed before marking it DONE). Trust Content-Range.
+                val total = response.header("Content-Range")?.substringAfter("*/")?.trim()?.toLongOrNull()
+                if (total != null && total == existing) {
+                    update(item.id) { it.copy(downloadedBytes = existing, totalBytes = existing) }
+                    return
+                }
+            }
             if (!response.isSuccessful) error("HTTP ${response.code}")
             val resumed = response.code == 206
             val body = response.body

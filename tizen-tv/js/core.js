@@ -2,7 +2,7 @@
 (function (root) {
   'use strict';
 
-  var APP_VERSION = '3.9.1';
+  var APP_VERSION = '3.9.2';
   var STORAGE_SETTINGS_KEY = 'moncloudi_tizen_settings_v1';
   var STORAGE_LIB_PREFIX = 'moncloudi_tizen_lib_v1_';
 
@@ -128,7 +128,11 @@
       if (typeof localStorage === 'undefined') return;
       localStorage.setItem(key, val);
     } catch (e) {
-      // Ignore quota errors cleanly
+      // Ne plus avaler silencieusement : quota dépassé = perte de données sans aucun signal
+      if (typeof console !== 'undefined' && console.warn) {
+        console.warn('MonCloudi: écriture localStorage échouée pour "' + key + '" (quota atteint ?)', e);
+      }
+      Store.lastStorageError = 'Échec écriture localStorage ("' + key + '") : ' + (e && e.name ? e.name : 'erreur');
     }
   }
 
@@ -156,6 +160,9 @@
     settings: defaultSettings(),
     library: defaultLibrary(),
     listeners: [],
+    _lastSaveAt: 0,
+    _pendingSave: false,
+    lastStorageError: null,
 
     init: function () {
       var raw = safeStorageGet(STORAGE_SETTINGS_KEY);
@@ -205,19 +212,58 @@
       if (raw) {
         try {
           this.library = Object.assign(defaultLibrary(), JSON.parse(raw));
+          if (this.purgeOldProgress()) {
+            // Des entrées de progression de plus de 30 jours ont été purgées : persister tout de suite
+            safeStorageSet(STORAGE_LIB_PREFIX + (profileId || 'default'), JSON.stringify(this.library));
+          }
           return;
         } catch (e) {}
       }
       this.library = defaultLibrary();
     },
 
-    saveLibrary: function () {
+    saveLibrary: function (opts) {
+      // Pendant la lecture, recordProgress appelle saveLibrary({throttle:true}) toutes les ~10 s :
+      // on limite à une écriture localStorage toutes les 30 s (flush à la pause/fermeture via flushLibrary).
+      var throttle = !!(opts && opts.throttle);
+      var now = Date.now();
+      if (throttle && now - (this._lastSaveAt || 0) < 30000) {
+        this._pendingSave = true;
+        return;
+      }
+      this._lastSaveAt = now;
+      this._pendingSave = false;
       var pid = this.settings.currentProfile || 'default';
       safeStorageSet(STORAGE_LIB_PREFIX + pid, JSON.stringify(this.library));
       this.notify();
     },
 
+    // Force l'écriture des changements en attente (pause / fermeture du lecteur / changement de profil)
+    flushLibrary: function () {
+      if (!this._pendingSave) return;
+      this._pendingSave = false;
+      this._lastSaveAt = 0;
+      this.saveLibrary();
+    },
+
+    // Purge les entrées de progression de plus de 30 jours (croissance illimitée sinon)
+    purgeOldProgress: function () {
+      var cutoff = Date.now() - 30 * 24 * 3600 * 1000;
+      var progress = this.library.progress || {};
+      var removed = false;
+      var keys = Object.keys(progress);
+      for (var i = 0; i < keys.length; i++) {
+        var entry = progress[keys[i]];
+        if (!entry || !entry.updatedAt || entry.updatedAt < cutoff) {
+          delete progress[keys[i]];
+          removed = true;
+        }
+      }
+      return removed;
+    },
+
     switchProfile: function (profileId) {
+      this.flushLibrary(); // persister les progresses en attente avant de changer de bibliothèque
       this.settings.currentProfile = profileId;
       safeStorageSet(STORAGE_SETTINGS_KEY, JSON.stringify(this.settings));
       this.loadLibrary(profileId);
@@ -425,7 +471,7 @@
         var day = new Date().toISOString().slice(0, 10);
         this.library.dailyWatchSeconds[day] = (this.library.dailyWatchSeconds[day] || 0) + deltaWatchedSec;
       }
-      this.saveLibrary();
+      this.saveLibrary({ throttle: true }); // écriture localStorage limitée à 1 toutes les 30 s pendant la lecture
     },
 
     getProgress: function (apiName, episodeData) {
@@ -462,7 +508,36 @@
     importBackupJson: function (jsonText) {
       var parsed = JSON.parse(jsonText);
       if (!parsed || !parsed.settings) throw new Error('Format de sauvegarde invalide');
-      this.settings = Object.assign(defaultSettings(), parsed.settings);
+      var next = Object.assign(defaultSettings(), parsed.settings);
+      // Mêmes validations que init() : un backup malformé ne doit pas planter l'app au prochain render
+      if (!Array.isArray(next.profiles) || next.profiles.length === 0) {
+        throw new Error('Sauvegarde invalide : "settings.profiles" doit être un tableau non vide');
+      }
+      for (var p = 0; p < next.profiles.length; p++) {
+        var prof = next.profiles[p];
+        if (!prof || typeof prof !== 'object' || typeof prof.id !== 'string' || !prof.id) {
+          throw new Error('Sauvegarde invalide : le profil n°' + (p + 1) + ' n\'a pas d\'identifiant valide');
+        }
+      }
+      if (!Array.isArray(next.stremioAddons)) {
+        throw new Error('Sauvegarde invalide : "settings.stremioAddons" doit être un tableau');
+      }
+      if (!Array.isArray(next.iptvAccounts)) {
+        throw new Error('Sauvegarde invalide : "settings.iptvAccounts" doit être un tableau');
+      }
+      if (parsed.libraries !== undefined) {
+        if (!parsed.libraries || typeof parsed.libraries !== 'object' || Array.isArray(parsed.libraries)) {
+          throw new Error('Sauvegarde invalide : "libraries" doit être un objet');
+        }
+        var libKeys = Object.keys(parsed.libraries);
+        for (var li = 0; li < libKeys.length; li++) {
+          var lib = parsed.libraries[libKeys[li]];
+          if (!lib || typeof lib !== 'object' || Array.isArray(lib)) {
+            throw new Error('Sauvegarde invalide : la bibliothèque "' + libKeys[li] + '" doit être un objet');
+          }
+        }
+      }
+      this.settings = next;
       safeStorageSet(STORAGE_SETTINGS_KEY, JSON.stringify(this.settings));
       if (parsed.libraries) {
         var keys = Object.keys(parsed.libraries);

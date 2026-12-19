@@ -22,7 +22,7 @@ object MalTracker : Tracker {
 
     private fun enc(value: String) = URLEncoder.encode(value, Charsets.UTF_8)
 
-    private fun randomToken(length: Int): String {
+    internal fun randomToken(length: Int): String {
         val chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
         val random = SecureRandom()
         return String(CharArray(length) { chars[random.nextInt(chars.length)] })

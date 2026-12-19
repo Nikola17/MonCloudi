@@ -11,7 +11,6 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import java.net.URLEncoder
-import java.util.concurrent.ConcurrentHashMap
 
 data class TvPerson(
     val name: String,
@@ -74,10 +73,20 @@ data class TvPersonDetails(
  * - Uses TMDB automatically if an API key is provided; otherwise works 100% out of the box via Cinemeta + Wikidata + IMDb Suggestions + Wikipedia FR + Metahub.
  */
 object TvEnrichment {
-    private val enrichedCache = ConcurrentHashMap<String, TvEnriched>()
-    private val personCache = ConcurrentHashMap<String, TvPersonDetails>()
-    private val headshotCache = ConcurrentHashMap<String, Pair<String?, String?>>()
-    private val genreCatalogCache = ConcurrentHashMap<String, List<TvSimilarTitle>>()
+    /** LRU bornée et synchronisée : éviction des entrées les plus anciennes au-delà de [maxSize]. */
+    private class LruCache<K, V>(private val maxSize: Int = 200) {
+        private val map = object : LinkedHashMap<K, V>(maxSize, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?) = size > maxSize
+        }
+        @Synchronized fun get(key: K): V? = map[key]
+        @Synchronized fun put(key: K, value: V) { map[key] = value }
+        @Synchronized fun clear() { map.clear() }
+    }
+
+    private val enrichedCache = LruCache<String, TvEnriched>()
+    private val personCache = LruCache<String, TvPersonDetails>()
+    private val headshotCache = LruCache<String, Pair<String?, String?>>()
+    private val genreCatalogCache = LruCache<String, List<TvSimilarTitle>>()
     private val headers = mapOf("User-Agent" to "MonCloudiTV/3.8 (https://github.com/Nikola17/MonCloudi)")
 
     fun clear() {
@@ -92,7 +101,7 @@ object TvEnrichment {
     suspend fun of(response: LoadResponse): TvEnriched? {
         if (response.type == TvType.Live) return null
         val key = "${response.apiName}|${response.url}"
-        enrichedCache[key]?.let { return it }
+        enrichedCache.get(key)?.let { return it }
         val result = withContext(Dispatchers.IO) {
             val tmdbKey = TvStore.settings.tmdbApiKey.trim()
             val base = fetchCinemetaEnriched(response) ?: TvEnriched()
@@ -105,7 +114,7 @@ object TvEnrichment {
             } else withTmdb.similar
             withTmdb.copy(cast = finalCast, similar = finalSimilar)
         }
-        enrichedCache[key] = result
+        enrichedCache.put(key, result)
         return result
     }
 
@@ -206,14 +215,14 @@ object TvEnrichment {
         val type = if (response.type == TvType.TvSeries || response.type == TvType.Anime) "series" else "movie"
         val genre = response.tags?.firstOrNull()?.trim()?.takeIf { it.isNotBlank() }
         val key = "$type|${genre ?: "top"}"
-        val pool = genreCatalogCache.getOrPut(key) {
+        val pool = genreCatalogCache.get(key) ?: run {
             val url = if (genre != null) {
                 "https://v3-cinemeta.strem.io/catalog/$type/top/genre=${URLEncoder.encode(genre, "UTF-8")}.json"
             } else {
                 "https://v3-cinemeta.strem.io/catalog/$type/top.json"
             }
             val root = tvMapper.readTree(app.get(url, timeout = 12).text)
-            root.path("metas").take(30).mapNotNull { m ->
+            val fresh = root.path("metas").take(30).mapNotNull { m ->
                 val title = m.path("name").asText().takeIf { it.isNotBlank() } ?: return@mapNotNull null
                 val poster = m.path("poster").asText().takeIf { it.startsWith("http") }
                 TvSimilarTitle(
@@ -224,6 +233,8 @@ object TvEnrichment {
                     genres = m.path("genres").map { it.asText() },
                 )
             }
+            genreCatalogCache.put(key, fresh)
+            fresh
         }
         val selfClean = cleanTitle(response.name).lowercase()
         pool.filterNot { it.title.lowercase() == selfClean }.take(14)
@@ -249,7 +260,7 @@ object TvEnrichment {
 
     private suspend fun imdbHeadshot(name: String): Pair<String?, String?> {
         val key = name.trim().lowercase()
-        headshotCache[key]?.let { return it }
+        headshotCache.get(key)?.let { return it }
         val found = runCatching {
             val slug = URLEncoder.encode(key, "UTF-8").replace("+", "%20")
             val root = tvMapper.readTree(app.get("https://v3.sg.media-imdb.com/suggestion/x/$slug.json", headers = headers, timeout = 8).text)
@@ -259,13 +270,13 @@ object TvEnrichment {
             val photo = rawUrl?.replace(Regex("\\._V1_.*\\.jpg$", RegexOption.IGNORE_CASE), "._V1_UX320_.jpg")
             nm to photo
         }.getOrDefault(null to null)
-        headshotCache[key] = found
+        headshotCache.put(key, found)
         return found
     }
 
     suspend fun personDetails(person: TvPerson): TvPersonDetails {
         val key = "${person.tmdbId ?: ""}|${person.imdbId ?: ""}|${person.name.lowercase()}"
-        personCache[key]?.let { return it }
+        personCache.get(key)?.let { return it }
         val details = withContext(Dispatchers.IO) {
             val tmdbKey = TvStore.settings.tmdbApiKey.trim()
             if (tmdbKey.isNotEmpty() && person.tmdbId != null) {
@@ -273,7 +284,7 @@ object TvEnrichment {
             }
             fetchZeroConfigPerson(person)
         }
-        personCache[key] = details
+        personCache.put(key, details)
         return details
     }
 

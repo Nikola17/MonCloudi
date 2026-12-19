@@ -28,6 +28,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -109,6 +110,17 @@ fun TvSearchScreen(
     val scope = rememberCoroutineScope()
     val providers = visibleTvProviders()
     var pickMultiSource by remember { mutableStateOf<List<SearchResponse>?>(null) }
+
+    // À la disposal de l'écran (changement d'onglet, ouverture d'une fiche…) : annule la recherche en cours
+    // et débloque les entrées restées "Loading" dans le singleton, sinon le spinner tournerait indéfiniment.
+    DisposableEffect(Unit) {
+        onDispose {
+            TvSearchState.job?.cancel()
+            TvSearchState.job = null
+            val stuck = TvSearchState.results.entries.filter { it.value is TvProviderResult.Loading }.map { it.key }
+            stuck.forEach { TvSearchState.results[it] = TvProviderResult.Failed("Recherche interrompue") }
+        }
+    }
 
     fun runSearch(raw: String) {
         val q = raw.trim()

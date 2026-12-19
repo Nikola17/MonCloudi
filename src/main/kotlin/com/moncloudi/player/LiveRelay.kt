@@ -171,6 +171,7 @@ object LiveRelay {
      * Address the player opens for this channel. The previous channel is closed first, so only one
      * connection to the provider exists at any time.
      */
+    @Synchronized
     fun open(sources: List<LiveSource>): String {
         require(sources.isNotEmpty())
         val port = ensureStarted()
@@ -182,6 +183,7 @@ object LiveRelay {
     }
 
     /** Stops the current channel and its provider connection. */
+    @Synchronized
     fun close() {
         current?.let {
             it.close()

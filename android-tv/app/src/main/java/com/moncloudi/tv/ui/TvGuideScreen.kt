@@ -131,7 +131,9 @@ fun TvGuideScreen(
 
     fun launchChannel(acc: IptvProvider, list: List<IptvChannel>, idx: Int) {
         val ch = list.getOrNull(idx) ?: return
-        scope.launch {
+        // TvAppScope (pas le scope d'écran, annulé dès que le lecteur ouvre) : ce callback est invoqué
+        // depuis le lecteur pour le zapping CH+/CH−, après la disposal de TvGuideScreen.
+        TvAppScope.launch {
             onToast("Lancement de ${ch.name}…")
             val (links, subs) = TvLinkResolver.resolve(acc, ch.streamUrl, isLive = true)
             if (links.isEmpty()) {

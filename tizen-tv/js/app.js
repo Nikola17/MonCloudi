@@ -9,6 +9,12 @@
   var UI = root.MonCloudiUI;
   var esc = UI.esc;
 
+  // NodeList.forEach n'existe pas sur Tizen <= 4.0 (Chromium 47) : boucle for classique obligatoire.
+  function forEachNode(list, fn) {
+    if (!list) return;
+    for (var i = 0; i < list.length; i++) fn(list[i], i);
+  }
+
   var App = {
     tab: 'home',
     stack: [],
@@ -29,6 +35,7 @@
     guideState: { accountId: null, channels: [], epg: {}, group: '', onlyFavs: false, loading: false },
     qrPollTimer: null,
     exitArmedUntil: 0,
+    gateMandatory: false,
 
     init: function () {
       Store.init();
@@ -61,7 +68,7 @@
         if (self.tab === 'home' && self.stack.length === 0 && !root.MonCloudiPlayer.active && document.getElementById('modal-root').classList.contains('hidden')) {
           self.heroIndex++;
           self.prefetchActiveHeroMeta();
-          self.render();
+          self.refreshHero(); // ne re-rend que la section hero, pas tout le DOM
         }
       }, 10000);
     },
@@ -94,9 +101,13 @@
         Stremio.Hub.fetchMeta(it.addonKey, it.type || 'movie', it.id).then(function (meta) {
           if (meta) {
             self.heroMetaMap[it.url] = meta;
-            if (self.tab === 'home' && self.stack.length === 0) self.render();
+            if (self.tab === 'home' && self.stack.length === 0) self.refreshHero();
+          } else {
+            delete self.heroMetaMap[it.url]; // meta absent : permettre une nouvelle tentative plus tard
           }
-        }).catch(function () {});
+        }).catch(function () {
+          delete self.heroMetaMap[it.url]; // erreur transitoire : ne pas bloquer le prefetch pour toute la session
+        });
       });
     },
 
@@ -114,7 +125,7 @@
         }).join('') +
         '<div style="text-align:right;margin-top:12px;"><button class="focusable btn-tonal btn-sm" data-modal-close="1">Fermer</button></div>';
       this.openModal(html, function (m) {
-        m.querySelectorAll('[data-pick-prov]').forEach(function (b) {
+        forEachNode(m.querySelectorAll('[data-pick-prov]'), function (b) {
           b.onclick = function () {
             Store.updateSettings({ homeProvider: this.getAttribute('data-pick-prov') });
             self.homeFilter = 'all';
@@ -205,13 +216,37 @@
     openItem: function (item) {
       var self = this;
       if (item.type === 'live') {
+        // Liste des chaînes de la même catégorie (sections live de l'accueil, sinon guide chargé)
+        // pour que CH+/CH- et le flux .ts de secours fonctionnent aussi hors du guide TV.
+        var siblings = [];
+        (this.homeSections || []).forEach(function (sec) {
+          if (sec.type === 'live' || sec.type === 'tv') {
+            (sec.items || []).forEach(function (it) { if (it && it.url) siblings.push(it); });
+          }
+        });
+        if (!siblings.length && this.guideState && this.guideState.channels && this.guideState.channels.length) {
+          siblings = this.guideState.channels.slice(0, 80);
+        }
+        var seenUrls = {};
+        siblings = siblings.filter(function (c) {
+          if (seenUrls[c.url]) return false;
+          seenUrls[c.url] = true;
+          return true;
+        });
+        var chIdx = -1;
+        for (var ci = 0; ci < siblings.length; ci++) {
+          if (siblings[ci].url === item.url) { chIdx = ci; break; }
+        }
+        if (chIdx < 0) { siblings.unshift(item); chIdx = 0; }
+        var liveSrcs = [{ name: item.name, url: item.url }];
+        if (item.fallbackUrl) liveSrcs.push({ name: item.name + ' (TS)', url: item.fallbackUrl });
         root.MonCloudiPlayer.open({
           title: item.name,
           subtitle: item.group || item.apiName || 'Direct',
           isLive: true,
-          sources: [{ name: item.name, url: item.url }],
-          channels: [item],
-          channelIndex: 0
+          sources: liveSrcs,
+          channels: siblings,
+          channelIndex: chIdx
         });
         return;
       }
@@ -564,6 +599,7 @@
       var gate = document.getElementById('profile-gate');
       var profiles = Store.settings.profiles;
       gate.classList.remove('hidden');
+      this.gateMandatory = (canClose === false); // gate de démarrage : fermeture interdite tant qu'aucun profil n'est choisi
       gate.innerHTML = '<h1 class="profile-gate-title">Qui regarde ?</h1>' +
         '<div class="profile-grid">' +
           profiles.map(function (p) {
@@ -590,11 +626,13 @@
             self.promptPin('Code PIN pour ' + target.name, reqPin, function () {
               Store.switchProfile(target.id);
               gate.classList.add('hidden');
+              self.gateMandatory = false;
               self.render();
             });
           } else {
             Store.switchProfile(target.id);
             gate.classList.add('hidden');
+            self.gateMandatory = false;
             self.render();
           }
         };
@@ -602,7 +640,7 @@
       var addBtn = gate.querySelector('[data-add-profile]');
       if (addBtn) addBtn.onclick = function () { self.openCreateProfileModal(); };
       var closeBtn = gate.querySelector('[data-close-gate]');
-      if (closeBtn) closeBtn.onclick = function () { gate.classList.add('hidden'); self.render(); };
+      if (closeBtn) closeBtn.onclick = function () { gate.classList.add('hidden'); self.gateMandatory = false; self.render(); };
       root.MonCloudiRemote.focusFirstIn(gate);
     },
 
@@ -758,7 +796,13 @@
       var modal = document.getElementById('modal-root');
       if (!modal.classList.contains('hidden')) { this.closeModal(); return; }
       var gate = document.getElementById('profile-gate');
-      if (!gate.classList.contains('hidden')) { gate.classList.add('hidden'); this.render(); return; }
+      if (!gate.classList.contains('hidden')) {
+        if (this.gateMandatory) { this.toast('Sélectionnez un profil pour continuer'); return; }
+        gate.classList.add('hidden');
+        this.gateMandatory = false;
+        this.render();
+        return;
+      }
       if (root.MonCloudiPlayer.active) {
         if (root.MonCloudiPlayer.panel) { root.MonCloudiPlayer.panel = null; root.MonCloudiPlayer.renderOsd(); }
         else root.MonCloudiPlayer.close();
@@ -797,19 +841,47 @@
       }
 
       var hideSidebar = this.cinemaMode && this.tab === 'home' && !topRoute;
+      // Mémoriser le focus (signature stable) pour le restaurer après reconstruction du DOM :
+      // évite que le timer hero (10 s) ou l'arrivée de métadonnées ne vole le focus à l'utilisateur.
+      var prevFocus = document.activeElement;
+      var focusSig = (prevFocus && prevFocus !== document.body && appEl.contains(prevFocus) && root.MonCloudiRemote)
+        ? root.MonCloudiRemote.signature(prevFocus) : null;
       appEl.innerHTML = (hideSidebar ? '' : UI.renderSidebar(this)) + '<main class="stage">' + screenHtml + '</main>';
       this.bindEvents(appEl);
       if (document.getElementById('modal-root').classList.contains('hidden') && document.getElementById('profile-gate').classList.contains('hidden') && !root.MonCloudiPlayer.active) {
         var stage = appEl.querySelector('.stage');
-        root.MonCloudiRemote.focusFirstIn(stage || appEl);
+        var restored = focusSig ? root.MonCloudiRemote.findBySignature(appEl, focusSig) : null;
+        if (restored) {
+          root.MonCloudiRemote.focusElement(restored);
+        } else if (!document.activeElement || document.activeElement === document.body || !appEl.contains(document.activeElement)) {
+          // Focus perdu par le re-render : on ne replace le focus que dans ce cas
+          root.MonCloudiRemote.focusFirstIn(stage || appEl);
+        }
       }
+    },
+
+    // Re-rend uniquement la section hero (rotation du timer / arrivée des métadonnées) sans reconstruire
+    // tout le DOM : pas de rechargement des posters des rangées ni de vol de focus dans la page.
+    refreshHero: function () {
+      var slot = document.getElementById('hero-slot');
+      if (!slot || this.tab !== 'home' || this.stack.length > 0 || !UI.renderHeroSection) { this.render(); return; }
+      var prevFocus = document.activeElement;
+      var focusSig = (prevFocus && prevFocus !== document.body && slot.contains(prevFocus) && root.MonCloudiRemote)
+        ? root.MonCloudiRemote.signature(prevFocus) : null;
+      slot.innerHTML = UI.renderHeroSection(this);
+      this.bindEvents(slot);
+      if (focusSig && root.MonCloudiRemote) {
+        var restored = root.MonCloudiRemote.findBySignature(slot, focusSig);
+        if (restored) root.MonCloudiRemote.focusElement(restored);
+      }
+      // Si le focus était ailleurs dans la page (rangées, sidebar), on n'y touche pas.
     },
 
     bindEvents: function (rootEl) {
       var self = this;
       var topRoute = this.stack.length ? this.stack[this.stack.length - 1] : null;
 
-      rootEl.querySelectorAll('[data-tab]').forEach(function (el) {
+      forEachNode(rootEl.querySelectorAll('[data-tab]'), function (el) {
         el.onclick = function () {
           self.stack = [];
           self.tab = this.getAttribute('data-tab');
@@ -817,13 +889,13 @@
         };
       });
 
-      rootEl.querySelectorAll('[data-open-item]').forEach(function (el) {
+      forEachNode(rootEl.querySelectorAll('[data-open-item]'), function (el) {
         el.onclick = function () {
           try { self.openItem(JSON.parse(this.getAttribute('data-open-item'))); } catch (e) {}
         };
       });
 
-      rootEl.querySelectorAll('[data-search-query]').forEach(function (el) {
+      forEachNode(rootEl.querySelectorAll('[data-search-query]'), function (el) {
         el.onclick = function () {
           var q = this.getAttribute('data-search-query');
           self.stack = [];
@@ -832,20 +904,20 @@
         };
       });
 
-      rootEl.querySelectorAll('[data-home-filter]').forEach(function (el) {
+      forEachNode(rootEl.querySelectorAll('[data-home-filter]'), function (el) {
         el.onclick = function () { self.homeFilter = this.getAttribute('data-home-filter'); self.heroIndex = 0; self.render(); };
       });
-      rootEl.querySelectorAll('[data-switch-provider]').forEach(function (el) {
+      forEachNode(rootEl.querySelectorAll('[data-switch-provider]'), function (el) {
         el.onclick = function () {
           Store.updateSettings({ homeProvider: this.getAttribute('data-switch-provider') });
           self.homeFilter = 'all';
           self.loadHome(true);
         };
       });
-      rootEl.querySelectorAll('[data-hero-idx]').forEach(function (el) {
+      forEachNode(rootEl.querySelectorAll('[data-hero-idx]'), function (el) {
         el.onclick = function () { self.heroIndex = parseInt(this.getAttribute('data-hero-idx'), 10) || 0; self.prefetchActiveHeroMeta(); self.render(); };
       });
-      rootEl.querySelectorAll('[data-hero-step]').forEach(function (el) {
+      forEachNode(rootEl.querySelectorAll('[data-hero-step]'), function (el) {
         el.onclick = function () { self.heroIndex += parseInt(this.getAttribute('data-hero-step'), 10) || 1; self.prefetchActiveHeroMeta(); self.render(); };
       });
 
@@ -871,7 +943,7 @@
         };
       }
 
-      rootEl.querySelectorAll('[data-see-all]').forEach(function (el) {
+      forEachNode(rootEl.querySelectorAll('[data-see-all]'), function (el) {
         el.onclick = function () {
           var sec = self.homeSections[parseInt(this.getAttribute('data-see-all'), 10)];
           if (!sec) return;
@@ -882,16 +954,16 @@
 
       // Details bindings
       if (topRoute && topRoute.kind === 'details') {
-        rootEl.querySelectorAll('[data-details-play]').forEach(function (el) {
+        forEachNode(rootEl.querySelectorAll('[data-details-play]'), function (el) {
           el.onclick = function () { self.playFromDetails(topRoute, this.getAttribute('data-details-play')); };
         });
-        rootEl.querySelectorAll('[data-season]').forEach(function (el) {
+        forEachNode(rootEl.querySelectorAll('[data-season]'), function (el) {
           el.onclick = function () { topRoute.selectedSeason = parseInt(this.getAttribute('data-season'), 10); self.render(); };
         });
-        rootEl.querySelectorAll('[data-play-episode]').forEach(function (el) {
+        forEachNode(rootEl.querySelectorAll('[data-play-episode]'), function (el) {
           el.onclick = function () { self.playFromDetails(topRoute, 'auto', this.getAttribute('data-play-episode'), this.getAttribute('data-ep-label')); };
         });
-        rootEl.querySelectorAll('[data-details-action]').forEach(function (el) {
+        forEachNode(rootEl.querySelectorAll('[data-details-action]'), function (el) {
           el.onclick = function () {
             var a = this.getAttribute('data-details-action');
             if (a === 'fav') {
@@ -910,7 +982,7 @@
                 }).join('') +
                 '<button class="focusable pill" data-pick-status="">Aucun</button></div>';
               self.openModal(html, function (m) {
-                m.querySelectorAll('[data-pick-status]').forEach(function (b) {
+                forEachNode(m.querySelectorAll('[data-pick-status]'), function (b) {
                   b.onclick = function () { Store.setStatus(topRoute.item, this.getAttribute('data-pick-status') || null); self.closeModal(); self.render(); };
                 });
               });
@@ -922,7 +994,7 @@
                 }).join('') : '<p class="muted" style="margin-bottom:14px;">Aucune collection créée.</p>') +
                 '<div class="row-gap" style="justify-content:flex-end;"><button class="focusable btn-primary btn-sm" id="col-new-btn">+ Nouvelle collection</button><button class="focusable btn-tonal btn-sm" data-modal-close="1">Fermer</button></div>';
               self.openModal(html2, function (m) {
-                m.querySelectorAll('[data-pick-col]').forEach(function (b) {
+                forEachNode(m.querySelectorAll('[data-pick-col]'), function (b) {
                   b.onclick = function () {
                     var added = Store.toggleInCollection(this.getAttribute('data-pick-col'), topRoute.item);
                     self.toast(added ? 'Ajouté à la collection' : 'Retiré de la collection');
@@ -944,17 +1016,17 @@
         searchInput.oninput = function () { self.searchQuery = this.value; };
         searchInput.onkeydown = function (ev) { if (ev.keyCode === 13) self.runSearch(this.value); };
       }
-      rootEl.querySelectorAll('[data-search-filter]').forEach(function (el) {
+      forEachNode(rootEl.querySelectorAll('[data-search-filter]'), function (el) {
         el.onclick = function () { self.searchFilter = this.getAttribute('data-search-filter'); self.render(); };
       });
 
       // Library / Addons / Settings / Guide tabs & toggles
-      rootEl.querySelectorAll('[data-lib-tab]').forEach(function (el) { el.onclick = function () { self.libraryTab = this.getAttribute('data-lib-tab'); self.render(); }; });
-      rootEl.querySelectorAll('[data-addons-tab]').forEach(function (el) { el.onclick = function () { self.addonsTab = this.getAttribute('data-addons-tab'); self.render(); }; });
-      rootEl.querySelectorAll('[data-settings-page]').forEach(function (el) {
+      forEachNode(rootEl.querySelectorAll('[data-lib-tab]'), function (el) { el.onclick = function () { self.libraryTab = this.getAttribute('data-lib-tab'); self.render(); }; });
+      forEachNode(rootEl.querySelectorAll('[data-addons-tab]'), function (el) { el.onclick = function () { self.addonsTab = this.getAttribute('data-addons-tab'); self.render(); }; });
+      forEachNode(rootEl.querySelectorAll('[data-settings-page]'), function (el) {
         el.onclick = function () { self.stack.push({ kind: 'settings-sub', page: this.getAttribute('data-settings-page') }); self.render(); };
       });
-      rootEl.querySelectorAll('[data-set-key]').forEach(function (el) {
+      forEachNode(rootEl.querySelectorAll('[data-set-key]'), function (el) {
         el.onclick = function () {
           var patch = {};
           patch[this.getAttribute('data-set-key')] = this.getAttribute('data-set-val');
@@ -962,7 +1034,7 @@
           self.render();
         };
       });
-      rootEl.querySelectorAll('[data-set-num]').forEach(function (el) {
+      forEachNode(rootEl.querySelectorAll('[data-set-num]'), function (el) {
         el.onclick = function () {
           var patch = {};
           patch[this.getAttribute('data-set-num')] = parseInt(this.getAttribute('data-set-val'), 10);
@@ -970,14 +1042,14 @@
           self.render();
         };
       });
-      rootEl.querySelectorAll('[data-set-quality]').forEach(function (el) {
+      forEachNode(rootEl.querySelectorAll('[data-set-quality]'), function (el) {
         el.onclick = function () {
           var v = this.getAttribute('data-set-quality');
           Store.updateSettings({ preferredQuality: v ? parseInt(v, 10) : null });
           self.render();
         };
       });
-      rootEl.querySelectorAll('[data-toggle-key]').forEach(function (el) {
+      forEachNode(rootEl.querySelectorAll('[data-toggle-key]'), function (el) {
         el.onclick = function () {
           var k = this.getAttribute('data-toggle-key');
           var patch = {};
@@ -988,7 +1060,7 @@
       });
 
       // Stremio & IPTV addon item actions
-      rootEl.querySelectorAll('[data-stremio-toggle]').forEach(function (el) {
+      forEachNode(rootEl.querySelectorAll('[data-stremio-toggle]'), function (el) {
         el.onclick = function () {
           var idx = parseInt(this.getAttribute('data-stremio-toggle'), 10);
           var list = Store.settings.stremioAddons.map(function (a, i) { return i === idx ? Object.assign({}, a, { enabled: a.enabled === false }) : a; });
@@ -996,7 +1068,7 @@
           Stremio.Hub.syncFromStore().then(function () { self.loadHome(true); self.render(); });
         };
       });
-      rootEl.querySelectorAll('[data-stremio-del]').forEach(function (el) {
+      forEachNode(rootEl.querySelectorAll('[data-stremio-del]'), function (el) {
         el.onclick = function () {
           var idx = parseInt(this.getAttribute('data-stremio-del'), 10);
           var list = Store.settings.stremioAddons.filter(function (_, i) { return i !== idx; });
@@ -1004,7 +1076,7 @@
           Stremio.Hub.syncFromStore().then(function () { self.loadHome(true); self.render(); });
         };
       });
-      rootEl.querySelectorAll('[data-iptv-test]').forEach(function (el) {
+      forEachNode(rootEl.querySelectorAll('[data-iptv-test]'), function (el) {
         el.onclick = function () {
           var acc = Store.settings.iptvAccounts.filter(function (a) { return a.id === el.getAttribute('data-iptv-test'); })[0];
           if (!acc) return;
@@ -1012,13 +1084,13 @@
           Iptv.IptvHub.testAccount(acc).then(function (m) { self.toast(m); }).catch(function (e) { self.toast('Échec : ' + e.message); });
         };
       });
-      rootEl.querySelectorAll('[data-iptv-edit]').forEach(function (el) {
+      forEachNode(rootEl.querySelectorAll('[data-iptv-edit]'), function (el) {
         el.onclick = function () {
           var acc = Store.settings.iptvAccounts.filter(function (a) { return a.id === el.getAttribute('data-iptv-edit'); })[0];
           if (acc) self.openIptvModal(acc);
         };
       });
-      rootEl.querySelectorAll('[data-iptv-toggle]').forEach(function (el) {
+      forEachNode(rootEl.querySelectorAll('[data-iptv-toggle]'), function (el) {
         el.onclick = function () {
           var id = this.getAttribute('data-iptv-toggle');
           var list = Store.settings.iptvAccounts.map(function (a) { return a.id === id ? Object.assign({}, a, { enabled: a.enabled === false }) : a; });
@@ -1027,7 +1099,7 @@
           self.render();
         };
       });
-      rootEl.querySelectorAll('[data-iptv-del]').forEach(function (el) {
+      forEachNode(rootEl.querySelectorAll('[data-iptv-del]'), function (el) {
         el.onclick = function () {
           var id = this.getAttribute('data-iptv-del');
           Store.updateSettings({ iptvAccounts: Store.settings.iptvAccounts.filter(function (a) { return a.id !== id; }) });
@@ -1037,19 +1109,19 @@
       });
 
       // TV Guide bindings
-      rootEl.querySelectorAll('[data-guide-acc]').forEach(function (el) {
+      forEachNode(rootEl.querySelectorAll('[data-guide-acc]'), function (el) {
         el.onclick = function () {
           var acc = Store.settings.iptvAccounts.filter(function (a) { return a.id === el.getAttribute('data-guide-acc'); })[0];
           if (acc) self.loadGuideFor(acc, false);
         };
       });
-      rootEl.querySelectorAll('[data-guide-group]').forEach(function (el) {
+      forEachNode(rootEl.querySelectorAll('[data-guide-group]'), function (el) {
         el.onclick = function () { self.guideState.group = this.getAttribute('data-guide-group'); self.guideState.onlyFavs = false; self.render(); };
       });
-      rootEl.querySelectorAll('[data-guide-favs]').forEach(function (el) {
+      forEachNode(rootEl.querySelectorAll('[data-guide-favs]'), function (el) {
         el.onclick = function () { self.guideState.onlyFavs = !self.guideState.onlyFavs; self.guideState.group = ''; self.render(); };
       });
-      rootEl.querySelectorAll('[data-play-channel]').forEach(function (el) {
+      forEachNode(rootEl.querySelectorAll('[data-play-channel]'), function (el) {
         el.onclick = function () {
           var filtered = (self.guideState.channels || []).filter(function (c) {
             if (self.guideState.onlyFavs) return Store.isChannelFavorite(c.url);
@@ -1073,7 +1145,7 @@
       });
 
       // Generic action buttons
-      rootEl.querySelectorAll('[data-action]').forEach(function (el) {
+      forEachNode(rootEl.querySelectorAll('[data-action]'), function (el) {
         el.onclick = function () {
           var act = this.getAttribute('data-action');
           if (act === 'back') self.handleBack();

@@ -1208,9 +1208,9 @@ button.focusable:not(.card):not(.cw-card):focus,
 .player-osd-chrome {
   position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: space-between;
   background: linear-gradient(180deg, rgba(0, 0, 0, 0.78) 0%, rgba(0, 0, 0, 0) 28%, rgba(0, 0, 0, 0) 64%, rgba(0, 0, 0, 0.88) 100%);
-  padding: 28px 40px; transition: opacity 0.22s ease;
+  padding: 28px 40px; transition: opacity 0.22s ease, visibility 0.22s;
 }
-.player-osd-chrome.osd-hidden { opacity: 0; pointer-events: none; }
+.player-osd-chrome.osd-hidden { opacity: 0; visibility: hidden; pointer-events: none; }
 .osd-top { display: flex; align-items: center; }
 .osd-title-block { margin-left: 16px; flex: 1; }
 .osd-title { font-family: var(--font-display); font-size: 28px; font-weight: 700; }

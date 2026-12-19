@@ -136,12 +136,10 @@ fun TvHomeScreen(
         entry.item.type != TvType.Live && (!TvStore.isWatched(entry.item.apiName, data) || entry.episodeLabel != null)
     }.take(16)
 
-    val featured = remember(visible) {
-        visible.firstOrNull { !it.second.isHorizontalImages }?.second?.list?.take(6).orEmpty()
-    }
-    val top10Items = remember(visible) {
-        visible.firstOrNull { !it.second.isHorizontalImages && it.second.list.size >= 5 }?.second?.list?.take(10).orEmpty()
-    }
+    // Pas de remember(visible) : `visible` est une nouvelle instance de liste à chaque recomposition,
+    // ce qui réinitialisait l'index du carrousel. Dérivations bon marché recalculées à chaque recomposition.
+    val featured = visible.firstOrNull { !it.second.isHorizontalImages }?.second?.list?.take(6).orEmpty()
+    val top10Items = visible.firstOrNull { !it.second.isHorizontalImages && it.second.list.size >= 5 }?.second?.list?.take(10).orEmpty()
 
     Box(Modifier.fillMaxSize()) {
         when {
@@ -338,7 +336,9 @@ private fun TvHeroCarousel(
     onPlaySession: (PlaySession) -> Unit,
     onToast: (String) -> Unit,
 ) {
-    var index by remember(items) { mutableIntStateOf(0) }
+    // Clé dérivée du CONTENU (pas de l'instance de liste) : l'index n'est réinitialisé que si les items changent vraiment.
+    val itemsKey = items.joinToString("|") { it.url }
+    var index by remember(itemsKey) { mutableIntStateOf(0) }
     val item = items[index % items.size]
     var details by remember(item.url) { mutableStateOf(TvDetailsCache.cached(api.name, item.url)) }
     var enrichedLogo by remember(item.url) { mutableStateOf<String?>(null) }

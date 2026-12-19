@@ -50,7 +50,8 @@ function syncAssets(version) {
 
   // Keep config.xml, package.json, and js/core.js synchronized with root version
   const cfgPath = path.join(tizenDir, 'config.xml');
-  const cfg = fs.readFileSync(cfgPath, 'utf8').replace(/version="[^"]+"/, `version="${version}"`);
+  // Ancrer le remplacement sur la balise <widget> : ne jamais toucher la déclaration <?xml version="1.0" ?>
+  const cfg = fs.readFileSync(cfgPath, 'utf8').replace(/(<widget\b[^>]*?\sversion=")[^"]*(")/, `$1${version}$2`);
   fs.writeFileSync(cfgPath, cfg, 'utf8');
 
   const corePath = path.join(tizenDir, 'js', 'core.js');
@@ -63,8 +64,57 @@ function syncAssets(version) {
   fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n', 'utf8');
 }
 
+/**
+ * Validation XML minimale de config.xml (Node n'a pas de DOMParser) :
+ * déclaration <?xml version="1.0"?>, équilibrage des balises, racine unique,
+ * et version du <widget> alignée sur package.json.
+ */
+function validateConfigXml(cfg) {
+  const decl = cfg.match(/^\uFEFF?<\?xml\s+version="([^"]+)"[^?]*\?>/);
+  if (!decl) throw new Error('config.xml: déclaration XML absente ou mal formée (attendu <?xml version="1.0" ...?>)');
+  if (decl[1] !== '1.0') {
+    throw new Error(`config.xml: version de déclaration XML invalide "${decl[1]}" (attendu "1.0") — fichier XML mal formé`);
+  }
+
+  // Équilibre des balises : on ignore <?...?>, <!--...--> et <![CDATA[...]]>
+  const stripped = cfg
+    .replace(/<\?[\s\S]*?\?>/g, '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, '');
+  const stack = [];
+  const tagRe = /<(\/?)([A-Za-z_][\w:.-]*)((?:"[^"]*"|'[^']*'|[^>"'])*)>/g;
+  let m;
+  let roots = 0;
+  while ((m = tagRe.exec(stripped)) !== null) {
+    const closing = m[1] === '/';
+    const name = m[2];
+    const attrs = m[3] || '';
+    if (!closing && /\/\s*$/.test(attrs)) continue; // balise auto-fermante
+    if (closing) {
+      const open = stack.pop();
+      if (open !== name) {
+        throw new Error(`config.xml: balise </${name}> sans ouverture correspondante (sommet de pile: ${open ? '<' + open + '>' : 'aucune'})`);
+      }
+      if (stack.length === 0) roots++;
+    } else {
+      stack.push(name);
+    }
+  }
+  if (stack.length !== 0) throw new Error(`config.xml: balise(s) non fermée(s): ${stack.join(', ')}`);
+  if (roots !== 1) throw new Error(`config.xml: le document doit avoir exactement un élément racine (trouvé: ${roots})`);
+
+  // Version du <widget> alignée sur package.json
+  const widgetMatch = cfg.match(/<widget\b[^>]*?\sversion="([^"]+)"/);
+  if (!widgetMatch) throw new Error('config.xml: attribut version manquant sur la balise <widget>');
+  const pkg = JSON.parse(fs.readFileSync(path.join(tizenDir, 'package.json'), 'utf8'));
+  if (widgetMatch[1] !== pkg.version) {
+    throw new Error(`config.xml: version du widget "${widgetMatch[1]}" différente de package.json "${pkg.version}"`);
+  }
+}
+
 function validateApp() {
   const cfg = fs.readFileSync(path.join(tizenDir, 'config.xml'), 'utf8');
+  validateConfigXml(cfg);
   if (!cfg.includes('tv-samsung')) throw new Error('config.xml missing tv-samsung profile');
   if (!cfg.includes('<access origin="*"')) throw new Error('config.xml missing wildcard network access');
   if (!fs.existsSync(path.join(tizenDir, 'index.html'))) throw new Error('index.html missing');

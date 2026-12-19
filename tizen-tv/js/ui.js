@@ -44,7 +44,8 @@
       apiName: item.apiName, addonKey: item.addonKey || '', id: item.id || '', type: item.type || 'movie',
       name: item.name, url: item.url, posterUrl: item.posterUrl || null, backdropUrl: item.backdropUrl || null,
       year: item.year || null, rating: item.rating || null, genres: item.genres || [], description: item.description || '',
-      directStreamUrl: item.directStreamUrl || null, accountId: item.accountId || null, seriesId: item.seriesId || null
+      directStreamUrl: item.directStreamUrl || null, accountId: item.accountId || null, seriesId: item.seriesId || null,
+      fallbackUrl: item.fallbackUrl || null, group: item.group || '', epgId: item.epgId || '', logo: item.logo || null
     }));
   }
 
@@ -116,26 +117,10 @@
     '</aside>';
   }
 
-  function renderHome(App) {
-    var Store = root.MonCloudiCore.Store;
-    var providers = App.getHomeProviders();
-
-    if (providers.length === 0) {
-      return '<div class="message-box">' +
-        '<h2>' + esc(tr('Aucun addon configuré')) + '</h2>' +
-        '<p>Connectez votre compte Stremio (en 1 scan QR code) ou ajoutez un compte IPTV / addon Stremio pour remplir l’accueil exactement comme sur PC.</p>' +
-        '<div class="row-gap">' +
-          '<button class="focusable btn-primary" data-action="go-addons-stremio">Connecter mon compte Stremio</button>' +
-          '<button class="focusable btn-tonal" data-tab="addons">' + esc(tr('Gérer mes addons')) + '</button>' +
-        '</div>' +
-      '</div>';
-    }
-
-    var selected = App.getSelectedProvider(providers);
+  function homeVisibleRows(App) {
     var rows = App.homeSections || [];
     var filterTab = App.homeFilter || 'all';
-    var hasIptv = (Store.settings.iptvAccounts || []).some(function (a) { return a.enabled !== false; });
-    var visibleRows = rows.filter(function (r) {
+    return rows.filter(function (r) {
       if (filterTab === 'all') return true;
       if (filterTab === 'movie') return r.type === 'movie';
       if (filterTab === 'series') return r.type === 'series';
@@ -143,6 +128,16 @@
       if (filterTab === 'live') return r.type === 'live' || r.type === 'tv';
       return true;
     });
+  }
+
+  // Section hero seule : utilisée par renderHome ET par App.refreshHero (rotation du timer
+  // sans reconstruire tout le DOM, donc sans recharger les posters ni voler le focus).
+  function renderHeroSection(App) {
+    var Store = root.MonCloudiCore.Store;
+    var rows = App.homeSections || [];
+    var filterTab = App.homeFilter || 'all';
+    var hasIptv = (Store.settings.iptvAccounts || []).some(function (a) { return a.enabled !== false; });
+    var visibleRows = homeVisibleRows(App);
 
     // Pick up to 6 hero items (10 in Cinema Mode) matching PC HomeScreen.kt
     var heroPool = App.getHeroPool(visibleRows);
@@ -227,6 +222,32 @@
     } else {
       heroHtml = '<div style="height:82px;position:relative;">' + topBarHtml + '</div>';
     }
+
+    return heroHtml;
+  }
+
+  function renderHome(App) {
+    var Store = root.MonCloudiCore.Store;
+    var providers = App.getHomeProviders();
+
+    if (providers.length === 0) {
+      return '<div class="message-box">' +
+        '<h2>' + esc(tr('Aucun addon configuré')) + '</h2>' +
+        '<p>Connectez votre compte Stremio (en 1 scan QR code) ou ajoutez un compte IPTV / addon Stremio pour remplir l’accueil exactement comme sur PC.</p>' +
+        '<div class="row-gap">' +
+          '<button class="focusable btn-primary" data-action="go-addons-stremio">Connecter mon compte Stremio</button>' +
+          '<button class="focusable btn-tonal" data-tab="addons">' + esc(tr('Gérer mes addons')) + '</button>' +
+        '</div>' +
+      '</div>';
+    }
+
+    var selected = App.getSelectedProvider(providers);
+    var rows = App.homeSections || [];
+    var filterTab = App.homeFilter || 'all';
+    var hasIptv = (Store.settings.iptvAccounts || []).some(function (a) { return a.enabled !== false; });
+    var visibleRows = homeVisibleRows(App);
+
+    var heroHtml = '<div id="hero-slot">' + renderHeroSection(App) + '</div>';
 
     if (App.cinemaMode) return heroHtml;
 
@@ -912,6 +933,7 @@
     esc: esc,
     renderSidebar: renderSidebar,
     renderHome: renderHome,
+    renderHeroSection: renderHeroSection,
     renderCategory: renderCategory,
     renderDetails: renderDetails,
     renderSearch: renderSearch,
