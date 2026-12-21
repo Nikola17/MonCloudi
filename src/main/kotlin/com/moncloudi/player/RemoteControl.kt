@@ -99,7 +99,7 @@ object RemoteControl {
             .firstOrNull()?.hostAddress
     }
 
-    private fun isLocal(address: InetAddress) =
+    internal fun isLocal(address: InetAddress) =
         address.isLoopbackAddress || address.isSiteLocalAddress || address.isLinkLocalAddress ||
             // IPv6 unique local addresses (fc00::/7).
             (address.address.size == 16 && (address.address[0].toInt() and 0xFE) == 0xFC)

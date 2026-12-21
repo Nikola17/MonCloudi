@@ -43,7 +43,10 @@ object CrashReport {
         s.iptvAccounts.flatMap { listOf(it.username, it.password) } +
             s.mediaServerAccounts.map { it.accessToken } +
             s.trackers.values.flatMap { listOfNotNull(it.clientSecret, it.accessToken, it.refreshToken) } +
-            listOfNotNull(s.tmdbApiKey, s.stremioAccount?.authKey) + s.profiles.mapNotNull { it.pin }
+            listOfNotNull(
+                s.tmdbApiKey, s.stremioAccount?.authKey,
+                s.companionToken.takeIf { it.isNotBlank() }, s.companionPeerToken.takeIf { it.isNotBlank() },
+            ) + s.profiles.mapNotNull { it.pin }
     }.getOrDefault(emptyList())
 
     internal fun redact(text: String, secrets: List<String>): String {

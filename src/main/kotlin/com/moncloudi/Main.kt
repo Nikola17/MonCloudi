@@ -133,6 +133,7 @@ fun main(args: Array<String>) {
         com.moncloudi.core.EpisodeWatcher.start()
         com.moncloudi.core.Availability.start()
         com.moncloudi.player.RemoteControl.applySettings()
+        com.moncloudi.sync.CompanionServer.applySettings()
         com.moncloudi.plugins.ExtensionHealth.checkIfDue()
         com.moncloudi.sync.FolderSync.start()
         com.moncloudi.ui.GamepadInput.start()

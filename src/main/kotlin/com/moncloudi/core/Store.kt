@@ -199,6 +199,16 @@ data class Settings(
     val playerMousePassthrough: Boolean = true,
     /** Phone remote: a page on the local network that drives the player. */
     val remoteControl: Boolean = false,
+    /** Companion server: LAN sync between computers, .cs3/torrent bridge for TVs, watch party. */
+    val companionEnabled: Boolean = false,
+    /** Port of the companion server (the next ports are tried when busy). */
+    val companionPort: Int = 8787,
+    /** Shared secret of the companion server, carried by the pairing QR code. Generated on first start. */
+    val companionToken: String = "",
+    /** Address of the other computer's companion server (http://192.168.x.x:8787), for sync and watch party. */
+    val companionPeerUrl: String = "",
+    /** Shared token of the other computer's companion server (scanned from its QR code). */
+    val companionPeerToken: String = "",
     /** Modern controls (uosc) and the "Passer l'intro" / "Épisode suivant" buttons in the bundled mpv. */
     val playerInterface: Boolean = true,
     val skipIntroButton: Boolean = true,

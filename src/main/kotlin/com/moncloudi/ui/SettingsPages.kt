@@ -163,6 +163,9 @@ fun GeneralSettings() {
     SettingsItem("CloudStream sur GitHub", "github.com/recloudstream/cloudstream") { openInBrowser("https://github.com/recloudstream/cloudstream") }
     SettingsItem("Wiki CloudStream", "Créer et utiliser des extensions") { openInBrowser("https://recloudstream.github.io/csdocs/") }
 
+    SettingsCategory("MonCloudi Sync & Pont PC")
+    CompanionItem()
+
     if (legal) {
         InfoDialog("Mention légale", { legal = false }) {
             Text(

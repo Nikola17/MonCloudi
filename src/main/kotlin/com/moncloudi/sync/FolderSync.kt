@@ -98,6 +98,15 @@ object FolderSync {
         if (taste != Taste.current()) Taste.replace(taste)
     }
 
+    /** This computer's current snapshot, as shared over the LAN companion server. */
+    fun snapshot(): SyncSnapshot = SyncSnapshot(device, System.currentTimeMillis(), Store.library, Taste.current())
+
+    /** Merges a snapshot received from another computer into this one; returns the merged snapshot. */
+    fun mergeFrom(remote: SyncSnapshot): SyncSnapshot {
+        apply(remote)
+        return snapshot()
+    }
+
     private fun key(apiName: String, url: String) = "$apiName|$url"
 
     /** Same synced data, whatever the order and the local-only fields (new episodes, dates). */

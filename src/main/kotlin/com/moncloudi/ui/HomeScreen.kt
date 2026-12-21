@@ -124,6 +124,13 @@ object HomeState {
         error = null
         sections.clear()
         failedSections.clear()
+        // Stale-while-revalidate: the last known rows show instantly while the network refreshes.
+        val cached = withContext(Dispatchers.IO) { HomeCache.read(api.name) }
+        if (cached != null) {
+            withContext(Dispatchers.Main) {
+                HomeCache.toSections(cached).forEach { (index, rows) -> sections[index] = rows }
+            }
+        }
         val permits = Semaphore(4)
         api.mainPage.mapIndexed { index, page ->
             async(Dispatchers.IO) {
@@ -143,6 +150,11 @@ object HomeState {
         loading = false
         if (sections.values.all { it.isEmpty() }) {
             error = if (failedSections.isNotEmpty()) "Le site ne répond pas ou a changé." else "Aucun contenu."
+        }
+        // Keep what the network just gave for the next instant start.
+        val fresh = sections.toMap()
+        if (fresh.values.any { it.isNotEmpty() }) {
+            withContext(Dispatchers.IO) { HomeCache.write(api.name, fresh) }
         }
     }
 }
