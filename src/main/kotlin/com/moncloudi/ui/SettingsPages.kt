@@ -183,6 +183,22 @@ fun PlayerSettings() {
         listOf(null to "La meilleure", 2160 to "4K", 1440 to "1440p", 1080 to "1080p", 720 to "720p", 480 to "480p", 360 to "360p"),
         s.preferredQuality,
     ) { v -> Store.updateSettings { it.copy(preferredQuality = v) } }
+    SettingsCategory("Choix automatique de la source (Smart Picker)")
+    SettingsSwitch(
+        "Serveurs personnels d'abord",
+        "Les sources Direct Play de vos serveurs Plex / Jellyfin sont prioritaires (zéro latence, zéro buffering)",
+        s.sourcePreferences.preferLocalServers,
+    ) { v -> Store.updateSettings { it.copy(sourcePreferences = it.sourcePreferences.copy(preferLocalServers = v)) } }
+    SettingsSwitch(
+        "Exclure les CAM / TS",
+        "Les copies cinéma (CAM, telesync, screener…) sont fortement déclassées tant qu'une source propre existe",
+        s.sourcePreferences.excludeCamTs,
+    ) { v -> Store.updateSettings { it.copy(sourcePreferences = it.sourcePreferences.copy(excludeCamTs = v)) } }
+    SettingsSwitch(
+        "Pré-charger les sources à l'ouverture d'une fiche",
+        "Les liens sont résolus en arrière-plan dès l'ouverture des détails : le clic Lecture démarre instantanément (cache 10 min)",
+        s.sourcePreferences.prefetchOnDetailsOpen,
+    ) { v -> Store.updateSettings { it.copy(sourcePreferences = it.sourcePreferences.copy(prefetchOnDetailsOpen = v)) } }
     SettingsChoice(
         "Lecteur vidéo préféré",
         listOf(PlayerKind.MPV to "mpv (inclus)", PlayerKind.VLC to "VLC", PlayerKind.CUSTOM to "Autre lecteur"),

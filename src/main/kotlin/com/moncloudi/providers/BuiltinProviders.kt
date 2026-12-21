@@ -32,6 +32,9 @@ object BuiltinProviders {
                 register(provider)
             }
             StremioProvider.create(settings.stremioAddons)?.let(::register)
+            // Warm the Nuvio plugin cache on IO so playback never waits on the manifest download.
+            runCatching { NuvioRepository.sync(settings.nuvioRepos) }
+                .onFailure { Logger.error("Dépôts Nuvio", it) }
             settings.mediaServerAccounts.filter { it.enabled }.forEach { account ->
                 // Warm the home rows cache on IO so the UI never waits on the network.
                 when (account.kind) {

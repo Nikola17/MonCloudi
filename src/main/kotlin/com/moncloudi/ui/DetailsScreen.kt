@@ -209,6 +209,18 @@ private fun DetailsContent(api: MainAPI, data: LoadResponse) {
     // Everything playable from this page, in order, so the next episode can follow.
     val queue: List<Playable> = PlayQueue.build(data, episodes)
 
+    // Smart Source Picker: resolve the sources in the background as soon as the page opens, so the
+    // Play click starts instantly (LinkResolver cache, 10 min). Same index as the "Lire" button.
+    LaunchedEffect(data) {
+        if (!Store.settings.sourcePreferences.prefetchOnDetailsOpen) return@LaunchedEffect
+        if (data is LiveStreamLoadResponse) return@LaunchedEffect
+        val index = PlayQueue.startIndex(data, queue)
+        if (index !in queue.indices) return@LaunchedEffect
+        withContext(Dispatchers.IO) {
+            runCatching { com.moncloudi.player.LinkResolver.resolve(PlayRequest(api, data, queue, index)) }
+        }
+    }
+
     // Cinemeta / Jikan (zero-config) and optional TMDB: rating, director, cast photos, relevant similar titles, episode pictures.
     var enriched by remember(data) { mutableStateOf<com.moncloudi.providers.Enriched?>(null) }
     LaunchedEffect(data) { enriched = runCatching { com.moncloudi.providers.Enrichment.of(data) }.getOrNull() }

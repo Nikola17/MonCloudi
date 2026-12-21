@@ -47,6 +47,22 @@ enum class IptvType { XTREAM, M3U }
 enum class MediaServerKind { PLEX, JELLYFIN }
 
 /**
+ * Rules of the Smart Source Picker: how MonCloudi scores the available sources of a title
+ * (personal servers first, preferred language, target resolution, CAM/TS exclusion).
+ * The resolution cap itself stays the existing [Settings.preferredQuality].
+ */
+data class SourcePreferences(
+    /** Plex / Jellyfin Direct Play sources score +100: zero latency, zero buffering. */
+    val preferLocalServers: Boolean = true,
+    /** Language tags looked for in the source name, in preference order (first = strongest). */
+    val preferredLanguages: List<String> = listOf("VF", "VFF", "MULTI", "VOSTFR"),
+    /** CAM / TS / HDTS / telesync sources score -100 (never picked while a clean source exists). */
+    val excludeCamTs: Boolean = true,
+    /** Resolve the sources in the background as soon as a details page opens (10 min cache). */
+    val prefetchOnDetailsOpen: Boolean = true,
+)
+
+/**
  * A personal media server account (Plex or Jellyfin/Emby), shown as a built-in provider
  * next to the CloudStream extensions, IPTV accounts and Stremio addons.
  */
@@ -126,6 +142,13 @@ data class StremioAddonEntry(
     val fromAccount: Boolean = false,
 )
 
+/** A Nuvio plugins repository, identified by its manifest URL. */
+data class NuvioRepoEntry(
+    val url: String = "",
+    val name: String = "",
+    val enabled: Boolean = true,
+)
+
 data class Settings(
     val repositories: List<RepositoryEntry> = emptyList(),
     val installedPlugins: List<InstalledPlugin> = emptyList(),
@@ -140,6 +163,8 @@ data class Settings(
     // Lecteur
     /** Highest quality to pick automatically (e.g. 1080); null picks the best available. */
     val preferredQuality: Int? = null,
+    /** Smart Source Picker: automatic scoring rules when several sources are available. */
+    val sourcePreferences: SourcePreferences = SourcePreferences(),
     /** Play the best source right away instead of showing the list. */
     val autoPlayBestSource: Boolean = true,
     val autoPlayNextEpisode: Boolean = true,
@@ -277,6 +302,10 @@ data class Settings(
     /** Personal media servers (Plex, Jellyfin/Emby) connected as built-in providers. */
     val mediaServerAccounts: List<MediaServerAccount> = emptyList(),
     val stremioAddons: List<StremioAddonEntry> = emptyList(),
+    /** Nuvio plugin repositories (manifest.json listing JavaScript scrapers). */
+    val nuvioRepos: List<NuvioRepoEntry> = emptyList(),
+    /** Keys ("repoUrl|pluginId") of the Nuvio plugins the user switched off. */
+    val disabledNuvioPlugins: List<String> = emptyList(),
     /** Optional connected Stremio account for automatic addon synchronization. */
     val stremioAccount: StremioAccount? = null,
     /** Tracking accounts by service id ("anilist", "mal", "simkl", "trakt"). */

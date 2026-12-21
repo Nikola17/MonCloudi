@@ -17,6 +17,10 @@ object LinkResolver {
     /** Sources found for the last item asked (live TV: the others are the relay's backups). */
     private val found = java.util.concurrent.ConcurrentHashMap<String, CopyOnWriteArrayList<ExtractorLink>>()
 
+    /** Resolved sources cache: a details page prefetches, the Play click reuses while fresh. */
+    private val cache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Resolved>>()
+    private const val CACHE_TTL_MS = 10 * 60 * 1000L
+
     fun found(data: String): List<ExtractorLink> = found[data].orEmpty()
 
     /** Streams sources and subtitles as the extractors find them, without duplicates. */
@@ -41,14 +45,33 @@ object LinkResolver {
             onLink(com.lagradost.cloudstream3.utils.newExtractorLink(request.api.name, "Torrent", torrent, type))
             return@withContext true
         }
-        request.api.loadLinks(data, false, onSubtitle, onLink)
+        // The page's own provider and the Nuvio plugins (super-aggregator) answer concurrently;
+        // both feed the same deduplicated bucket. Nuvio is a no-op when no repo is configured.
+        coroutineScope {
+            val main = async { request.api.loadLinks(data, false, onSubtitle, onLink) }
+            val nuvio = async {
+                runCatching {
+                    com.moncloudi.providers.NuvioProvider.loadLinks(
+                        request.response, request.playable.data, request.playable.season, request.playable.episode,
+                        request.isLive, onLink,
+                    )
+                }.onFailure { Logger.error("Nuvio", it) }.getOrDefault(false)
+            }
+            main.await() || nuvio.await()
+        }
     }
 
     /**
      * Same smart fast rule as automatic playback: finishes as soon as all extractors finish,
      * or 1.5–3.5 s once playable sources have arrived (45 s max if none arrived yet).
      */
-    suspend fun resolve(request: PlayRequest): Resolved = coroutineScope {
+    suspend fun resolve(request: PlayRequest, force: Boolean = false): Resolved = coroutineScope {
+        // A details page prefetches the sources; the Play click reuses them while fresh (10 min).
+        if (!force) {
+            cache[request.playable.data]?.let { (at, resolved) ->
+                if (System.currentTimeMillis() - at < CACHE_TTL_MS) return@coroutineScope resolved
+            }
+        }
         val links = CopyOnWriteArrayList<ExtractorLink>()
         val subtitles = CopyOnWriteArrayList<SubtitleFile>()
         var error: Throwable? = null
@@ -86,6 +109,10 @@ object LinkResolver {
             delay(100)
         }
         if (!job.isActive) delay(150) else job.cancel()
-        Resolved(links.toList(), subtitles.toList(), error)
+        val resolved = Resolved(links.toList(), subtitles.toList(), error)
+        if (resolved.error == null && resolved.links.isNotEmpty()) {
+            cache[request.playable.data] = System.currentTimeMillis() to resolved
+        }
+        resolved
     }
 }

@@ -8,7 +8,7 @@ plugins {
 }
 
 group = "com.moncloudi"
-version = "4.0.0"
+version = "4.1.0"
 
 // Embed project.version into the classpath so APP_VERSION can never drift from build.gradle.kts.
 val generateAppVersion by tasks.registering {
@@ -68,6 +68,10 @@ dependencies {
     // (click = pause, double-click = fullscreen) reaches the app (VideoInputPassThrough).
     implementation("net.java.dev.jna:jna:5.14.0")
     implementation("net.java.dev.jna:jna-platform:5.14.0")
+    // Nuvio JS plugins: GraalJS (ES2022, async/await) embedded on the JVM, sandboxed (NuvioEngine).
+    // js-community is pom-packaging (Gradle does not pull its deps): declare the real jars.
+    implementation("org.graalvm.js:js-language:23.1.4")
+    implementation("org.graalvm.truffle:truffle-runtime:23.1.4")
 
     // Extensions (.cs3) ship Android DEX bytecode: converted to JVM classes at install time.
     implementation("de.femtopedia.dex2jar:dex-translator:2.4.38")

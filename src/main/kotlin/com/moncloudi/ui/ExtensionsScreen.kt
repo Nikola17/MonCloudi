@@ -75,6 +75,7 @@ private enum class AddonTab(val label: String) {
     CloudStream("CloudStream"),
     Stremio("Stremio"),
     Iptv("IPTV"),
+    Nuvio("Nuvio"),
 }
 
 /** Cached repository listings, refreshed on demand. */
@@ -232,6 +233,11 @@ fun ExtensionsScreen(onBack: (() -> Unit)? = null) {
                     onClick = { activeTab = AddonTab.Iptv },
                     label = { Text("IPTV (${settings.iptvAccounts.size})") },
                 )
+                FilterChip(
+                    selected = activeTab == AddonTab.Nuvio,
+                    onClick = { activeTab = AddonTab.Nuvio },
+                    label = { Text("Nuvio (${settings.nuvioRepos.size})") },
+                )
             }
         }
 
@@ -348,6 +354,10 @@ fun ExtensionsScreen(onBack: (() -> Unit)? = null) {
 
             AddonTab.Stremio -> {
                 item { StremioAddonsSection() }
+            }
+
+            AddonTab.Nuvio -> {
+                item { NuvioSection() }
             }
 
             AddonTab.Iptv -> {

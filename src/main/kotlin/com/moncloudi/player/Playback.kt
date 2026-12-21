@@ -839,7 +839,7 @@ object PlaybackManager {
         sendSegments(ipcPath, next)
     }
 
-    /** Picks the source to play automatically, respecting the preferred quality. */
+    /** Picks the source to play automatically: Smart Picker scoring, respecting the quality cap. */
     fun bestLink(
         links: List<ExtractorLink>,
         failedSources: List<String> = emptyList(),
@@ -850,13 +850,13 @@ object PlaybackManager {
         // Torrents start slower: only when there is nothing else.
         val playable = all.filterNot(TorrentEngine::isTorrent).ifEmpty { all }
         if (playable.isEmpty()) return null
-        // Unknown quality is usually an adaptive (multi-quality) HLS playlist: rank it just under 720p.
-        fun rank(link: ExtractorLink) =
-            if (link.quality == Qualities.Unknown.value || link.quality <= 0) 719 else link.quality
+        val prefs = Store.settings.sourcePreferences
         val limit = Store.settings.preferredQuality
         fun pick(candidates: List<ExtractorLink>): ExtractorLink? {
-            val withinLimit = candidates.filter { limit == null || rank(it) <= limit }
-            return withinLimit.maxByOrNull(::rank) ?: candidates.minByOrNull(::rank)
+            val withinLimit = candidates.filter { limit == null || SmartPicker.qualityRank(it) <= limit }
+            // Smart Picker scoring inside the cap; above the cap, the closest (lowest) quality.
+            return withinLimit.maxByOrNull { SmartPicker.score(it, prefs, limit) }
+                ?: candidates.minByOrNull { SmartPicker.qualityRank(it) }
         }
         remembered?.let { name -> pick(playable.filter { it.name == name })?.let { return it } }
         return pick(playable)
