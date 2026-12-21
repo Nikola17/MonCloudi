@@ -64,6 +64,11 @@ private fun Tab.icon(selected: Boolean): ImageVector = when (this) {
     Tab.Settings -> if (selected) Icons.Filled.Settings else Icons.Outlined.Settings
 }
 
+/** Set by Main: the single close path shared by the window's cross and the in-app cross. */
+internal object AppCloseHandler {
+    var onClose: (() -> Unit)? = null
+}
+
 @Composable
 fun rememberNavigator(): Navigator {
     val scope = rememberCoroutineScope()
@@ -128,7 +133,17 @@ fun App(nav: Navigator) {
                             }
                         }
                         PlaybackOverlays(Modifier.align(Alignment.BottomStart))
-                        SnackbarHost(nav.snackbar, Modifier.align(Alignment.BottomCenter).padding(16.dp))
+                        // Dark snackbar: the material3 default is a light bar in a dark theme,
+                        // which showed as a white strip at the bottom of the screen.
+                        SnackbarHost(nav.snackbar, Modifier.align(Alignment.BottomCenter).padding(16.dp)) { data ->
+                            androidx.compose.material3.Snackbar(
+                                data,
+                                containerColor = CsColors.SurfaceHigh,
+                                contentColor = Color.White,
+                                actionColor = CsColors.Primary,
+                                dismissActionContentColor = CsColors.TextMuted,
+                            )
+                        }
                     }
                 }
                 if (showProfileSwitcher) {

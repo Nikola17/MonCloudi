@@ -35,6 +35,7 @@ import com.moncloudi.ui.rememberNavigator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.awt.AWTEvent
 import java.awt.Toolkit
@@ -119,26 +120,35 @@ fun main(args: Array<String>) {
     )
 
     appScope.launch {
+        // Plugins first, alone: the home screen waits for them, so nothing may compete with
+        // their disk/CPU. The account syncs run in parallel on their own coroutine.
+        launch { PluginManager.loadInstalled() }
         launch {
+            delay(1500) // let plugin loading have the disk first
             Store.settings.stremioAccount?.takeIf { it.connected }?.let { acc ->
                 runCatching { com.moncloudi.providers.StremioAccountClient.syncAccount(acc) }
                     .onFailure { Logger.error("Synchronisation compte Stremio", it) }
             }
             BuiltinProviders.sync()
         }
-        PluginManager.loadInstalled()
-        if (Store.settings.autoUpdatePlugins) {
-            runCatching { PluginManager.updateAll() }.onFailure { Logger.error("Mise à jour des extensions", it) }
-        }
-        com.moncloudi.core.EpisodeWatcher.start()
-        com.moncloudi.core.Availability.start()
+        // Cheap, input-related starters stay immediate.
         com.moncloudi.player.RemoteControl.applySettings()
         com.moncloudi.sync.CompanionServer.applySettings()
-        com.moncloudi.plugins.ExtensionHealth.checkIfDue()
-        com.moncloudi.sync.FolderSync.start()
         com.moncloudi.ui.GamepadInput.start()
-        Backup.autoBackupIfDue()
-        if (Store.settings.recommendationsEnabled) com.moncloudi.providers.TasteEnricher.enrichSoon()
+        // Everything else waits until the first frames are on screen: updates, watchers and
+        // syncs used to compete with the startup and made the launch feel slow.
+        launch {
+            delay(8000)
+            if (Store.settings.autoUpdatePlugins) {
+                runCatching { PluginManager.updateAll() }.onFailure { Logger.error("Mise à jour des extensions", it) }
+            }
+            com.moncloudi.core.EpisodeWatcher.start()
+            com.moncloudi.core.Availability.start()
+            com.moncloudi.plugins.ExtensionHealth.checkIfDue()
+            com.moncloudi.sync.FolderSync.start()
+            Backup.autoBackupIfDue()
+            if (Store.settings.recommendationsEnabled) com.moncloudi.providers.TasteEnricher.enrichSoon()
+        }
     }
 
     application {
@@ -208,32 +218,34 @@ fun main(args: Array<String>) {
                     }
                 },
         ) {
-        Window(
-            visible = windowVisible,
-            onCloseRequest = {
-                when {
-                    Store.settings.closeToTray && isTraySupported -> {
-                        // Never leave an integrated video playing invisibly with audio in the tray.
-                        if (com.moncloudi.player.PlayerSurface.active) com.moncloudi.player.PlayerSurface.stop()
-                        windowVisible = false
-                        if (!Store.settings.backgroundHintShown) {
-                            Store.updateSettings { it.copy(backgroundHintShown = true) }
-                            trayState.sendNotification(
-                                Notification(
-                                    "MonCloudi",
-                                    com.moncloudi.ui.I18n.tr("MonCloudi continue en arrière-plan. Pour quitter : clic droit sur son icône → Quitter."),
-                                    Notification.Type.Info,
-                                ),
-                            )
-                        }
-                    }
-                    Store.settings.confirmExit -> confirmExit = true
-                    else -> {
-                        if (com.moncloudi.player.PlayerSurface.active) com.moncloudi.player.PlayerSurface.stopBlocking()
-                        exitApplication()
+        // One close path for the window's own cross and the in-app cross on the home screen.
+        val requestClose: () -> Unit = {
+            when {
+                Store.settings.closeToTray && isTraySupported -> {
+                    // Never leave an integrated video playing invisibly with audio in the tray.
+                    if (com.moncloudi.player.PlayerSurface.active) com.moncloudi.player.PlayerSurface.stop()
+                    windowVisible = false
+                    if (!Store.settings.backgroundHintShown) {
+                        Store.updateSettings { it.copy(backgroundHintShown = true) }
+                        trayState.sendNotification(
+                            Notification(
+                                "MonCloudi",
+                                com.moncloudi.ui.I18n.tr("MonCloudi continue en arrière-plan. Pour quitter : clic droit sur son icône → Quitter."),
+                                Notification.Type.Info,
+                            ),
+                        )
                     }
                 }
-            },
+                Store.settings.confirmExit -> confirmExit = true
+                else -> {
+                    if (com.moncloudi.player.PlayerSurface.active) com.moncloudi.player.PlayerSurface.stopBlocking()
+                    exitApplication()
+                }
+            }
+        }
+        Window(
+            visible = windowVisible,
+            onCloseRequest = requestClose,
             state = state,
             // Picture in picture: the small player stays above the other windows.
             alwaysOnTop = com.moncloudi.player.PlayerSurface.pip,
@@ -271,6 +283,7 @@ fun main(args: Array<String>) {
                 onDispose { Toolkit.getDefaultToolkit().removeAWTEventListener(listener) }
             }
             StartupGate(nav)
+            com.moncloudi.ui.AppCloseHandler.onClose = requestClose
             if (smokeDir != null) com.moncloudi.ui.SmokeTest(window, nav, smokeDir) { exitApplication() }
             if (confirmExit) {
                 CloudStreamTheme {

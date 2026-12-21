@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -35,6 +34,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -167,6 +167,16 @@ fun HomeScreen() {
     var picking by remember { mutableStateOf(false) }
 
     if (providers.isEmpty()) {
+        if (PluginManager.loadingInstalled) {
+            // Startup: the extensions are still loading — say so instead of "no addon configured".
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    androidx.compose.material3.CircularProgressIndicator(color = CsColors.Primary)
+                    Text("Chargement des extensions…", color = CsColors.TextMuted)
+                }
+            }
+            return
+        }
         MessageBox(
             "Aucun addon configuré",
             "Ajoutez vos propres extensions CloudStream, addons Stremio ou comptes IPTV dans l'onglet Addons.",
@@ -274,7 +284,6 @@ fun HomeScreen() {
                 SkeletonRows()
             }
             ordered.isEmpty() && HomeState.error != null -> Column(Modifier.verticalScroll(rememberScrollState()).padding(top = 32.dp)) {
-                if (providers.size > 1) SourceSwitcherBar(providers, selected, switchSource)
                 ContinueWatchingRow(continueWatching)
                 if (showTopMovies) TopRecentRow("Top 10 · Meilleurs films récents", topRecentMovies, ::openTopRecent)
                 if (showTopSeries) TopRecentRow("Top 10 · Meilleures séries récentes", topRecentSeries, ::openTopRecent)
@@ -303,12 +312,11 @@ fun HomeScreen() {
                         HomeTabs(tabs, tab, Modifier.padding(start = HomeInset, top = 30.dp, bottom = 24.dp), onGuide = guide) { HomeState.tab = it }
                     }
                 }
-                // Order of the home: addon switcher, new episodes, "Continuer à regarder", the two
-                // Top 10, then the only two recommendation rows, then the addon's own sections.
+                // Order of the home: hubs, new episodes, "Continuer à regarder", "Ce soir à la TV",
+                // the two Top 10, then the only two recommendation rows, then the addon's own sections.
+                // (The provider switcher bar was removed: switching stays available through the
+                // floating filter button and the settings.)
                 item(key = "hubs") { HubsBar(hub?.id, onHub) }
-                if (providers.size > 1) {
-                    item(key = "source-bar") { SourceSwitcherBar(providers, selected, switchSource) }
-                }
                 item(key = "moods") { MoodPills(mood) { mood = it } }
                 if (tab == HomeTab.All) {
                     item(key = "new-episodes") { NewEpisodesRow() }
@@ -358,7 +366,20 @@ fun HomeScreen() {
             }
         }
 
-        if (Store.settings.showClock) Clock(Modifier.align(Alignment.TopEnd).padding(24.dp))
+        if (Store.settings.showClock) Clock(Modifier.align(Alignment.TopEnd).padding(top = 24.dp, end = 68.dp))
+        // In-app cross to close the app from the home (same path as the window's own cross).
+        // Hidden in cinema mode, which has its own quit button at the same corner.
+        if (!HomeState.cinema) {
+            IconButton(
+                onClick = { AppCloseHandler.onClose?.invoke() },
+                modifier = Modifier.align(Alignment.TopEnd).padding(top = 12.dp, end = 12.dp).size(40.dp),
+            ) {
+                Icon(
+                    Icons.Default.Close, I18n.tr("Fermer MonCloudi"),
+                    tint = Color.White.copy(alpha = 0.6f), modifier = Modifier.size(20.dp),
+                )
+            }
+        }
 
         // Floating buttons, bottom right: random title and provider filter (like the app).
         if (!HomeState.cinema) Column(
@@ -380,32 +401,6 @@ fun HomeScreen() {
         ProviderPickerDialog(providers, selected, onDismiss = { picking = false }) { api ->
             picking = false
             switchSource(api)
-        }
-    }
-}
-
-/** Quick source bar to switch effortlessly between CloudStream, Stremio, and IPTV addons. */
-@Composable
-private fun SourceSwitcherBar(providers: List<MainAPI>, selected: MainAPI, onSelect: (MainAPI) -> Unit) {
-    LazyRow(
-        contentPadding = PaddingValues(horizontal = HomeInset),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.fillMaxWidth().padding(bottom = 18.dp),
-    ) {
-        items(providers, key = { it.name }) { api ->
-            val kind = when (api) {
-                is com.moncloudi.providers.IptvProvider -> "IPTV"
-                is com.moncloudi.providers.StremioProvider -> "Stremio"
-                is com.moncloudi.providers.PlexProvider -> "Plex"
-                is com.moncloudi.providers.JellyfinProvider -> "Jellyfin"
-                else -> "CloudStream"
-            }
-            val label = if (api is com.moncloudi.providers.IptvProvider) api.name else "${api.name} · $kind"
-            FilterChip(
-                selected = api.name == selected.name,
-                onClick = { onSelect(api) },
-                label = { Text(label, fontSize = 13.sp) },
-            )
         }
     }
 }

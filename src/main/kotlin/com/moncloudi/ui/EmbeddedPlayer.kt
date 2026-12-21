@@ -102,22 +102,21 @@ fun EmbeddedPlayer(modifier: Modifier = Modifier) {
         if (PlayerSurface.fullscreen || PlayerSurface.pip) activePanel = null
     }
 
-    // Controls visibility. Windowed mode: always visible. Full screen: they auto-hide after 3 s
-    // without mouse activity — but only when mouse events actually reach the video (Windows
-    // pass-through active); otherwise they stay visible so the player remains fully usable.
-    // They also stay while paused or while a side panel is open.
+    // Controls visibility, Netflix-style: they show on mouse activity and hide after a few
+    // seconds idle — in windowed mode and full screen alike. Exceptions keep the player usable:
+    // when mouse events don't reach the video (macOS, pass-through off) the controls stay
+    // visible, and so they do in picture in picture (a static small window avoids resize
+    // flicker), while paused, and while a side panel is open.
     val passthrough = VideoInputPassThrough.active
     val paused = PlayerController.paused
     var controlsVisible by remember { mutableStateOf(true) }
     LaunchedEffect(PlayerSurface.fullscreen, PlayerSurface.pip, PlayerSurface.mouseTick, activePanel, paused, passthrough) {
-        if (!PlayerSurface.fullscreen || PlayerSurface.pip || !passthrough) {
+        if (!controlsAutoHide(passthrough, PlayerSurface.pip, activePanel != null, paused)) {
             controlsVisible = true
         } else {
             controlsVisible = true
-            if (activePanel == null && !paused) {
-                kotlinx.coroutines.delay(3000)
-                controlsVisible = false
-            }
+            kotlinx.coroutines.delay(CONTROLS_IDLE_MS)
+            controlsVisible = false
         }
     }
 
@@ -133,7 +132,7 @@ fun EmbeddedPlayer(modifier: Modifier = Modifier) {
     // that would both hide anything drawn over it and eat its clicks. Showing/hiding the bars
     // resizes the video area instead. Hovering a bar counts as activity so the controls don't
     // hide while the user aims at a button.
-    val barsVisible = controlsVisible || !PlayerSurface.fullscreen
+    val barsVisible = controlsVisible
     val hoverActivity = Modifier.pointerInput(Unit) {
         awaitPointerEventScope {
             while (true) {
@@ -168,6 +167,13 @@ fun EmbeddedPlayer(modifier: Modifier = Modifier) {
         }
     }
 }
+
+/** Delay after which the player controls hide themselves once the mouse stops moving. */
+private const val CONTROLS_IDLE_MS = 3500L
+
+/** Pure decision of the auto-hiding controls, unit-tested: true when they may hide after idle. */
+internal fun controlsAutoHide(passthrough: Boolean, pip: Boolean, panelOpen: Boolean, paused: Boolean): Boolean =
+    passthrough && !pip && !panelOpen && !paused
 
 @Composable
 private fun PlayerTopBar(

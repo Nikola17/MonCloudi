@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.moncloudi.core.AppDirs
 import com.moncloudi.core.InstalledPlugin
@@ -49,6 +50,10 @@ object PluginManager {
     var revision by mutableIntStateOf(0)
         private set
 
+    /** True while the installed extensions are being loaded at startup (drives the home spinner). */
+    var loadingInstalled by mutableStateOf(false)
+        private set
+
     /**
      * Prefixes the Android app gives the library at startup: without them `addMalId` and the
      * other sync ids overwrite each other in `syncData`.
@@ -80,9 +85,16 @@ object PluginManager {
     private fun classesDir(internalName: String) = File(AppDirs.plugins, "${safeName(internalName)}.classes")
     private fun safeName(name: String) = name.replace(Regex("[^A-Za-z0-9._-]"), "_")
 
-    suspend fun loadInstalled() = withContext(Dispatchers.IO) {
-        for (plugin in Store.settings.installedPlugins) {
-            mutex.withLock { loadLocked(plugin) }
+    suspend fun loadInstalled() {
+        loadingInstalled = true
+        try {
+            withContext(Dispatchers.IO) {
+                for (plugin in Store.settings.installedPlugins) {
+                    mutex.withLock { loadLocked(plugin) }
+                }
+            }
+        } finally {
+            loadingInstalled = false
         }
     }
 

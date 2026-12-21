@@ -83,6 +83,8 @@ object PlayerSurface {
     @Volatile private var process: Process? = null
     @Volatile var ipcPath: String? = null
         private set
+    /** Last fullscreen value reported by mpv, to tell its initial observe reply from a real change. */
+    @Volatile private var lastMpvFullscreen: Boolean? = null
 
     /** Window size and place before full screen / picture in picture, restored afterwards. */
     private var saved: Triple<WindowPlacement, DpSize, WindowPosition>? = null
@@ -137,6 +139,7 @@ object PlayerSurface {
         // "Plein écran" in the settings: the window goes full screen with the video.
         if (Store.settings.fullscreen && !fullscreen && !pip) switchFullscreen(true)
         if (ipcPath != null) scope.launch {
+            lastMpvFullscreen = null
             val watchedProps = (listOf("fullscreen") + PlayerController.observedProperties).distinct()
             MpvIpc.watch(
                 ipcPath, process, watchedProps,
@@ -150,7 +153,21 @@ object PlayerSurface {
                 },
             ) { name, value ->
                 if (name == "fullscreen" && process === this@PlayerSurface.process) {
-                    ui { switchFullscreen(value.asBoolean()) }
+                    val reported = value.asBoolean()
+                    val previous = lastMpvFullscreen
+                    lastMpvFullscreen = reported
+                    if (previous == null) {
+                        // Initial reply of observe_property, not a user action: adopt it silently.
+                        // If it contradicts the app window (auto full screen on play), push the
+                        // app's state to mpv instead of letting the reply drag the window back
+                        // out of full screen — that race used to cancel the full screen at start.
+                        if (reported != fullscreen) {
+                            // `ipcPath` is smart-cast non-null here (the watch only runs when set).
+                            scope.launch { MpvIpc.send(ipcPath, listOf("set_property", "fullscreen", fullscreen)) }
+                        }
+                    } else if (reported != previous) {
+                        ui { switchFullscreen(reported) }
+                    }
                 } else {
                     PlayerController.onProperty(process, name, value)
                 }
@@ -214,6 +231,9 @@ object PlayerSurface {
     fun switchFullscreen(on: Boolean) {
         if (on == fullscreen) return
         val state = window ?: return
+        // A disabled mpv child flickers while its parent window is transformed: re-enable it
+        // for the duration of the transition (pass-through comes back afterwards).
+        VideoInputPassThrough.suspendDuringTransition()
         if (on) {
             if (pip) restoreWindow().also { pip = false }
             panelOpen = false
@@ -232,6 +252,7 @@ object PlayerSurface {
     fun switchPip(pip: Boolean) {
         if (pip == this.pip) return
         val state = window ?: return
+        VideoInputPassThrough.suspendDuringTransition()
         if (pip) {
             panelOpen = false
             if (fullscreen) {

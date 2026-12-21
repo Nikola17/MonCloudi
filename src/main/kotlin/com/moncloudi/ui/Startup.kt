@@ -118,6 +118,8 @@ private fun UpdateNotice() {
     var release by remember { mutableStateOf<Updates.Release?>(null) }
     LaunchedEffect(Unit) {
         if (Store.settings.checkAppUpdates) {
+            // Let the first frames and the extension loading finish before any network check.
+            kotlinx.coroutines.delay(15_000)
             release = runCatching { withContext(Dispatchers.IO) { Updates.check(APP_VERSION) } }.getOrNull()
         }
     }

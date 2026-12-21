@@ -440,7 +440,7 @@ data class NewEpisode(
     val foundAt: Long = 0,
 )
 
-private const val SETTINGS_VERSION = 4
+private const val SETTINGS_VERSION = 5
 
 /** Persistent app state, observable from Compose. */
 object Store {
@@ -456,7 +456,7 @@ object Store {
     @Volatile
     var onProfileSwitched: (() -> Unit)? = null
 
-    private fun migrate(loaded: Settings): Settings {
+    internal fun migrate(loaded: Settings): Settings {
         var s = loaded
         if (s.settingsVersion < 2) {
             // v2: the best source always plays directly, like the user asked.
@@ -469,6 +469,10 @@ object Store {
         if (s.settingsVersion < 4) {
             // v4: Netflix-style "Qui regarde ?" enabled by default whenever 2+ profiles exist.
             s = s.copy(askProfileAtStartup = true)
+        }
+        if (s.settingsVersion < 5) {
+            // v5: films start in full screen, like the streaming platforms, like the user asked.
+            s = s.copy(fullscreen = true)
         }
         if (s.profiles.isEmpty()) s = s.copy(profiles = listOf(Profile()), currentProfile = "default")
         return s.copy(settingsVersion = SETTINGS_VERSION)

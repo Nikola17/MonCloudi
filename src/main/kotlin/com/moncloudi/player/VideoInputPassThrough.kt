@@ -68,20 +68,45 @@ object VideoInputPassThrough {
         }
         scope.launch {
             try {
-                val extra = user32Extra ?: return@launch
-                tracked.forEach { hwnd ->
-                    runCatching {
-                        extra.EnableWindow(
-                            com.sun.jna.platform.win32.WinDef.HWND(com.sun.jna.Pointer.createConstant(hwnd)),
-                            true,
-                        )
-                    }
-                }
+                setEnabled(tracked.toList(), true)
             } catch (t: Throwable) {
                 Logger.info("Restauration de la fenêtre mpv : ${t.message}")
             } finally {
                 tracked.clear()
                 active = false
+            }
+        }
+    }
+
+    /**
+     * Re-enables the mpv child windows for a moment around a window transition (full screen,
+     * picture in picture): a disabled child repaints badly while its parent is resized or moved
+     * on Windows, which made the picture flicker and stutter. The pass-through is restored
+     * afterwards; [active] stays true throughout so the controls keep their behavior.
+     */
+    fun suspendDuringTransition(ms: Long = 900) {
+        if (!isWindows) return
+        val hwnds = tracked.toList()
+        if (hwnds.isEmpty()) return
+        scope.launch {
+            runCatching { setEnabled(hwnds, true) }
+            try {
+                Thread.sleep(ms)
+            } catch (_: InterruptedException) {
+                // Re-disable right away below.
+            }
+            runCatching { setEnabled(hwnds, false) }
+        }
+    }
+
+    private fun setEnabled(hwnds: List<Long>, enabled: Boolean) {
+        val extra = user32Extra ?: return
+        hwnds.forEach { hwnd ->
+            runCatching {
+                extra.EnableWindow(
+                    com.sun.jna.platform.win32.WinDef.HWND(com.sun.jna.Pointer.createConstant(hwnd)),
+                    enabled,
+                )
             }
         }
     }
