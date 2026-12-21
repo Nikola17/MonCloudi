@@ -32,6 +32,21 @@ object BuiltinProviders {
                 register(provider)
             }
             StremioProvider.create(settings.stremioAddons)?.let(::register)
+            settings.mediaServerAccounts.filter { it.enabled }.forEach { account ->
+                // Warm the home rows cache on IO so the UI never waits on the network.
+                when (account.kind) {
+                    com.moncloudi.core.MediaServerKind.PLEX -> {
+                        val provider = PlexProvider(account)
+                        runCatching { provider.prepare() }.onFailure { Logger.error("Plex ${account.name}", it) }
+                        register(provider)
+                    }
+                    com.moncloudi.core.MediaServerKind.JELLYFIN -> {
+                        val provider = JellyfinProvider(account)
+                        runCatching { provider.prepare() }.onFailure { Logger.error("Jellyfin ${account.name}", it) }
+                        register(provider)
+                    }
+                }
+            }
         }
     }
 

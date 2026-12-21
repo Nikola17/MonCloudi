@@ -44,6 +44,28 @@ data class Profile(
 
 enum class IptvType { XTREAM, M3U }
 
+enum class MediaServerKind { PLEX, JELLYFIN }
+
+/**
+ * A personal media server account (Plex or Jellyfin/Emby), shown as a built-in provider
+ * next to the CloudStream extensions, IPTV accounts and Stremio addons.
+ */
+data class MediaServerAccount(
+    val id: String = "",
+    val kind: MediaServerKind = MediaServerKind.PLEX,
+    val name: String = "",
+    /** Preferred server URL: the chosen Plex connection URI, or the Jellyfin http://host:port. */
+    val serverUrl: String = "",
+    /** X-Plex-Token or Jellyfin access token. Never logged: CrashReport redacts it. */
+    val accessToken: String = "",
+    /** Jellyfin user id (Plex: informative plex.tv user id). */
+    val userId: String = "",
+    val userName: String = "",
+    /** Stable device id sent as X-Plex-Client-Identifier / Jellyfin DeviceId. */
+    val clientId: String = "",
+    val enabled: Boolean = true,
+)
+
 /** An IPTV subscription: Xtream Codes (server + username + password) or an M3U playlist. */
 data class IptvAccount(
     val id: String = "",
@@ -252,6 +274,8 @@ data class Settings(
     /** Code asked when the app starts. */
     val appPin: String? = null,
     val iptvAccounts: List<IptvAccount> = emptyList(),
+    /** Personal media servers (Plex, Jellyfin/Emby) connected as built-in providers. */
+    val mediaServerAccounts: List<MediaServerAccount> = emptyList(),
     val stremioAddons: List<StremioAddonEntry> = emptyList(),
     /** Optional connected Stremio account for automatic addon synchronization. */
     val stremioAccount: StremioAccount? = null,

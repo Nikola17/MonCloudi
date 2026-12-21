@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
@@ -34,6 +35,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,13 +55,18 @@ import androidx.compose.ui.unit.sp
 import com.moncloudi.core.Backup
 import com.moncloudi.core.IptvAccount
 import com.moncloudi.core.IptvType
+import com.moncloudi.core.MediaServerAccount
+import com.moncloudi.core.MediaServerKind
 import com.moncloudi.core.Profile
 import com.moncloudi.core.Store
 import com.moncloudi.core.Updates
 import com.moncloudi.plugins.PluginManager
 import com.moncloudi.providers.BuiltinProviders
 import com.moncloudi.providers.IptvProvider
+import com.moncloudi.providers.JellyfinClient
+import com.moncloudi.providers.PlexClient
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.DateFormat
@@ -482,6 +490,7 @@ fun IptvSettings() {
             nav.toast("Compte « ${saved.name} » enregistré")
         }
     }
+    MediaServerAccountsSection()
 }
 
 @Composable
@@ -610,4 +619,257 @@ private fun accountInfoLine(account: IptvAccount): String? {
     info.maxConnections?.let { parts += I18n.tr(if (it > 1) "{} connexions simultanées" else "{} connexion simultanée").replace("{}", "$it") }
     info.status?.takeIf { !it.equals("Active", true) }?.let { parts += it }
     return parts.joinToString(" · ").ifBlank { null }
+}
+
+// ----- Serveurs multimédias (Plex / Jellyfin) -----
+
+@Composable
+private fun MediaServerAccountsSection() {
+    val s = Store.settings
+    val nav = LocalNavigator.current
+    val scope = rememberCoroutineScope()
+    var syncing by remember { mutableStateOf(false) }
+    var plexDialog by remember { mutableStateOf(false) }
+    var jellyfinDialog by remember { mutableStateOf(false) }
+
+    fun save(accounts: List<MediaServerAccount>) {
+        Store.updateSettings { it.copy(mediaServerAccounts = accounts) }
+        syncing = true
+        scope.launch {
+            BuiltinProviders.sync()
+            HomeState.loadedFor = null
+            syncing = false
+        }
+    }
+
+    SettingsCategory("Serveurs multimédias (Plex / Jellyfin)")
+    Text(
+        "Connectez vos serveurs Plex ou Jellyfin/Emby : leurs bibliothèques apparaissent comme des fournisseurs " +
+            "(accueil, recherche, fiches, lecture Direct Play avec repli transcodé).",
+        color = CsColors.TextMuted, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+    )
+    s.mediaServerAccounts.forEach { account ->
+        Row(
+            Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(12.dp)).background(CsColors.Surface).padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(AppIcons.VideoLibrary, null, tint = CsColors.Primary, modifier = Modifier.size(32.dp))
+            Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+                Text(account.name, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+                Text(
+                    (if (account.kind == MediaServerKind.PLEX) "Plex" else "Jellyfin") +
+                        " · ${account.userName} · ${account.serverUrl}",
+                    color = CsColors.TextMuted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Switch(account.enabled, { v -> save(s.mediaServerAccounts.map { if (it.id == account.id) it.copy(enabled = v) else it }) })
+            IconButton(onClick = { save(s.mediaServerAccounts - account) }) { Icon(Icons.Default.Delete, "Supprimer") }
+        }
+    }
+    Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Button(onClick = { plexDialog = true }) {
+            Icon(Icons.Default.Add, null)
+            Text(" Ajouter Plex")
+        }
+        OutlinedButton(onClick = { jellyfinDialog = true }) {
+            Icon(Icons.Default.Add, null)
+            Text(" Ajouter Jellyfin")
+        }
+        if (syncing) {
+            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+            Text("Connexion des serveurs…", color = CsColors.TextMuted)
+        }
+    }
+    if (plexDialog) {
+        PlexLinkDialog(
+            onDismiss = { plexDialog = false },
+            onSave = { account ->
+                save(s.mediaServerAccounts + account)
+                plexDialog = false
+                nav.toast("Serveur Plex « ${account.name} » connecté")
+            },
+        )
+    }
+    if (jellyfinDialog) {
+        JellyfinAccountDialog(
+            onDismiss = { jellyfinDialog = false },
+            onSave = { account ->
+                save(s.mediaServerAccounts + account)
+                jellyfinDialog = false
+                nav.toast("Serveur Jellyfin « ${account.name} » connecté")
+            },
+        )
+    }
+}
+
+/** Plex link flow: generate a PIN, show the 4-character code, poll until validated, then pick the server. */
+@Composable
+private fun PlexLinkDialog(onDismiss: () -> Unit, onSave: (MediaServerAccount) -> Unit) {
+    val scope = rememberCoroutineScope()
+    val clientId = remember { UUID.randomUUID().toString() }
+    var step by remember { mutableStateOf("start") } // start | code | servers
+    var pinId by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var token by remember { mutableStateOf("") }
+    var userName by remember { mutableStateOf("") }
+    var servers by remember { mutableStateOf<List<PlexClient.Server>>(emptyList()) }
+    var selected by remember { mutableStateOf<PlexClient.Server?>(null) }
+
+    // While the code is displayed, poll plex.tv every 3 s until the user validates it.
+    LaunchedEffect(step) {
+        if (step != "code") return@LaunchedEffect
+        while (true) {
+            delay(3000)
+            val found = runCatching { PlexClient.pollPin(clientId, pinId) }.getOrNull()
+            if (!found.isNullOrBlank()) {
+                token = found
+                servers = runCatching { PlexClient.servers(found, clientId) }.getOrDefault(emptyList())
+                userName = runCatching { PlexClient.userName(found, clientId) }.getOrNull().orEmpty()
+                selected = servers.firstOrNull()
+                step = "servers"
+                break
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Connecter Plex") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                when (step) {
+                    "start" -> {
+                        Text("Un code à 4 caractères va être généré. Saisissez-le sur plex.tv/link avec votre compte Plex, puis revenez ici : vos serveurs seront détectés automatiquement.")
+                        error?.let { Text(it, color = CsColors.Primary) }
+                    }
+                    "code" -> {
+                        Text("Saisissez ce code sur", fontSize = 14.sp)
+                        Text("https://plex.tv/link", fontWeight = FontWeight.SemiBold, color = CsColors.Primary, fontSize = 16.sp)
+                        Text(
+                            code, fontSize = 40.sp, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Text("  En attente de la validation sur plex.tv/link…", color = CsColors.TextMuted, fontSize = 13.sp)
+                        }
+                    }
+                    else -> {
+                        if (servers.isEmpty()) {
+                            Text("Aucun serveur trouvé sur ce compte Plex. Vérifiez que votre serveur est allumé et connecté à plex.tv.", color = CsColors.TextMuted)
+                        } else {
+                            Text("Choisissez le serveur à connecter :", fontSize = 14.sp)
+                            servers.forEach { server ->
+                                Row(
+                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                        .background(if (selected == server) CsColors.Primary.copy(alpha = 0.18f) else CsColors.Surface)
+                                        .clickable { selected = server }
+                                        .padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(server.name, fontWeight = FontWeight.SemiBold)
+                                        Text(server.url + if (server.local) " · local" else "", color = CsColors.TextMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    if (selected == server) Icon(Icons.Default.Check, null, tint = CsColors.Primary)
+                                }
+                            }
+                        }
+                        error?.let { Text(it, color = CsColors.Primary) }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            when (step) {
+                "start" -> TextButton(onClick = {
+                    busy = true
+                    error = null
+                    scope.launch {
+                        runCatching { PlexClient.createPin(clientId) }
+                            .onSuccess { pin -> pinId = pin.id; code = pin.code; step = "code" }
+                            .onFailure { error = it.message ?: "Impossible de contacter plex.tv" }
+                        busy = false
+                    }
+                }, enabled = !busy) { Text(if (busy) "Contact de plex.tv…" else "Générer mon code") }
+                "servers" -> TextButton(onClick = {
+                    val server = selected ?: return@TextButton
+                    onSave(
+                        MediaServerAccount(
+                            id = UUID.randomUUID().toString().take(8),
+                            kind = MediaServerKind.PLEX,
+                            name = server.name,
+                            serverUrl = server.url,
+                            accessToken = token,
+                            userName = userName,
+                            clientId = clientId,
+                        ),
+                    )
+                }, enabled = selected != null) { Text("Connecter") }
+                else -> Unit
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Annuler") } },
+    )
+}
+
+/** Jellyfin/Emby: server URL + username + password, validated against /Users/AuthenticateByName. */
+@Composable
+private fun JellyfinAccountDialog(onDismiss: () -> Unit, onSave: (MediaServerAccount) -> Unit) {
+    val scope = rememberCoroutineScope()
+    val clientId = remember { UUID.randomUUID().toString() }
+    var url by remember { mutableStateOf("http://") }
+    var user by remember { mutableStateOf("") }
+    var pass by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    fun connect() {
+        busy = true
+        error = null
+        scope.launch {
+            runCatching { JellyfinClient.authenticate(url, clientId, user, pass) }
+                .onSuccess { auth ->
+                    busy = false
+                    onSave(
+                        MediaServerAccount(
+                            id = UUID.randomUUID().toString().take(8),
+                            kind = MediaServerKind.JELLYFIN,
+                            name = "${auth.serverName} · ${auth.userName}",
+                            serverUrl = url.trim().trimEnd('/'),
+                            accessToken = auth.token,
+                            userId = auth.userId,
+                            userName = auth.userName,
+                            clientId = clientId,
+                        ),
+                    )
+                }
+                .onFailure {
+                    busy = false
+                    error = it.message ?: "Connexion impossible"
+                }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Connecter Jellyfin / Emby") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(url, { url = it }, singleLine = true, label = { Text("Adresse du serveur (http://192.168.x.x:8096)") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(user, { user = it }, singleLine = true, label = { Text("Identifiant") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(pass, { pass = it }, singleLine = true, label = { Text("Mot de passe") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                error?.let { Text(it, color = CsColors.Primary, fontSize = 13.sp) }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = ::connect, enabled = !busy && url.length > 7 && user.isNotBlank()) {
+                Text(if (busy) "Connexion…" else "Connecter")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Annuler") } },
+    )
 }

@@ -41,6 +41,7 @@ object CrashReport {
     private fun secrets(): List<String> = runCatching {
         val s = Store.settings
         s.iptvAccounts.flatMap { listOf(it.username, it.password) } +
+            s.mediaServerAccounts.map { it.accessToken } +
             s.trackers.values.flatMap { listOfNotNull(it.clientSecret, it.accessToken, it.refreshToken) } +
             listOfNotNull(s.tmdbApiKey, s.stremioAccount?.authKey) + s.profiles.mapNotNull { it.pin }
     }.getOrDefault(emptyList())

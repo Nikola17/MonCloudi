@@ -347,6 +347,8 @@ private fun SourceSwitcherBar(providers: List<MainAPI>, selected: MainAPI, onSel
             val kind = when (api) {
                 is com.moncloudi.providers.IptvProvider -> "IPTV"
                 is com.moncloudi.providers.StremioProvider -> "Stremio"
+                is com.moncloudi.providers.PlexProvider -> "Plex"
+                is com.moncloudi.providers.JellyfinProvider -> "Jellyfin"
                 else -> "CloudStream"
             }
             val label = if (api is com.moncloudi.providers.IptvProvider) api.name else "${api.name} · $kind"

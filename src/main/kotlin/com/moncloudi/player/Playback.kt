@@ -693,10 +693,19 @@ object PlaybackManager {
                 if (now - session.lastSave > 10_000) {
                     session.lastSave = now
                     session.save()
+                    // Report progress to a connected Plex / Jellyfin server (best-effort).
+                    com.moncloudi.providers.MediaServerSync.report(
+                        session.request.api, session.request.playable.data, pos, dur,
+                        if (PlayerController.paused) "paused" else "playing",
+                    )
                 }
             }
         }
         val exitCode = process.waitFor()
+        // Final report to a connected media server (marks the item watched when finished).
+        com.moncloudi.providers.MediaServerSync.report(
+            session.request.api, session.request.playable.data, session.position, session.duration, "stopped",
+        )
         if (currentIpc == ipcPath) currentIpc = null
         if (activeSession === session) {
             activeSession = null
