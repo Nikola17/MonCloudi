@@ -6,6 +6,8 @@ import com.moncloudi.core.Recommender
 import com.moncloudi.core.mapper
 import com.moncloudi.core.readJsonFile
 import com.moncloudi.core.writeJsonFile
+import com.moncloudi.providers.JellyfinProvider
+import com.moncloudi.providers.PlexProvider
 import com.lagradost.cloudstream3.AnimeLoadResponse
 import com.lagradost.cloudstream3.LoadResponse
 import com.lagradost.cloudstream3.TvType
@@ -48,6 +50,29 @@ object SkipSegments {
             Logger.info("AniSkip indisponible pour ${response.name} : ${t.message}")
             emptyList()
         }
+    }
+
+    /**
+     * Every segment to skip for a request: the media server's own markers (Plex
+     * intro/credits, Jellyfin intro skipper) merged with AniSkip for anime, deduplicated
+     * and sorted by start time.
+     */
+    suspend fun findFor(request: PlayRequest): List<SkipSegment> {
+        val data = request.playable.data
+        val fromServer = try {
+            when (val api = request.api) {
+                is PlexProvider -> if (data.startsWith("plex|")) api.skipSegments(data.removePrefix("plex|")) else emptyList()
+                is JellyfinProvider -> if (data.startsWith("jf|")) api.skipSegments(data.removePrefix("jf|")) else emptyList()
+                else -> emptyList()
+            }
+        } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.CancellationException) throw t
+            Logger.info("Marqueurs du serveur indisponibles : ${t.message}")
+            emptyList()
+        }
+        return (fromServer + find(request.response, request.playable))
+            .distinctBy { "${it.kind}:${it.start}" }
+            .sortedBy { it.start }
     }
 
     internal suspend fun aniSkip(malId: Int, episode: Int): List<SkipSegment> {

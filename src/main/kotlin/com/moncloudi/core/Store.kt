@@ -205,6 +205,12 @@ data class Settings(
     val autoSkipIntro: Boolean = false,
     /** "+85 s" button in the player controls, like CloudStream. */
     val skip85Button: Boolean = true,
+    /** Night audio mode: dynaudnorm (boosted voices, compressed peaks) — « Mode nuit ». */
+    val nightAudioMode: Boolean = false,
+    /** Live playback stats (fps, bitrate, cache, hwdec) in the player settings panel. */
+    val statsForNerds: Boolean = false,
+    /** Match the display refresh rate to the video frame rate (AFR). */
+    val autoFrameRate: Boolean = false,
     /** Magnet / torrent sources played through the bundled torrent engine. */
     val torrentsEnabled: Boolean = true,
     /** Subtitles looked up online (OpenSubtitles) and added to the player's list. */

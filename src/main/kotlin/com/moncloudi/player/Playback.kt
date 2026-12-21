@@ -500,7 +500,7 @@ object PlaybackManager {
     /** Gives the player script the parts it can skip (opening, recap, credits). */
     private suspend fun sendSegments(ipcPath: String, request: PlayRequest) {
         if (!Store.settings.playerInterface) return
-        val segments = SkipSegments.find(request.response, request.playable)
+        val segments = SkipSegments.findFor(request)
         if (segments.isEmpty()) return
         Logger.info("Segments à passer : $segments")
         MpvIpc.toScript(ipcPath, "segments", com.moncloudi.core.compactJson(segments))

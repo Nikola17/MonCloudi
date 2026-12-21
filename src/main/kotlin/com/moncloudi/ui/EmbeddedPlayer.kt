@@ -61,6 +61,8 @@ import com.moncloudi.player.PlayerSurface
 import com.moncloudi.player.VideoInputPassThrough
 import com.moncloudi.player.VideoAspectMode
 import com.lagradost.cloudstream3.utils.Qualities
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.awt.event.KeyAdapter
 import java.awt.event.KeyEvent
 import javax.swing.JFileChooser
@@ -335,10 +337,37 @@ private fun PlayerBottomBar(
             .padding(horizontal = 14.dp, vertical = 4.dp),
     ) {
         if (isLive) {
+            // Mini-EPG (en cours / à suivre) and start-over for the channel being played.
+            var epg by remember(request) { mutableStateOf<Pair<com.moncloudi.providers.Programme?, com.moncloudi.providers.Programme?>?>(null) }
+            var startOver by remember(request) { mutableStateOf<com.moncloudi.player.PlayRequest?>(null) }
+            LaunchedEffect(request) {
+                val live = request ?: return@LaunchedEffect
+                withContext(Dispatchers.IO) {
+                    epg = runCatching { com.moncloudi.player.LiveTv.nowNext(live) }.getOrNull()
+                    startOver = runCatching { com.moncloudi.player.LiveTv.startOverRequest(live) }.getOrNull()
+                }
+            }
             Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(8.dp).clip(CircleShape).background(Color(0xFFE53935)))
                 Spacer(Modifier.width(6.dp))
                 Text("EN DIRECT", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                val line = epg?.let { (current, next) ->
+                    buildString {
+                        current?.let { append(" · ").append(it.title) }
+                        next?.let { append("   →   ").append(it.title) }
+                    }
+                }.orEmpty()
+                if (line.isNotBlank()) {
+                    Text(
+                        line, color = CsColors.TextMuted, fontSize = 12.sp, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(start = 10.dp),
+                    )
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
+                startOver?.let { startRequest ->
+                    PlayerSeekPill("Recommencer") { PlaybackManager.request(startRequest) }
+                }
             }
         } else if (duration > 0.0) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -680,6 +709,48 @@ private fun QuickSettingsPanelContent() {
                 )
             }
         }
+
+        Text("Audio & Affichage", color = CsColors.TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            PanelChoiceRow(
+                title = "Mode nuit (voix boostées)",
+                subtitle = "Compresse les pics sonores, idéal le soir",
+                selected = PlayerController.nightMode,
+                onClick = { PlayerController.applyNightMode(!PlayerController.nightMode) },
+            )
+            PanelChoiceRow(
+                title = "AFR (fréquence d'affichage auto)",
+                subtitle = "Adapte l'écran au fps de la vidéo",
+                selected = Store.settings.autoFrameRate,
+                onClick = { PlayerController.applyAutoFrameRate(!Store.settings.autoFrameRate) },
+            )
+            PanelChoiceRow(
+                title = "Stats for nerds",
+                subtitle = "fps, débit, cache, décodage matériel",
+                selected = Store.settings.statsForNerds,
+                onClick = { Store.updateSettings { it.copy(statsForNerds = !it.statsForNerds) } },
+            )
+        }
+        if (Store.settings.statsForNerds) {
+            val stats = PlayerController.stats
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                StatLine("FPS vidéo", com.moncloudi.player.formatFps(stats?.fps))
+                StatLine("FPS écran", com.moncloudi.player.formatFps(stats?.displayFps))
+                StatLine("Débit vidéo", com.moncloudi.player.formatBitrate(stats?.videoBitrate))
+                StatLine("Débit audio", com.moncloudi.player.formatBitrate(stats?.audioBitrate))
+                StatLine("Cache réseau", stats?.cacheSpeed)
+                StatLine("Synchro A/V", stats?.avsync)
+                StatLine("Décodage", stats?.hwdec)
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatLine(label: String, value: String?) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(label, color = CsColors.TextMuted, fontSize = 12.sp)
+        Text(value ?: "—", color = Color.White, fontSize = 12.sp)
     }
 }
 

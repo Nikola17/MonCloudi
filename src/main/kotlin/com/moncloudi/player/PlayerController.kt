@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.fasterxml.jackson.databind.JsonNode
+import com.moncloudi.core.Store
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -52,6 +53,61 @@ enum class VideoAspectMode(val label: String, val aspectOverride: String, val pa
     RATIO_4_3("4:3", "4:3", 0.0),
 }
 
+/** Live playback stats shown in the player panel (« Stats for nerds »). Raw mpv strings. */
+data class PlayerStats(
+    val fps: String? = null,
+    val displayFps: String? = null,
+    val cacheSpeed: String? = null,
+    val avsync: String? = null,
+    val hwdec: String? = null,
+    val videoBitrate: String? = null,
+    val audioBitrate: String? = null,
+)
+
+/** The mpv properties watched for the stats panel. */
+val STATS_PROPERTIES = listOf(
+    "estimated-vf-fps", "display-fps", "cache-speed", "avsync", "hwdec-current", "video-bitrate", "audio-bitrate",
+)
+
+/** The dynaudnorm filter chain of the night audio mode. */
+const val NIGHT_AUDIO_FILTER = "lavfi=[dynaudnorm=f=150:g=15:p=0.9]"
+
+/** True when an mpv `af` property value carries the night audio filter. Pure (unit tested). */
+internal fun parseNightMode(afValue: String?): Boolean = afValue?.contains("dynaudnorm") == true
+
+/** Builds the stats snapshot from raw property values (nulls stay null). Pure (unit tested). */
+internal fun buildStats(raw: Map<String, String?>): PlayerStats = PlayerStats(
+    fps = raw["estimated-vf-fps"],
+    displayFps = raw["display-fps"],
+    cacheSpeed = raw["cache-speed"],
+    avsync = raw["avsync"],
+    hwdec = raw["hwdec-current"],
+    videoBitrate = raw["video-bitrate"],
+    audioBitrate = raw["audio-bitrate"],
+)
+
+/** Formats a bit/s value (« 12300000 » or « 1.23E7 ») as « 12.3 Mbit/s ». Pure (unit tested). */
+internal fun formatBitrate(raw: String?): String? {
+    val bits = raw?.toDoubleOrNull() ?: return null
+    if (bits <= 0) return null
+    return if (bits >= 1_000_000) "%.1f Mbit/s".format(java.util.Locale.ROOT, bits / 1_000_000)
+    else "%.0f kbit/s".format(java.util.Locale.ROOT, bits / 1_000)
+}
+
+/** Formats an fps value as « 23.98 fps ». Pure (unit tested). */
+internal fun formatFps(raw: String?): String? {
+    val fps = raw?.toDoubleOrNull() ?: return null
+    if (fps <= 0) return null
+    return "%.2f fps".format(java.util.Locale.ROOT, fps).replace(".00 fps", " fps")
+}
+
+/** The display refresh rate (Hz) of the main screen, null when unavailable (headless…). */
+internal fun currentRefreshRate(): Int? = runCatching {
+    java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment()
+        .defaultScreenDevice.displayMode.refreshRate
+        .takeIf { it in 23..360 }
+}.getOrNull()
+
 /**
  * Live state and reliable IPC controls for the running mpv player (tracks, audio, subtitles,
  * delay/scale, speed, volume, aspect ratio, and uosc menu visibility).
@@ -86,6 +142,13 @@ object PlayerController {
         private set
     var loadingOnlineSubtitles by mutableStateOf(false)
         internal set
+    /** Night audio mode (dynaudnorm) currently active in mpv. */
+    var nightMode by mutableStateOf(false)
+        private set
+    /** Live playback stats (null when the player is not running). */
+    var stats by mutableStateOf<PlayerStats?>(null)
+        private set
+    private val rawStats = mutableMapOf<String, String?>()
 
     /** True while a uosc popup menu (Subtitles, Audio, Sources, etc.) is open inside mpv. */
     @Volatile var uoscMenuOpen: Boolean = false
@@ -97,8 +160,8 @@ object PlayerController {
     val observedProperties = listOf(
         "track-list", "aid", "sid", "sub-visibility", "sub-delay", "sub-scale",
         "speed", "volume", "mute", "pause", "video-aspect-override", "panscan",
-        "user-data/uosc/menu/type",
-    )
+        "user-data/uosc/menu/type", "af",
+    ) + STATS_PROPERTIES
 
     fun attach(process: Process, ipcPath: String) {
         currentProcess = process
@@ -129,6 +192,9 @@ object PlayerController {
             paused = false
             aspectMode = VideoAspectMode.AUTO
             loadingOnlineSubtitles = false
+            nightMode = false
+            stats = null
+            rawStats.clear()
         }
     }
 
@@ -152,6 +218,14 @@ object PlayerController {
             "volume" -> ui { volume = value.asDouble(100.0).roundToInt().coerceIn(0, 150) }
             "mute" -> ui { muted = value.asBoolean(false) }
             "pause" -> ui { paused = value.asBoolean(false) }
+            "af" -> ui { nightMode = parseNightMode(value.takeIf { !it.isNull }?.asText()) }
+            in STATS_PROPERTIES -> {
+                val text = value.takeIf { !it.isNull }?.let { if (it.isTextual) it.asText() else it.toString() }
+                ui {
+                    rawStats[name] = text
+                    stats = buildStats(rawStats)
+                }
+            }
             "panscan", "video-aspect-override" -> {
                 val ps = if (name == "panscan") value.asDouble(0.0) else null
                 val ar = if (name == "video-aspect-override") value.asText("-1") else null
@@ -298,6 +372,32 @@ object PlayerController {
         val next = !muted
         ui { muted = next }
         scope.launch { MpvIpc.send(path, listOf("set_property", "mute", next)) }
+    }
+
+    /** Night audio mode: dynaudnorm (boosted voices, compressed peaks), toggled live in mpv. */
+    fun applyNightMode(enabled: Boolean) {
+        val path = ipc() ?: return
+        ui { nightMode = enabled }
+        Store.updateSettings { it.copy(nightAudioMode = enabled) }
+        scope.launch {
+            MpvIpc.send(path, listOf("set_property", "af", if (enabled) NIGHT_AUDIO_FILTER else ""))
+            MpvIpc.toScript(path, "status", if (enabled) "Mode nuit audio activé" else "Mode nuit audio désactivé")
+        }
+    }
+
+    /** AFR: match the display refresh rate to the video, applied live (needs a running player). */
+    fun applyAutoFrameRate(enabled: Boolean) {
+        Store.updateSettings { it.copy(autoFrameRate = enabled) }
+        val path = ipc() ?: return
+        if (!enabled) {
+            scope.launch { MpvIpc.send(path, listOf("set_property", "display-fps", 0)) }
+            return
+        }
+        val hz = currentRefreshRate() ?: return
+        scope.launch {
+            MpvIpc.send(path, listOf("set_property", "display-fps", hz))
+            MpvIpc.toScript(path, "status", "AFR : ${hz} Hz")
+        }
     }
 
     fun togglePause() {

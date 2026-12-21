@@ -301,6 +301,7 @@ fun HomeScreen() {
                 if (tab == HomeTab.All) {
                     item(key = "new-episodes") { NewEpisodesRow() }
                     item(key = "continue") { ContinueWatchingRow(continueWatching) }
+                    item(key = "tonight") { TonightRow(onOpenGuide = guide) }
                 }
                 if (showTopMovies) {
                     item(key = "top10-recent-movies") {

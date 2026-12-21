@@ -118,6 +118,37 @@ object LiveTv {
     }
 
     /**
+     * The programmes on now and next on the channel being played (mini-EPG), null when the
+     * channel or its guide is unknown. The guide must be loaded (see [startOverRequest]).
+     */
+    suspend fun nowNext(request: PlayRequest): Pair<com.moncloudi.providers.Programme?, com.moncloudi.providers.Programme?>? {
+        val provider = request.api as? IptvProvider ?: return null
+        val (epgId, _) = provider.channelIdentity(request.response.url) ?: return null
+        if (epgId == null || !provider.guide.isLoaded) return null
+        val now = System.currentTimeMillis()
+        return provider.guide.current(epgId, now) to provider.guide.next(epgId, now)
+    }
+
+    /**
+     * A request that restarts the current live programme from its beginning (start-over),
+     * through the Xtream catch-up. Null when the channel has no replay or no current programme.
+     * Loads the guide first when needed.
+     */
+    suspend fun startOverRequest(request: PlayRequest): PlayRequest? {
+        val provider = request.api as? IptvProvider ?: return null
+        if (!provider.guide.isLoaded) runCatching { provider.loadGuide() }
+        val channelUrl = request.response.url
+        val (epgId, _) = provider.channelIdentity(channelUrl) ?: return null
+        if (epgId == null) return null
+        val now = System.currentTimeMillis()
+        val current = provider.guide.current(epgId, now) ?: return null
+        if (!provider.canReplay(channelUrl, current.start)) return null
+        val data = provider.replayData(channelUrl, current.start, now) ?: return null
+        val response = runCatching { provider.load(channelUrl) }.getOrNull() ?: return null
+        return PlayRequest(provider, response, listOf(Playable(data, current.title, response.name)), 0, autoPlay = true)
+    }
+
+    /**
      * The category's channels as a uosc menu (with what is on now for IPTV, or extension channels for FSTV);
      * choosing one sends `zap-to <url>` back to the app.
      */

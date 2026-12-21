@@ -3,6 +3,7 @@ package com.moncloudi.providers
 import com.moncloudi.core.Logger
 import com.moncloudi.core.MediaServerAccount
 import com.moncloudi.core.mapper
+import com.moncloudi.player.SkipSegment
 import com.fasterxml.jackson.databind.JsonNode
 import com.lagradost.cloudstream3.HomePageList
 import com.lagradost.cloudstream3.HomePageResponse
@@ -199,6 +200,35 @@ class PlexProvider(val account: MediaServerAccount) : MainAPI() {
             "show" -> loadShow(meta, url, ratingKey)
             else -> error("Type de contenu Plex non géré : $kind")
         }
+    }
+
+    /**
+     * Intro/credits markers of an item (« includeMarkers »), converted to seconds.
+     * Best-effort: a server without markers, or unreachable, simply gives nothing to skip
+     * and must never break playback.
+     */
+    suspend fun skipSegments(ratingKey: String): List<SkipSegment> = try {
+        val meta = getJson("/library/metadata/$ratingKey?includeMarkers=1")
+            .get("MediaContainer")?.get("Metadata").items().firstOrNull()
+        val markersNode = meta?.get("Markers")
+        // Plex writes Marker as an object wrapping an array, but tolerate a direct array too.
+        val markers = if (markersNode?.isArray == true) markersNode.items() else markersNode?.get("Marker").items()
+        markers.mapNotNull { marker ->
+            val kind = when (marker.str("type")) {
+                "intro" -> "op"
+                "credits" -> "ed"
+                else -> return@mapNotNull null
+            }
+            // Plex gives offsets in milliseconds.
+            val start = marker.double("startTimeOffset")?.div(1000.0) ?: return@mapNotNull null
+            val stop = marker.double("endTimeOffset")?.div(1000.0) ?: return@mapNotNull null
+            if (start < 0 || stop <= start) null else SkipSegment(kind, start, stop)
+        }.sortedBy { it.start }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (t: Throwable) {
+        Logger.info("Marqueurs Plex indisponibles pour $ratingKey : ${t.message}")
+        emptyList()
     }
 
     private suspend fun loadMovie(meta: JsonNode, url: String, ratingKey: String): LoadResponse =

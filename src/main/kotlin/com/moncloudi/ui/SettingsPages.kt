@@ -255,6 +255,21 @@ fun PlayerSettings() {
     SettingsSwitch("Bouton « +85 s »", "Pour sauter un générique d'ouverture quand il n'est pas connu", s.skip85Button) { v ->
         Store.updateSettings { it.copy(skip85Button = v) }
     }
+    SettingsSwitch(
+        "Mode nuit audio",
+        "Voix boostées et pics compressés (dynaudnorm), dans le lecteur et au lancement",
+        s.nightAudioMode,
+    ) { v -> Store.updateSettings { it.copy(nightAudioMode = v) } }
+    SettingsSwitch(
+        "AFR (fréquence d'affichage auto)",
+        "Adapte la fréquence de l'écran au fps de la vidéo",
+        s.autoFrameRate,
+    ) { v -> Store.updateSettings { it.copy(autoFrameRate = v) } }
+    SettingsSwitch(
+        "Stats for nerds",
+        "fps, débit, cache et décodage matériel dans le panneau de réglages du lecteur",
+        s.statsForNerds,
+    ) { v -> Store.updateSettings { it.copy(statsForNerds = v) } }
 
     SettingsCategory("TV en direct")
     SettingsChoice(

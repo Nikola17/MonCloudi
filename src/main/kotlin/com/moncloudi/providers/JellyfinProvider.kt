@@ -3,6 +3,7 @@ package com.moncloudi.providers
 import com.moncloudi.core.Logger
 import com.moncloudi.core.MediaServerAccount
 import com.moncloudi.core.mapper
+import com.moncloudi.player.SkipSegment
 import com.fasterxml.jackson.databind.JsonNode
 import com.lagradost.cloudstream3.HomePageList
 import com.lagradost.cloudstream3.HomePageResponse
@@ -237,6 +238,30 @@ class JellyfinProvider(val account: MediaServerAccount) : MainAPI() {
     }
 
     // ----- Links -----
+
+    /**
+     * Intro/outro timestamps of an episode (Intro Skipper plugin), in seconds.
+     * Best-effort: without the plugin the server answers 404 and there is simply nothing
+     * to skip; a failure here must never break playback.
+     */
+    suspend fun skipSegments(itemId: String): List<SkipSegment> = try {
+        val node = apiGet("Episode/$itemId/IntroTimestamps")
+        val segments = mutableListOf<SkipSegment>()
+        fun add(kind: String, startKey: String, stopKey: String) {
+            val start = node.path(startKey).asDouble(-1.0)
+            val stop = node.path(stopKey).asDouble(-1.0)
+            if (start >= 0 && stop > start) segments += SkipSegment(kind, start, stop)
+        }
+        add("op", "IntroStart", "IntroEnd")
+        add("ed", "OutroStart", "OutroEnd")
+        add("ed", "CreditsStart", "CreditsEnd")
+        segments.sortedBy { it.start }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (t: Throwable) {
+        Logger.info("Timestamps Jellyfin indisponibles pour $itemId : ${t.message}")
+        emptyList()
+    }
 
     override suspend fun loadLinks(
         data: String,
