@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -42,6 +43,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -187,6 +189,17 @@ private fun KidsGate(api: MainAPI, data: LoadResponse) {
     }
 }
 
+/** The details page tabs (Netflix style); "Aperçu" stacks every section like before. */
+private enum class DetailsTab(val label: String) {
+    Overview("Aperçu"),
+    Episodes("Épisodes"),
+    Similar("Similaires"),
+    Saga("Saga"),
+    Cast("Distribution"),
+    Trailers("Bandes-annonces"),
+    Sources("Sources"),
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DetailsContent(api: MainAPI, data: LoadResponse) {
@@ -259,6 +272,22 @@ private fun DetailsContent(api: MainAPI, data: LoadResponse) {
     var trailer by remember(data) { mutableStateOf<String?>(null) }
     LaunchedEffect(data) { trailer = runCatching { com.moncloudi.providers.Trailers.localizedYoutubeId(data) }.getOrNull() }
 
+    // Details tabs (Netflix style): "Aperçu" stacks every section, the others isolate one.
+    var tab by remember(data) { mutableStateOf(DetailsTab.Overview) }
+    var trailerIds by remember(data) { mutableStateOf<List<String>>(emptyList()) }
+    LaunchedEffect(data) {
+        trailerIds = runCatching { com.moncloudi.providers.Trailers.localizedTrailerIds(data) }.getOrDefault(emptyList())
+    }
+    var sourceLinks by remember(data) { mutableStateOf<List<com.lagradost.cloudstream3.utils.ExtractorLink>>(emptyList()) }
+    val mainIndex = PlayQueue.startIndex(data, queue)
+    LaunchedEffect(tab, data) {
+        if (tab == DetailsTab.Sources && mainIndex in queue.indices) {
+            sourceLinks = withContext(Dispatchers.IO) {
+                runCatching { com.moncloudi.player.LinkResolver.resolve(PlayRequest(api, data, queue, mainIndex)) }.getOrNull()
+            }?.links.orEmpty()
+        }
+    }
+
     // The user sees the episode list: remember its size and clear the "new episode" mark.
     LaunchedEffect(data) {
         withContext(Dispatchers.IO) {
@@ -301,6 +330,17 @@ private fun DetailsContent(api: MainAPI, data: LoadResponse) {
         return custom?.name ?: "Saison ${custom?.displaySeason ?: number}"
     }
 
+    val availableTabs = buildList {
+        add(DetailsTab.Overview)
+        if (episodes.isNotEmpty() || episodesByDub.size > 1) add(DetailsTab.Episodes)
+        if (enriched?.similar?.isNotEmpty() == true || !data.recommendations.isNullOrEmpty()) add(DetailsTab.Similar)
+        if (enriched?.collection?.parts?.size?.let { it > 1 } == true) add(DetailsTab.Saga)
+        if (enriched?.cast?.isNotEmpty() == true && Store.settings.showCast) add(DetailsTab.Cast)
+        if (trailerIds.isNotEmpty() || trailer != null) add(DetailsTab.Trailers)
+        add(DetailsTab.Sources)
+    }
+    val effectiveTab = if (tab in availableTabs) tab else DetailsTab.Overview
+
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 32.dp)) {
         item {
             Box(Modifier.fillMaxWidth()) {
@@ -309,6 +349,8 @@ private fun DetailsContent(api: MainAPI, data: LoadResponse) {
                     backdrop, Modifier.fillMaxWidth().height(420.dp), data.posterHeaders,
                     placeholder = { Box(Modifier.fillMaxWidth().height(420.dp).background(CsColors.Surface)) },
                 )
+                // Ambient glow: the artwork's colors bleeding over the backdrop, under the fade.
+                AmbientGlowBox(rememberGlowColors(backdrop, data.posterHeaders), Modifier.fillMaxWidth().height(420.dp), alpha = 0.25f)
                 Box(
                     Modifier.fillMaxWidth().height(420.dp).background(
                         Brush.verticalGradient(listOf(CsColors.Background.copy(alpha = 0.55f), CsColors.Background))
@@ -359,7 +401,6 @@ private fun DetailsContent(api: MainAPI, data: LoadResponse) {
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             // Last episode launched; once it is watched, the next one is proposed.
-                            val mainIndex = PlayQueue.startIndex(data, queue)
                             if (mainIndex >= 0) {
                                 val target = queue[mainIndex]
                                 val progress = Store.progressOf(data.apiName, target.data)?.takeIf { it.position > 15 }
@@ -474,7 +515,20 @@ private fun DetailsContent(api: MainAPI, data: LoadResponse) {
             }
         }
 
-        if (episodes.isNotEmpty() || episodesByDub.size > 1) {
+        item(key = "tabs") {
+            Row(
+                Modifier.padding(horizontal = 40.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                availableTabs.forEach { t ->
+                    FilterChip(effectiveTab == t, { tab = t }, { Text(t.label) })
+                }
+            }
+        }
+
+        if ((episodes.isNotEmpty() || episodesByDub.size > 1) &&
+            (effectiveTab == DetailsTab.Overview || effectiveTab == DetailsTab.Episodes)
+        ) {
             item {
                 Column(Modifier.padding(horizontal = 40.dp, vertical = 8.dp)) {
                     if (episodesByDub.size > 1) {
@@ -523,7 +577,10 @@ private fun DetailsContent(api: MainAPI, data: LoadResponse) {
             }
         }
 
-        enriched?.cast?.takeIf { it.isNotEmpty() && Store.settings.showCast }?.let { cast ->
+        enriched?.cast?.takeIf {
+            it.isNotEmpty() && Store.settings.showCast &&
+                (effectiveTab == DetailsTab.Overview || effectiveTab == DetailsTab.Cast)
+        }?.let { cast ->
             item(key = "cast") {
                 Spacer(Modifier.height(24.dp))
                 MediaRow("Acteurs et distribution") {
@@ -531,7 +588,9 @@ private fun DetailsContent(api: MainAPI, data: LoadResponse) {
                 }
             }
         }
-        enriched?.similar?.takeIf { it.isNotEmpty() }?.let { similar ->
+        enriched?.similar?.takeIf {
+            it.isNotEmpty() && (effectiveTab == DetailsTab.Overview || effectiveTab == DetailsTab.Similar)
+        }?.let { similar ->
             item(key = "similar") {
                 Spacer(Modifier.height(24.dp))
                 MediaRow("Similaires à « ${com.moncloudi.providers.Cinemeta.cleanTitle(data.name)} »") {
@@ -555,7 +614,43 @@ private fun DetailsContent(api: MainAPI, data: LoadResponse) {
                 }
             }
         }
-        data.recommendations?.takeIf { it.isNotEmpty() }?.let { recs ->
+        enriched?.collection?.takeIf {
+            it.parts.size > 1 && (effectiveTab == DetailsTab.Overview || effectiveTab == DetailsTab.Saga)
+        }?.let { collection ->
+            item(key = "saga") {
+                Spacer(Modifier.height(24.dp))
+                MediaRow("Dans la même saga · ${collection.name}") {
+                    items(collection.parts.size, key = { "saga:$it" }) { i ->
+                        val part = collection.parts[i]
+                        val normalized = com.moncloudi.core.Recommender.normalizedTitle(part.title)
+                        val current = normalized == com.moncloudi.core.Recommender.normalizedTitle(
+                            com.moncloudi.providers.Cinemeta.cleanTitle(data.name),
+                        )
+                        val watched = !current && Store.library.history.any {
+                            com.moncloudi.core.Recommender.normalizedTitle(it.item.name) == normalized
+                        }
+                        PosterCard(
+                            title = part.title,
+                            posterUrl = part.posterUrl,
+                            badge = when {
+                                current -> "Vous êtes ici"
+                                watched -> "Vu ✓"
+                                else -> null
+                            },
+                            score = part.rating?.takeIf { it > 0 }?.let { "%.1f".format(it).removeSuffix(",0").removeSuffix(".0") },
+                            subtitle = part.year?.toString(),
+                        ) {
+                            SearchState.query = part.title
+                            SearchState.pendingSearch = true
+                            nav.select(Tab.Search)
+                        }
+                    }
+                }
+            }
+        }
+        data.recommendations?.takeIf {
+            it.isNotEmpty() && (effectiveTab == DetailsTab.Overview || effectiveTab == DetailsTab.Similar)
+        }?.let { recs ->
             val shownSimilar = enriched?.similar?.map { com.moncloudi.core.Recommender.normalizedTitle(it.title) }.orEmpty().toSet()
             val uniqueRecs = recs.filter {
                 com.moncloudi.core.Recommender.normalizedTitle(it.name) !in shownSimilar &&
@@ -565,6 +660,93 @@ private fun DetailsContent(api: MainAPI, data: LoadResponse) {
                 item(key = "provider-recs") {
                     Spacer(Modifier.height(16.dp))
                     PosterRow("Recommandations · ${api.name}", uniqueRecs, onOpen = nav::open)
+                }
+            }
+        }
+
+        if (effectiveTab == DetailsTab.Trailers) {
+            item(key = "trailers") {
+                Column(Modifier.padding(horizontal = 40.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Bandes-annonces & Bonus", style = MaterialTheme.typography.titleMedium)
+                    val ids = trailerIds.ifEmpty { listOfNotNull(trailer) }
+                    if (ids.isEmpty()) {
+                        Text("Aucune bande-annonce trouvée pour ce titre.", color = CsColors.TextMuted, fontSize = 13.sp)
+                    }
+                    ids.forEachIndexed { index, id ->
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                            RemoteImage(
+                                "https://i.ytimg.com/vi/$id/hqdefault.jpg",
+                                Modifier.width(180.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(8.dp)),
+                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    if (index == 0) "Bande-annonce" else "Bonus · vidéo ${index + 1}",
+                                    fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
+                                )
+                                Text(
+                                    com.moncloudi.providers.Trailers.youtubeUrl(id),
+                                    color = CsColors.TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            FilledTonalButton(onClick = {
+                                scope.launch {
+                                    com.moncloudi.providers.Trailers.ytDlpOrDownload()
+                                    runCatching {
+                                        ExternalPlayer.playTrailer(
+                                            com.moncloudi.providers.Trailers.youtubeUrl(id),
+                                            "${data.name} · Bande-annonce",
+                                        )
+                                    }.onFailure { nav.toast(it.message ?: "Impossible de lancer le lecteur") }
+                                }
+                            }) { Text("Lire") }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (effectiveTab == DetailsTab.Sources) {
+            item(key = "sources") {
+                Column(Modifier.padding(horizontal = 40.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Sources de lecture", style = MaterialTheme.typography.titleMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(enabled = mainIndex in queue.indices, onClick = { play(mainIndex, chooseSource = true) }) {
+                            Icon(Icons.Default.PlayArrow, null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Choisir une source")
+                        }
+                        OutlinedButton(onClick = {
+                            if (mainIndex in queue.indices) {
+                                scope.launch {
+                                    sourceLinks = withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            com.moncloudi.player.LinkResolver.resolve(PlayRequest(api, data, queue, mainIndex), force = true)
+                                        }.getOrNull()
+                                    }?.links.orEmpty()
+                                }
+                            }
+                        }) { Text("Rechercher à nouveau") }
+                    }
+                    if (sourceLinks.isEmpty()) {
+                        Text(
+                            "Aucune source chargée pour l'instant. « Rechercher à nouveau » interroge toutes vos sources " +
+                                "(extensions, Stremio, plugins Nuvio, serveurs Plex/Jellyfin).",
+                            color = CsColors.TextMuted, fontSize = 13.sp,
+                        )
+                    }
+                    sourceLinks.forEach { link ->
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(CsColors.Surface).padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(link.name, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(link.url, color = CsColors.TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            TechBadgeRow(link.name)
+                        }
+                    }
                 }
             }
         }

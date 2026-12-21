@@ -392,10 +392,13 @@ fun HeroCarousel(api: MainAPI, items: List<SearchResponse>, height: Dp) {
     val background = CsColors.Background
 
     Box(Modifier.fillMaxWidth().height(height).clipToBounds().hoverable(interaction)) {
-        Crossfade(response?.backgroundPosterUrl ?: response?.posterUrl ?: item.posterUrl, animationSpec = tween(700)) { image ->
+        val glowUrl = response?.backgroundPosterUrl ?: response?.posterUrl ?: item.posterUrl
+        Crossfade(glowUrl, animationSpec = tween(700)) { image ->
             RemoteImage(image, Modifier.fillMaxSize().scale(zoom.value), item.posterHeaders, alignment = Alignment.TopCenter,
                 placeholder = { Box(Modifier.fillMaxSize().background(CsColors.Surface)) })
         }
+        // Ambient glow: the artwork's own colors washed over it, under the readability gradients.
+        AmbientGlowBox(rememberGlowColors(glowUrl, item.posterHeaders), Modifier.fillMaxSize(), alpha = 0.22f)
         trailer?.let { streams ->
             SilentVideo(
                 url = streams.video,
@@ -810,6 +813,8 @@ enum class HomeTab(val label: String, val types: Set<TvType>?) {
     Series("Séries", setOf(TvType.TvSeries, TvType.AsianDrama, TvType.Cartoon)),
     Anime("Animés", setOf(TvType.Anime, TvType.AnimeMovie, TvType.OVA)),
     Live("TV en direct", setOf(TvType.Live)),
+    /** Release calendar: upcoming episodes of the followed series + recent releases. */
+    Calendar("Calendrier", null),
 }
 
 @Composable

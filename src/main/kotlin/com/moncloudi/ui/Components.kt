@@ -26,15 +26,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,8 +51,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
 import com.moncloudi.core.Store
 import com.lagradost.cloudstream3.AnimeSearchResponse
 import com.lagradost.cloudstream3.DubStatus
@@ -55,6 +65,7 @@ import com.lagradost.cloudstream3.MovieSearchResponse
 import com.lagradost.cloudstream3.SearchQuality
 import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.TvSeriesSearchResponse
+import kotlinx.coroutines.delay
 
 fun SearchResponse.yearOrNull(): Int? = when (this) {
     is MovieSearchResponse -> year
@@ -112,6 +123,8 @@ fun PosterCard(
     /** Shows a "Pas intéressé" cross on hover. */
     onDismiss: (() -> Unit)? = null,
     showTitle: Boolean = true,
+    /** Netflix-style hover preview: after 1.2 s an enriched card pops next to the poster. */
+    preview: Boolean = true,
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
@@ -119,6 +132,15 @@ fun PosterCard(
     val settings = Store.settings
     val width = if (horizontal) posterWidth * 1.45f else posterWidth
     val shape = RoundedCornerShape(8.dp)
+    var previewVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(hovered, preview) {
+        if (hovered && preview) {
+            delay(1_200)
+            previewVisible = true
+        } else {
+            previewVisible = false
+        }
+    }
     Column(
         modifier
             .width(width)
@@ -191,6 +213,48 @@ fun PosterCard(
         }
         if (subtitle != null) {
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = CsColors.TextMuted, maxLines = 1, textAlign = TextAlign.Center)
+        }
+    }
+    if (previewVisible) {
+        val positionProvider = remember {
+            object : PopupPositionProvider {
+                override fun calculatePosition(
+                    anchorBounds: IntRect,
+                    windowSize: IntSize,
+                    layoutDirection: androidx.compose.ui.unit.LayoutDirection,
+                    popupContentSize: IntSize,
+                ): IntOffset {
+                    val right = anchorBounds.right + 12
+                    val x = if (right + popupContentSize.width <= windowSize.width) right
+                    else (anchorBounds.left - popupContentSize.width - 12).coerceAtLeast(0)
+                    val y = anchorBounds.top.coerceIn(0, (windowSize.height - popupContentSize.height).coerceAtLeast(0))
+                    return IntOffset(x, y)
+                }
+            }
+        }
+        Popup(popupPositionProvider = positionProvider, onDismissRequest = { previewVisible = false }) {
+            Column(
+                Modifier
+                    .width(300.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(CsColors.SurfaceHigh)
+                    .border(1.dp, CsColors.Primary.copy(alpha = 0.4f), RoundedCornerShape(12.dp)),
+            ) {
+                RemoteImage(posterUrl, Modifier.fillMaxWidth().height(150.dp), headers, ContentScale.Crop)
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(title, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (score != null) Text("★ $score", color = Color(0xFFF5C518), fontSize = 13.sp)
+                        if (subtitle != null) Text(subtitle, color = CsColors.TextMuted, fontSize = 12.sp, maxLines = 1)
+                    }
+                    TechBadgeRow("$title ${subtitle.orEmpty()}")
+                    Button(onClick = { previewVisible = false; onClick() }, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Ouvrir")
+                    }
+                }
+            }
         }
     }
 }

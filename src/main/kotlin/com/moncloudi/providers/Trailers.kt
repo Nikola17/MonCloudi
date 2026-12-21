@@ -27,6 +27,8 @@ object Trailers {
     /** "title|year" -> YouTube id, or "" when there is none. */
     private val ids: MutableMap<String, String> by lazy { readJsonFile<MutableMap<String, String>>(cacheFile) { mutableMapOf() } }
     private val streams = mutableMapOf<String, Pair<BannerStreams, Long>>()
+    /** "language:title|year" -> every known trailer/bonus id, best first (details page tab). */
+    private val idLists = mutableMapOf<String, List<String>>()
 
     private val youtubePattern = Regex("""(?:youtube(?:-nocookie)?\.com/(?:watch\?(?:.*&)?v=|embed/|shorts/|v/)|youtu\.be/)([\w-]{11})""")
 
@@ -147,20 +149,54 @@ object Trailers {
         return youtubeId(response)?.let { it to false }
     }
 
-    private suspend fun tmdbLocalized(response: LoadResponse, hints: LanguageHints): String? {
-        val key = com.moncloudi.core.Store.settings.tmdbApiKey.trim().ifEmpty { return null }
+    private suspend fun tmdbLocalized(response: LoadResponse, hints: LanguageHints): String? =
+        tmdbVideoIds(response, hints).firstOrNull()
+
+    /** Every YouTube video TMDB lists for the title (trailers first, then teasers, featurettes…). */
+    private suspend fun tmdbVideoIds(response: LoadResponse, hints: LanguageHints): List<String> {
+        val key = com.moncloudi.core.Store.settings.tmdbApiKey.trim().ifEmpty { return emptyList() }
         val meta = runCatching { Cinemeta.meta(response) }.getOrNull()
-        val id = meta?.path("moviedb_id")?.asInt(0)?.takeIf { it > 0 } ?: return null
+        val id = meta?.path("moviedb_id")?.asInt(0)?.takeIf { it > 0 } ?: return emptyList()
         val type = if (Cinemeta.typeOf(response) == "movie") "movie" else "tv"
         val videos = mapper.readTree(app.get("${Enrichment.tmdbBase}/$type/$id/videos?api_key=$key&language=${hints.tmdb}", timeout = 15).text)
             .path("results").filter { it.path("site").asText() == "YouTube" && it.path("key").asText().length == 11 }
-        return (videos.firstOrNull { it.path("type").asText() == "Trailer" } ?: videos.firstOrNull { it.path("type").asText() == "Teaser" })
-            ?.path("key")?.asText()
+        val rank = mapOf("Trailer" to 0, "Teaser" to 1, "Featurette" to 2, "Clip" to 3)
+        return videos.sortedBy { rank[it.path("type").asText()] ?: 9 }.map { it.path("key").asText() }.distinct()
     }
 
-    private suspend fun youtubeLocalized(response: LoadResponse, language: String): String? {
-        val hints = languageHints[language] ?: return null
-        val ytDlp = ytDlpOrDownload() ?: return null
+    /**
+     * Every localized trailer/bonus of a title (YouTube ids, best first): TMDB videos when a key
+     * is configured, else a checked YouTube search, plus the original-version trailer. Used by
+     * the "Bandes-annonces & Bonus" tab of the details page.
+     */
+    suspend fun localizedTrailerIds(
+        response: LoadResponse,
+        language: String = com.moncloudi.core.Store.settings.language,
+        max: Int = 6,
+    ): List<String> = withContext(Dispatchers.IO) {
+        val cacheKey = "$language:" + Recommender.normalizedTitle(response.name) + "|" + (response.year ?: "")
+        synchronized(idLists) { idLists[cacheKey] }?.let { return@withContext it }
+        val found = try {
+            val hints = languageHints[language]
+            val localized = if (hints == null) emptyList() else {
+                tmdbVideoIds(response, hints).ifEmpty {
+                    localizedCandidates(youtubeSearchEntries(response, language), Cinemeta.cleanTitle(response.name), language)
+                }
+            }
+            (localized + listOfNotNull(youtubeId(response))).distinct().take(max)
+        } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.CancellationException) throw t
+            Logger.info("Bandes-annonces ($language) introuvables pour ${response.name} : ${t.message}")
+            listOfNotNull(youtubeId(response))
+        }
+        synchronized(idLists) { idLists[cacheKey] = found }
+        found
+    }
+
+    /** The raw YouTube search results for a localized trailer query (yt-dlp `ytsearch8:`). */
+    private suspend fun youtubeSearchEntries(response: LoadResponse, language: String): List<SearchEntry> {
+        val hints = languageHints[language] ?: return emptyList()
+        val ytDlp = ytDlpOrDownload() ?: return emptyList()
         val title = Cinemeta.cleanTitle(response.name)
         val query = listOfNotNull(title, response.year?.toString(), hints.query).joinToString(" ")
         val process = ProcessBuilder(
@@ -171,13 +207,19 @@ object Trailers {
         // A few short lines: they fit in the pipe buffer, so wait first (with a timeout).
         if (!process.waitFor(30, TimeUnit.SECONDS)) {
             process.destroyForcibly()
-            return null
+            return emptyList()
         }
         val output = process.inputStream.bufferedReader().readText()
-        val entries = output.lineSequence().mapNotNull { line ->
+        return output.lineSequence().mapNotNull { line ->
             val parts = line.split('\t', limit = 3)
             if (parts.size < 3) null else SearchEntry(parts[0].trim(), parts[2].trim(), parts[1].trim().toDoubleOrNull())
         }.toList()
+    }
+
+    private suspend fun youtubeLocalized(response: LoadResponse, language: String): String? {
+        if (languageHints[language] == null) return null
+        val title = Cinemeta.cleanTitle(response.name)
+        val entries = youtubeSearchEntries(response, language)
         // Search results can be blocked in the country or removed: keep the first one that plays
         // (its streams stay cached for the banner).
         return localizedCandidates(entries, title, language).take(3).firstOrNull { bannerStreams(it) != null }

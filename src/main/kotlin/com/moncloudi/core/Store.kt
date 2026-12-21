@@ -248,6 +248,8 @@ data class Settings(
     val showScoreBadge: Boolean = true,
     val showCast: Boolean = true,
     val showHero: Boolean = true,
+    /** Ambient Glow: soft colored halos behind the home banner and the details header. */
+    val ambientGlow: Boolean = true,
     val randomButton: Boolean = false,
     val showClock: Boolean = false,
     val confirmExit: Boolean = false,

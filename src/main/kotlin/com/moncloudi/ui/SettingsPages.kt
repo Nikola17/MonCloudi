@@ -411,6 +411,11 @@ fun LayoutSettings() {
     SettingsCategory("Fonctionnalités")
     SettingsSwitch("Bannière en haut de l'accueil", null, s.showHero) { v -> Store.updateSettings { it.copy(showHero = v) } }
     SettingsSwitch(
+        "Ambient Glow",
+        "Halos colorés tirés de l'affiche derrière la bannière et l'en-tête des fiches",
+        s.ambientGlow,
+    ) { v -> Store.updateSettings { it.copy(ambientGlow = v) } }
+    SettingsSwitch(
         "Bandes-annonces automatiques sur l'accueil",
         "Lance automatiquement la bande-annonce en arrière-plan de la bannière",
         s.heroTrailers,

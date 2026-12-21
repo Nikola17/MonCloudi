@@ -34,6 +34,13 @@ data class SimilarTitle(
 
 data class EpisodeExtra(val title: String?, val overview: String?, val thumbnail: String?)
 
+/** A TMDB collection (movie saga): its name and parts, in chronological order. */
+data class TmdbCollection(
+    val id: Int,
+    val name: String,
+    val parts: List<SimilarTitle>,
+)
+
 /** What a details page can add to what the extension gives. */
 data class Enriched(
     val imdbRating: String? = null,
@@ -48,6 +55,8 @@ data class Enriched(
     val episodes: Map<String, EpisodeExtra> = emptyMap(),
     /** Age rating from TMDB (France first, then the United States). */
     val certification: String? = null,
+    /** The movie saga this title belongs to (TMDB collection, needs the TMDB key). */
+    val collection: TmdbCollection? = null,
 ) {
     fun episode(season: Int?, episode: Int?) = if (episode == null) null else episodes["${season ?: 1}:$episode"]
 }
@@ -268,6 +277,36 @@ object Enrichment {
         return mapper.readTree(app.get("$tmdbBase/$path${separator}api_key=$key&language=fr-FR", timeout = 15).text)
     }
 
+    /** One TMDB result node (search, recommendation, collection part) as a [SimilarTitle]. */
+    private fun parseTmdbItem(it: JsonNode): SimilarTitle? {
+        val title = it.path("title").asText().ifBlank { it.path("name").asText() }.ifBlank { return null }
+        val voteAvg = it.path("vote_average").asDouble(0.0).takeIf { v -> v > 0.0 }
+        return SimilarTitle(
+            title = title,
+            posterUrl = it.path("poster_path").asText().takeIf { p -> p.startsWith("/") }?.let { p -> "$IMAGES/w342$p" },
+            year = (it.path("release_date").asText().ifBlank { it.path("first_air_date").asText() }).take(4).toIntOrNull(),
+            rating = voteAvg,
+        )
+    }
+
+    /**
+     * The movie saga of a TMDB movie details node (`belongs_to_collection`): every part of the
+     * collection, in chronological order. Null when the movie has no collection or the fetch fails.
+     */
+    internal suspend fun collectionOf(details: JsonNode, key: String): TmdbCollection? {
+        val col = details.path("belongs_to_collection").takeIf { it.isObject } ?: return null
+        val colId = col.path("id").asInt(0)
+        if (colId <= 0) return null
+        return runCatching {
+            val full = tmdb("collection/$colId", key)
+            TmdbCollection(
+                id = colId,
+                name = full.path("name").asText().ifBlank { col.path("name").asText() },
+                parts = full.path("parts").mapNotNull(::parseTmdbItem).sortedBy { it.year ?: Int.MAX_VALUE },
+            )
+        }.getOrNull()
+    }
+
     private suspend fun withTmdb(base: Enriched, response: LoadResponse, meta: JsonNode?, key: String): Enriched = coroutineScope {
         val type = if (Cinemeta.typeOf(response) == "movie") "movie" else "tv"
         val id = meta?.path("moviedb_id")?.asInt(0)?.takeIf { it > 0 } ?: run {
@@ -275,7 +314,7 @@ object Enrichment {
             val yearParam = response.year?.let { if (type == "movie") "&year=$it" else "&first_air_date_year=$it" }.orEmpty()
             tmdb("search/$type?query=$query$yearParam", key).path("results").firstOrNull()?.path("id")?.asInt(0)?.takeIf { it > 0 }
         } ?: return@coroutineScope base
-        val details = tmdb("$type/$id?append_to_response=credits,recommendations,similar,${if (type == "movie") "release_dates" else "content_ratings"}", key)
+        val details = tmdb("$type/$id?append_to_response=credits,recommendations,similar,${if (type == "movie") "release_dates,belongs_to_collection" else "content_ratings"}", key)
         val certification = certificationOf(details, type)
         val cast = details.path("credits").path("cast").take(20).map {
             Person(
@@ -285,20 +324,13 @@ object Enrichment {
                 it.path("id").asInt(0).takeIf { id -> id > 0 },
             )
         }
-        fun parseTmdbList(node: JsonNode) = node.path("results").mapNotNull {
-            val title = it.path("title").asText().ifBlank { it.path("name").asText() }.ifBlank { return@mapNotNull null }
-            val voteAvg = it.path("vote_average").asDouble(0.0).takeIf { v -> v > 0.0 }
-            SimilarTitle(
-                title = title,
-                posterUrl = it.path("poster_path").asText().takeIf { p -> p.startsWith("/") }?.let { p -> "$IMAGES/w342$p" },
-                year = (it.path("release_date").asText().ifBlank { it.path("first_air_date").asText() }).take(4).toIntOrNull(),
-                rating = voteAvg,
-            )
-        }
+        fun parseTmdbList(node: JsonNode) = node.path("results").mapNotNull(::parseTmdbItem)
         // Blend TMDB recommendations (collaborative) first, then similar (content-based), deduplicated.
         val similar = (parseTmdbList(details.path("recommendations")) + parseTmdbList(details.path("similar")))
             .distinctBy { Recommender.normalizedTitle(it.title) }
             .take(20)
+        // The movie saga (TMDB collection): every part, in chronological order.
+        val collection = if (type == "movie") collectionOf(details, key) else null
         // French episode titles, summaries and pictures, season by season.
         val seasons = if (type == "tv") {
             details.path("seasons").map { it.path("season_number").asInt() }.filter { it > 0 }.take(30).map { number ->
@@ -326,6 +358,7 @@ object Enrichment {
             },
             background = base.background ?: details.path("backdrop_path").asText().takeIf { it.startsWith("/") }?.let { "$IMAGES/w1280$it" },
             certification = certification ?: base.certification,
+            collection = collection ?: base.collection,
         )
     }
 
