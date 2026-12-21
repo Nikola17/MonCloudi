@@ -43,11 +43,26 @@ object PlayerSurface {
         private set
     var pip by mutableStateOf(false)
         private set
-    /** Last mouse movement over the video (epoch ms); the embedded bar shows itself in full screen. */
+    /** Last mouse movement over the video (epoch ms); the embedded controls show themselves in full screen. */
     var mouseTick by mutableStateOf(0L)
         private set
+    private var lastMouseX = -1
+    private var lastMouseY = -1
 
-    /** Called by the video area when the mouse moves over it. */
+    /**
+     * Called by the video area when the mouse moves over it. Gated on the position actually
+     * changing: showing/hiding the controls resizes the video area, and Windows then synthesizes
+     * mouse-move events with unchanged coordinates — counting them would make the controls
+     * oscillate (hide → resize → event → show → resize…).
+     */
+    fun mouseActivity(x: Int, y: Int) {
+        if (x == lastMouseX && y == lastMouseY) return
+        lastMouseX = x
+        lastMouseY = y
+        mouseTick = System.currentTimeMillis()
+    }
+
+    /** Called by the control bars themselves: hovering them keeps the controls visible. */
     fun mouseActivity() {
         mouseTick = System.currentTimeMillis()
     }
@@ -116,6 +131,9 @@ object PlayerSurface {
         this.process = process
         this.ipcPath = ipcPath
         if (ipcPath != null) PlayerController.attach(process, ipcPath)
+        // Windows: make mpv's child window click-through so the mouse reaches the video canvas
+        // (click = pause, double-click = full screen, move = show the controls).
+        if (Store.settings.playerMousePassthrough) VideoInputPassThrough.apply(handle, process.pid())
         // "Plein écran" in the settings: the window goes full screen with the video.
         if (Store.settings.fullscreen && !fullscreen && !pip) switchFullscreen(true)
         if (ipcPath != null) scope.launch {
@@ -169,6 +187,7 @@ object PlayerSurface {
     }
 
     private fun stopCurrent() {
+        VideoInputPassThrough.restore()
         val current = process ?: return
         process = null
         val path = ipcPath
@@ -183,6 +202,7 @@ object PlayerSurface {
     }
 
     private fun close() {
+        VideoInputPassThrough.restore()
         if (pip || fullscreen) restoreWindow()
         pip = false
         fullscreen = false

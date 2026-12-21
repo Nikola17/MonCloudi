@@ -2,7 +2,7 @@
 (function (root) {
   'use strict';
 
-  var APP_VERSION = '3.9.2';
+  var APP_VERSION = '3.9.3';
   var STORAGE_SETTINGS_KEY = 'moncloudi_tizen_settings_v1';
   var STORAGE_LIB_PREFIX = 'moncloudi_tizen_lib_v1_';
 

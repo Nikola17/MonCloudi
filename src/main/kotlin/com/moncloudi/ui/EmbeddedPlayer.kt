@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -48,6 +49,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -56,6 +58,7 @@ import com.moncloudi.player.OnlineSubtitles
 import com.moncloudi.player.PlaybackManager
 import com.moncloudi.player.PlayerController
 import com.moncloudi.player.PlayerSurface
+import com.moncloudi.player.VideoInputPassThrough
 import com.moncloudi.player.VideoAspectMode
 import com.lagradost.cloudstream3.utils.Qualities
 import java.awt.event.KeyAdapter
@@ -74,10 +77,12 @@ private enum class PlayerPanel(val title: String) {
 }
 
 /**
- * The integrated video player inside MonCloudi's window: a sleek dark top bar with direct access
- * to Audio, Subtitles (+ delay/size/file/OpenSubtitles), Sources (VF/VOSTFR), Episodes, Speed/Zoom,
- * PiP and Fullscreen, paired with a non-overlapping side panel beside the native mpv SwingPanel so
- * Windows heavyweight rendering never clips the controls.
+ * The integrated video player inside MonCloudi's window: a dark top bar with direct access to
+ * Audio, Subtitles (+ delay/size/file/OpenSubtitles), Sources (VF/VOSTFR), Episodes, Speed/Zoom,
+ * PiP and Fullscreen, a Netflix-style bottom control bar (progress, play/pause, ±10 s, next
+ * episode, volume, full screen), and a non-overlapping side panel beside the native mpv
+ * SwingPanel — nothing is ever drawn over the video, so Windows heavyweight rendering never
+ * clips the controls nor eats their clicks.
  */
 @Composable
 fun EmbeddedPlayer(modifier: Modifier = Modifier) {
@@ -95,17 +100,21 @@ fun EmbeddedPlayer(modifier: Modifier = Modifier) {
         if (PlayerSurface.fullscreen || PlayerSurface.pip) activePanel = null
     }
 
-    // In full screen the bar lies over the video and hides itself after 3 s without mouse movement;
-    // a move (or an open panel) shows it again.
-    var barVisible by remember { mutableStateOf(false) }
-    LaunchedEffect(PlayerSurface.fullscreen, PlayerSurface.mouseTick, activePanel) {
-        if (!PlayerSurface.fullscreen || PlayerSurface.pip) {
-            barVisible = false
+    // Controls visibility. Windowed mode: always visible. Full screen: they auto-hide after 3 s
+    // without mouse activity — but only when mouse events actually reach the video (Windows
+    // pass-through active); otherwise they stay visible so the player remains fully usable.
+    // They also stay while paused or while a side panel is open.
+    val passthrough = VideoInputPassThrough.active
+    val paused = PlayerController.paused
+    var controlsVisible by remember { mutableStateOf(true) }
+    LaunchedEffect(PlayerSurface.fullscreen, PlayerSurface.pip, PlayerSurface.mouseTick, activePanel, paused, passthrough) {
+        if (!PlayerSurface.fullscreen || PlayerSurface.pip || !passthrough) {
+            controlsVisible = true
         } else {
-            barVisible = true
-            if (activePanel == null) {
+            controlsVisible = true
+            if (activePanel == null && !paused) {
                 kotlinx.coroutines.delay(3000)
-                barVisible = false
+                controlsVisible = false
             }
         }
     }
@@ -118,10 +127,23 @@ fun EmbeddedPlayer(modifier: Modifier = Modifier) {
     val sources = PlaybackManager.availableSources
     val isLive = nowPlaying?.request?.isLive == true
 
+    // The bars never overlap the video: on Windows mpv renders through a heavyweight child window
+    // that would both hide anything drawn over it and eat its clicks. Showing/hiding the bars
+    // resizes the video area instead. Hovering a bar counts as activity so the controls don't
+    // hide while the user aims at a button.
+    val barsVisible = controlsVisible || !PlayerSurface.fullscreen
+    val hoverActivity = Modifier.pointerInput(Unit) {
+        awaitPointerEventScope {
+            while (true) {
+                awaitPointerEvent()
+                PlayerSurface.mouseActivity()
+            }
+        }
+    }
     Box(modifier.fillMaxSize().background(Color.Black)) {
         Column(Modifier.fillMaxSize()) {
-            if (!PlayerSurface.fullscreen) {
-                PlayerTopBar(nowPlaying, sources, isLive, activePanel, ::togglePanel)
+            if (barsVisible) {
+                PlayerTopBar(nowPlaying, sources, isLive, activePanel, ::togglePanel, hoverActivity)
             }
             Row(Modifier.fillMaxWidth().weight(1f)) {
                 Box(Modifier.weight(1f).fillMaxHeight().background(Color.Black)) {
@@ -138,23 +160,9 @@ fun EmbeddedPlayer(modifier: Modifier = Modifier) {
                     )
                 }
             }
-        }
-        // Full screen: the same bar, over the video instead of above it. A mouse over it counts as
-        // activity, so it doesn't hide while the user aims at a button.
-        if (PlayerSurface.fullscreen && barVisible) {
-            PlayerTopBar(
-                nowPlaying, sources, isLive, activePanel, ::togglePanel,
-                Modifier
-                    .align(Alignment.TopCenter)
-                    .pointerInput(Unit) {
-                        awaitPointerEventScope {
-                            while (true) {
-                                awaitPointerEvent()
-                                PlayerSurface.mouseActivity()
-                            }
-                        }
-                    },
-            )
+            if (barsVisible && !PlayerSurface.pip) {
+                PlayerBottomBar(nowPlaying, isLive, hoverActivity)
+            }
         }
     }
 }
@@ -297,6 +305,120 @@ private fun PlayerBarPill(
     ) {
         Icon(icon, null, tint = if (active) CsColors.Primary else tint, modifier = Modifier.size(17.dp))
         Text(label, color = tint, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+    }
+}
+
+/**
+ * Netflix-style control bar under the video: progress bar with times, play/pause, ±10 s,
+ * next episode, volume and full screen. Never overlaps the video (see [EmbeddedPlayer]).
+ */
+@Composable
+private fun PlayerBottomBar(
+    nowPlaying: com.moncloudi.player.NowPlaying?,
+    isLive: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val position = nowPlaying?.position ?: 0.0
+    val duration = nowPlaying?.duration ?: 0.0
+    val paused = PlayerController.paused
+    val volume = PlayerController.volume
+    val muted = PlayerController.muted
+    val request = nowPlaying?.request
+    val hasNext = request != null && request.index + 1 < request.queue.size
+    var dragging by remember { mutableStateOf(false) }
+    var dragValue by remember { mutableStateOf(0f) }
+
+    Column(
+        modifier
+            .fillMaxWidth()
+            .background(Color(0xFF0E0E12))
+            .padding(horizontal = 14.dp, vertical = 4.dp),
+    ) {
+        if (isLive) {
+            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(Color(0xFFE53935)))
+                Spacer(Modifier.width(6.dp))
+                Text("EN DIRECT", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+        } else if (duration > 0.0) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    formatTime(if (dragging) dragValue.toDouble() else position),
+                    color = CsColors.TextMuted, fontSize = 12.sp, modifier = Modifier.width(52.dp),
+                )
+                Slider(
+                    value = if (dragging) dragValue else position.toFloat().coerceIn(0f, duration.toFloat()),
+                    onValueChange = { dragging = true; dragValue = it },
+                    onValueChangeFinished = {
+                        PlayerController.seekTo(dragValue.toDouble())
+                        dragging = false
+                    },
+                    valueRange = 0f..duration.toFloat(),
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    formatTime(duration),
+                    color = CsColors.TextMuted, fontSize = 12.sp, modifier = Modifier.width(52.dp), textAlign = TextAlign.End,
+                )
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            IconButton(onClick = PlayerController::togglePause) {
+                Icon(
+                    if (paused) AppIcons.Play else AppIcons.Pause,
+                    I18n.tr(if (paused) "Lecture" else "Pause"),
+                    tint = Color.White,
+                    modifier = Modifier.size(26.dp),
+                )
+            }
+            if (!isLive) {
+                PlayerSeekPill("−10 s") { PlayerController.seekBy(-10.0) }
+                PlayerSeekPill("+10 s") { PlayerController.seekBy(10.0) }
+            }
+            if (hasNext) {
+                PlayerSeekPill("Épisode suivant") { PlaybackManager.nextEpisodeInPlayer() }
+            }
+            Spacer(Modifier.weight(1f))
+            IconButton(onClick = PlayerController::toggleMute, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    if (muted || volume == 0) AppIcons.VolumeOff else AppIcons.VolumeUp,
+                    I18n.tr(if (muted) "Rétablir le son" else "Muet"),
+                    tint = Color.White,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Slider(
+                value = if (muted) 0f else volume.toFloat(),
+                onValueChange = { PlayerController.changeVolume(it.roundToInt()) },
+                valueRange = 0f..150f,
+                modifier = Modifier.width(90.dp),
+            )
+            IconButton(onClick = { PlayerSurface.switchFullscreen(!PlayerSurface.fullscreen) }) {
+                Icon(
+                    if (PlayerSurface.fullscreen) AppIcons.FullscreenExit else AppIcons.Fullscreen,
+                    I18n.tr(if (PlayerSurface.fullscreen) "Quitter le plein écran" else "Plein écran"),
+                    tint = Color.White,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlayerSeekPill(label: String, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(Color.White.copy(alpha = 0.07f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, color = Color(0xFFD8D8E0), fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
     }
 }
 
@@ -608,6 +730,9 @@ private fun PanelChoiceRow(title: String, subtitle: String, selected: Boolean, o
 
 /** Native panel handed to mpv; keys typed while it has the focus go to mpv. */
 private class VideoCanvas : NativeCanvas() {
+    /** Pending single-click action: cancelled when a double-click follows within 300 ms. */
+    private var pendingClick: javax.swing.Timer? = null
+
     init {
         background = java.awt.Color.BLACK
         isFocusable = true
@@ -630,15 +755,29 @@ private class VideoCanvas : NativeCanvas() {
                 requestFocusInWindow()
             }
 
-            // Double-click toggles full screen, like any video player.
+            // Like any video player: single click toggles pause, double-click toggles full screen.
+            // The single click waits 300 ms so a double-click doesn't pause on the way.
+            // (These events only fire where the mouse actually reaches the canvas: Windows with
+            // the pass-through enabled, or platforms where the embedded window gets input.)
             override fun mouseClicked(e: java.awt.event.MouseEvent) {
-                if (e.clickCount >= 2) PlayerSurface.switchFullscreen(!PlayerSurface.fullscreen)
+                if (e.button != java.awt.event.MouseEvent.BUTTON1) return
+                if (e.clickCount >= 2) {
+                    pendingClick?.stop()
+                    pendingClick = null
+                    PlayerSurface.switchFullscreen(!PlayerSurface.fullscreen)
+                } else {
+                    pendingClick?.stop()
+                    pendingClick = javax.swing.Timer(300) { PlayerController.togglePause() }.apply {
+                        isRepeats = false
+                        start()
+                    }
+                }
             }
         })
-        // In full screen, moving the mouse shows the app's bar again.
+        // Moving the mouse over the video shows the controls again (full screen auto-hide).
         addMouseMotionListener(object : java.awt.event.MouseMotionAdapter() {
             override fun mouseMoved(e: java.awt.event.MouseEvent) {
-                PlayerSurface.mouseActivity()
+                PlayerSurface.mouseActivity(e.x, e.y)
             }
         })
     }

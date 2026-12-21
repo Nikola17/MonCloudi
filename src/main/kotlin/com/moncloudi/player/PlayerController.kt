@@ -305,6 +305,18 @@ object PlayerController {
         scope.launch { MpvIpc.send(path, listOf("cycle", "pause")) }
     }
 
+    /** Seeks relative to the current position (the ±10 s buttons, the arrow keys). */
+    fun seekBy(seconds: Double) {
+        val path = ipc() ?: return
+        scope.launch { MpvIpc.send(path, listOf("seek", seconds, "relative")) }
+    }
+
+    /** Seeks to an absolute position in seconds (the progress bar). */
+    fun seekTo(seconds: Double) {
+        val path = ipc() ?: return
+        scope.launch { MpvIpc.send(path, listOf("seek", seconds.coerceAtLeast(0.0), "absolute")) }
+    }
+
     private fun ui(block: () -> Unit) {
         if (javax.swing.SwingUtilities.isEventDispatchThread()) block() else javax.swing.SwingUtilities.invokeLater(block)
     }

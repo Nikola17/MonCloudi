@@ -144,6 +144,12 @@ data class Settings(
      * controls, instead of opening a separate mpv window. Enabled by default from v3.3.0.
      */
     val playerInWindow: Boolean = true,
+    /**
+     * Windows only, embedded player: makes mpv's child window click-through so mouse events reach
+     * the app (click on the video = pause, double-click = fullscreen, move = show the controls).
+     * Rendering is unaffected; can be switched off if it ever misbehaves on a given machine.
+     */
+    val playerMousePassthrough: Boolean = true,
     /** Phone remote: a page on the local network that drives the player. */
     val remoteControl: Boolean = false,
     /** Modern controls (uosc) and the "Passer l'intro" / "Épisode suivant" buttons in the bundled mpv. */

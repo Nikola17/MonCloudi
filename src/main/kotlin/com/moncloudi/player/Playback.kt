@@ -747,6 +747,15 @@ object PlaybackManager {
         }
     }
 
+    /** "Épisode suivant" from the embedded player bar: switches inside the same mpv window. */
+    fun nextEpisodeInPlayer() {
+        val session = activeSession ?: return
+        val path = currentIpc ?: return
+        val target = session.request.index + 1
+        if (target !in session.request.queue.indices) return
+        scope.launch { switchEpisodeInPlayer(session, path, target) }
+    }
+
     /** Loads any episode [targetIndex] in the same player window (used by "Épisode suivant" and the episode picker). */
     private suspend fun switchEpisodeInPlayer(session: Session, ipcPath: String, targetIndex: Int) {
         val current = session.request

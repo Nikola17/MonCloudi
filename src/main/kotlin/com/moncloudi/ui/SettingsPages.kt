@@ -209,6 +209,13 @@ fun PlayerSettings() {
             "Activé : la vidéo s'ouvre directement dans MonCloudi avec les panneaux Audio, Sous-titres et Sources. Désactivé : mpv s'ouvre dans sa propre fenêtre.",
             s.playerInWindow,
         ) { v -> Store.updateSettings { it.copy(playerInWindow = v) } }
+        if (s.playerInWindow && System.getProperty("os.name").lowercase().contains("win")) {
+            SettingsSwitch(
+                "Souris sur la vidéo (clic = pause, double-clic = plein écran)",
+                "Sous Windows, rend la zone vidéo cliquable et permet aux contrôles de s'afficher au mouvement de la souris. Si la vidéo devient noire ou figée, désactivez cette option.",
+                s.playerMousePassthrough,
+            ) { v -> Store.updateSettings { it.copy(playerMousePassthrough = v) } }
+        }
     }
     RemoteControlItem()
     SettingsChoice(

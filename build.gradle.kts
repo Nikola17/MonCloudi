@@ -8,7 +8,7 @@ plugins {
 }
 
 group = "com.moncloudi"
-version = "3.9.2"
+version = "3.9.3"
 
 // Embed project.version into the classpath so APP_VERSION can never drift from build.gradle.kts.
 val generateAppVersion by tasks.registering {
@@ -64,6 +64,10 @@ dependencies {
     implementation("io.nayuki:qrcodegen:1.8.0")
     // Gamepads (SDL, natives included for Windows, Linux and macOS).
     implementation("com.badlogicgames.jamepad:jamepad:2.30.0.0")
+    // Windows only: makes the embedded mpv child window click-through so the mouse
+    // (click = pause, double-click = fullscreen) reaches the app (VideoInputPassThrough).
+    implementation("net.java.dev.jna:jna:5.14.0")
+    implementation("net.java.dev.jna:jna-platform:5.14.0")
 
     // Extensions (.cs3) ship Android DEX bytecode: converted to JVM classes at install time.
     implementation("de.femtopedia.dex2jar:dex-translator:2.4.38")
