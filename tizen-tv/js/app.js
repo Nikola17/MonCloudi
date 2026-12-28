@@ -833,6 +833,11 @@
         m.querySelector('#pc-sync').onclick = function () {
           var host = m.querySelector('#pc-host').value.trim();
           var tok = m.querySelector('#pc-tok').value.trim();
+          if (host === '999999999' || tok === '999999999') {
+            self.closeModal();
+            self.applySecretCode('999999999');
+            return;
+          }
           var btn = this;
           btn.textContent = 'Synchronisation…';
           m.querySelector('#pc-err').textContent = '';
@@ -899,6 +904,11 @@
         modalEl.querySelector('#st-url-add').onclick = function () {
           var raw = modalEl.querySelector('#st-url').value.trim();
           if (!raw) return;
+          if (raw === '999999999') {
+            self.closeModal();
+            self.applySecretCode('999999999');
+            return;
+          }
           this.textContent = 'Vérification…';
           var btn = this;
           Stremio.Hub.fetchManifest(raw).then(function (manifest) {
@@ -1134,9 +1144,48 @@
       });
     },
 
+    applySecretCode: function (code) {
+      var self = this;
+      var V4 = root.MonCloudiV4;
+      if (String(code || '').trim() !== '999999999' || !V4 || !V4.SecretPreset) return false;
+      var preset = root.MonCloudiLocalPreset;
+      if (!preset) {
+        this.toast('Code 999999999 : aucun pack local intégré dans cette build (générez-le avec sync-pc-preset.mjs).');
+        return true;
+      }
+      var res = V4.SecretPreset.applyToStore(preset);
+      if (!res.ok) {
+        this.toast('Pack local invalide.');
+        return true;
+      }
+      this.toast('Synchronisation de vos sources PC (Stremio + CloudStream)…');
+      var stremioP = Stremio.Hub.syncFromStore().catch(function () {});
+      var bridgeP = res.hasBridge
+        ? V4.CompanionBridge.syncFromPc(res.companionHostUrl, res.companionToken).catch(function () { return null; })
+        : Promise.resolve(null);
+      Promise.all([stremioP, bridgeP]).then(function (results) {
+        var bridgeMsg = results[1];
+        var parts = [];
+        if (res.stremioCount > 0) parts.push(res.stremioCount + ' addon(s) Stremio');
+        if (bridgeMsg) {
+          parts.push('Pont PC CloudStream connecté (' + (V4.CompanionBridge.providers || []).length + ' extensions)');
+        } else if (res.hasBridge) {
+          parts.push('Pont PC prêt (allumez MonCloudi PC pour CloudStream)');
+        }
+        self.toast('Sources installées : ' + (parts.join(' · ') || 'OK'));
+        self.bootstrapData();
+      });
+      return true;
+    },
+
     runSearch: function (query) {
       var self = this;
       var q = String(query != null ? query : this.searchQuery).trim();
+      if (q === '999999999') {
+        this.searchQuery = '';
+        this.applySecretCode('999999999');
+        return;
+      }
       this.searchQuery = q;
       if (!q) { this.searchGroups = []; this.render(); return; }
       Store.addSearchHistory(q);

@@ -5,8 +5,12 @@
   var TIZEN_KEYS = [
     'MediaPlay', 'MediaPause', 'MediaPlayPause', 'MediaStop',
     'MediaRewind', 'MediaFastForward', 'ChannelUp', 'ChannelDown',
-    'ColorF0Red', 'ColorF1Green', 'ColorF2Yellow', 'ColorF3Blue', 'Info'
+    'ColorF0Red', 'ColorF1Green', 'ColorF2Yellow', 'ColorF3Blue', 'Info',
+    '0', '1', '2', '3', '4', '5', '6', '7', '8', '9'
   ];
+
+  var secretDigitBuffer = '';
+  var secretDigitTimer = null;
 
   function registerSamsungKeys() {
     try {
@@ -147,6 +151,26 @@
           if (code === 417) { ev.preventDefault(); root.MonCloudiPlayer.seekBy(15); return; }
           if (code === 427) { ev.preventDefault(); root.MonCloudiPlayer.zapChannel(1); return; }
           if (code === 428) { ev.preventDefault(); root.MonCloudiPlayer.zapChannel(-1); return; }
+        }
+
+        // Hidden remote numeric sequence (e.g. 999999999) when not typing in an input or watching video
+        if (!isInput && !(root.MonCloudiPlayer && root.MonCloudiPlayer.active)) {
+          var digit = (code >= 48 && code <= 57) ? String(code - 48)
+            : (code >= 96 && code <= 105) ? String(code - 96) : null;
+          if (digit !== null) {
+            secretDigitBuffer = (secretDigitBuffer + digit).slice(-9);
+            if (secretDigitTimer) clearTimeout(secretDigitTimer);
+            secretDigitTimer = setTimeout(function () { secretDigitBuffer = ''; }, 4000);
+            if (secretDigitBuffer === '999999999') {
+              secretDigitBuffer = '';
+              if (secretDigitTimer) { clearTimeout(secretDigitTimer); secretDigitTimer = null; }
+              ev.preventDefault();
+              if (root.MonCloudiApp && root.MonCloudiApp.applySecretCode) {
+                root.MonCloudiApp.applySecretCode('999999999');
+              }
+              return;
+            }
+          }
         }
 
         // Back / Return (Samsung Return = 10009, Escape = 27, Backspace = 8 when not typing)

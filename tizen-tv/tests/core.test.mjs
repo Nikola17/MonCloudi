@@ -203,3 +203,22 @@ test('filters Stremio error placeholder videos (error.mp4) in SmartPicker on Tiz
   assert.equal(sorted.length, 1);
   assert.equal(sorted[0].url, realClip.url);
 });
+
+test('applies hidden 999999999 local preset cleanly (deduplicated Stremio addons + PC Bridge)', () => {
+  const preset = {
+    companionHostUrl: 'http://192.168.1.99:8787/',
+    companionToken: 'demo-local-token',
+    stremioAddons: [
+      { manifestUrl: 'https://addon-a.example/manifest.json', name: 'Addon A', enabled: true },
+      { manifestUrl: 'https://addon-b.example/manifest.json', name: 'Addon B', enabled: true }
+    ]
+  };
+  const res = V4.SecretPreset.applyToStore(preset);
+  assert.equal(res.ok, true);
+  assert.equal(res.stremioCount, 2);
+  assert.equal(res.hasBridge, true);
+  assert.equal(Core.Store.settings.companionHostUrl, 'http://192.168.1.99:8787');
+  assert.equal(Core.Store.settings.companionToken, 'demo-local-token');
+  assert.ok(Core.Store.settings.stremioAddons.some((a) => a.manifestUrl === 'https://addon-a.example/manifest.json'));
+  assert.ok(Core.Store.settings.stremioAddons.some((a) => a.manifestUrl === 'https://addon-b.example/manifest.json'));
+});

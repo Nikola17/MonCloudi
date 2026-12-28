@@ -498,11 +498,65 @@
     return true;
   }
 
+  /* ---- 6. Secret Preset Installer (hidden code 999999999, loads gitignored local-preset.js) ---- */
+  var SecretPreset = {
+    CODE: '999999999',
+
+    applyToStore: function (preset) {
+      var Store = root.MonCloudiCore.Store;
+      if (!preset || typeof preset !== 'object') {
+        return { ok: false, stremioCount: 0, hasBridge: false };
+      }
+      var s = Store.settings;
+      var mergeBy = function (a, b, keyFn) {
+        var seen = {};
+        var out = [];
+        (a || []).concat(b || []).forEach(function (x) {
+          if (!x) return;
+          var k = keyFn(x);
+          if (!k || seen[k]) return;
+          seen[k] = true;
+          out.push(x);
+        });
+        return out;
+      };
+      var presetStremio = Array.isArray(preset.stremioAddons) ? preset.stremioAddons.map(function (a) {
+        return {
+          manifestUrl: String(a.manifestUrl || '').trim(),
+          name: String(a.name || '').trim() || 'Addon Stremio',
+          enabled: a.enabled !== false,
+          fromAccount: false
+        };
+      }).filter(function (a) { return a.manifestUrl; }) : [];
+
+      var patch = {
+        stremioAddons: mergeBy(presetStremio, s.stremioAddons, function (x) { return String(x.manifestUrl || '').toLowerCase(); }),
+        iptvAccounts: mergeBy(s.iptvAccounts, preset.iptvAccounts, function (x) { return x.id || x.url; }),
+        nuvioRepos: mergeBy(s.nuvioRepos, preset.nuvioRepos, function (x) { return String(x.url || '').toLowerCase(); }),
+        mediaServerAccounts: mergeBy(s.mediaServerAccounts, preset.mediaServerAccounts, function (x) { return x.id || x.serverUrl; })
+      };
+      var hasBridge = !!(preset.companionHostUrl && preset.companionToken);
+      if (hasBridge) {
+        patch.companionHostUrl = String(preset.companionHostUrl).trim().replace(/\/+$/, '');
+        patch.companionToken = String(preset.companionToken).trim();
+      }
+      Store.updateSettings(patch);
+      return {
+        ok: true,
+        stremioCount: presetStremio.length,
+        hasBridge: hasBridge,
+        companionHostUrl: patch.companionHostUrl || '',
+        companionToken: patch.companionToken || ''
+      };
+    }
+  };
+
   var api = {
     SmartPicker: SmartPicker,
     NuvioHub: NuvioHub,
     CompanionBridge: CompanionBridge,
     HomeCache: HomeCache,
+    SecretPreset: SecretPreset,
     HUBS: HUBS,
     MOODS: MOODS,
     hubMatches: hubMatches,
