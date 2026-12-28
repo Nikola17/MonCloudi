@@ -102,64 +102,71 @@ fun EmbeddedPlayer(modifier: Modifier = Modifier) {
         if (PlayerSurface.fullscreen || PlayerSurface.pip) activePanel = null
     }
 
-    // Controls visibility, Netflix/YouTube-style: they show on genuine physical mouse movement
-    // (tracked in absolute screen coordinates so hiding/showing bars never triggers synthetic
-    // resize-bounce events) and hide cleanly after 3 s idle — or immediately when the user clicks
-    // Fullscreen. They stay visible while paused, dragging the timeline, in PiP, or with a panel open.
+    // Controls visibility, Netflix / myCANAL style:
+    // - Shown on startup and whenever the user genuinely moves the mouse (>= 12 px) or interacts.
+    // - Automatically hidden along with the mouse cursor after 5 seconds without touching the mouse
+    //   (both in fullscreen and windowed mode), leaving 100 % pure video.
+    // - Hidden immediately when entering fullscreen via button, double-click, F or F11.
+    // - Kept open while paused, dragging the timeline/volume, in PiP, or with a side panel open.
     val canTrackMouse = remember { !java.awt.GraphicsEnvironment.isHeadless() } || VideoInputPassThrough.active
-    val paused = PlayerController.paused
     var sliderDragging by remember { mutableStateOf(false) }
-    var controlsVisible by remember { mutableStateOf(true) }
-    val hideNonce = PlayerSurface.controlsHideNonce
 
-    // Poll physical screen cursor position every 120 ms while the player is active: works across
-    // Windows, Linux and macOS even while hovering bars or during fullscreen transitions, and
-    // never fires when the Slider recomposes or the video canvas resizes.
+    // Single deterministic 100 ms loop driving both physical cursor polling (OS screen coordinates,
+    // immune to Swing/Windows synthetic resize mouse events) and the 5-second idle auto-hide.
     LaunchedEffect(PlayerSurface.active) {
-        if (!PlayerSurface.active || java.awt.GraphicsEnvironment.isHeadless()) return@LaunchedEffect
-        PlayerSurface.seedMousePosition()
+        if (!PlayerSurface.active) return@LaunchedEffect
+        val headless = java.awt.GraphicsEnvironment.isHeadless()
+        if (!headless) PlayerSurface.seedMousePosition()
         while (PlayerSurface.active) {
-            kotlinx.coroutines.delay(120)
-            val win = PlayerSurface.awtWindow
-            if (win != null && !win.isActive) continue
-            val loc = runCatching { java.awt.MouseInfo.getPointerInfo()?.location }.getOrNull() ?: continue
-            if (win == null || win.bounds.contains(loc)) {
-                PlayerSurface.mouseActivityScreen(loc.x, loc.y)
+            kotlinx.coroutines.delay(100)
+            if (!headless) {
+                val win = PlayerSurface.awtWindow
+                if (win == null || win.isActive) {
+                    val loc = runCatching { java.awt.MouseInfo.getPointerInfo()?.location }.getOrNull()
+                    if (loc != null && (win == null || win.bounds.contains(loc))) {
+                        PlayerSurface.mouseActivityScreen(loc.x, loc.y)
+                    }
+                }
+            }
+            val canAutoHideNow = controlsAutoHide(
+                passthrough = canTrackMouse,
+                pip = PlayerSurface.pip,
+                panelOpen = activePanel != null,
+                paused = PlayerController.paused,
+                dragging = sliderDragging,
+            )
+            if (!canAutoHideNow) {
+                PlayerSurface.keepControlsOpen()
+            } else {
+                PlayerSurface.tickControlsAutoHide(CONTROLS_IDLE_MS)
             }
         }
     }
 
-    LaunchedEffect(hideNonce) {
-        if (hideNonce > 0L && controlsAutoHide(canTrackMouse, PlayerSurface.pip, activePanel != null, paused, sliderDragging)) {
-            PlayerSurface.noteControlsHidden(graceMs = 500L)
-            controlsVisible = false
-        }
-    }
+    val barsVisible = PlayerSurface.controlsVisible
 
-    val canAutoHide = controlsAutoHide(canTrackMouse, PlayerSurface.pip, activePanel != null, paused, sliderDragging)
-    LaunchedEffect(PlayerSurface.pip, PlayerSurface.mouseTick, activePanel, paused, canAutoHide, sliderDragging) {
-        if (!canAutoHide) {
-            controlsVisible = true
-        } else if (PlayerSurface.controlsHideNonce > 0L && PlayerSurface.mouseTick <= PlayerSurface.lastForcedHideAt) {
-            controlsVisible = false
-        } else {
-            controlsVisible = true
-            kotlinx.coroutines.delay(CONTROLS_IDLE_MS)
-            PlayerSurface.noteControlsHidden()
-            controlsVisible = false
+    // Hide the mouse pointer across the whole window too (not only over VideoCanvas) whenever the
+    // bars vanish, so a cursor left parked on the top/bottom bar disappears cleanly like Netflix.
+    LaunchedEffect(barsVisible) {
+        val win = PlayerSurface.awtWindow ?: return@LaunchedEffect
+        win.cursor = if (barsVisible) java.awt.Cursor.getDefaultCursor() else VideoCanvas.blankCursor
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            PlayerSurface.awtWindow?.cursor = java.awt.Cursor.getDefaultCursor()
         }
     }
 
     fun togglePanel(panel: PlayerPanel) {
         activePanel = if (activePanel == panel) null else panel
+        PlayerSurface.showControlsNow()
     }
 
     val nowPlaying = PlaybackManager.nowPlaying
     val sources = PlaybackManager.availableSources
     val isLive = nowPlaying?.request?.isLive == true
 
-    // Keep controls awake only on actual mouse clicks on the bars (never on hover/move/layout
-    // events synthesized while the timeline Slider advances).
+    // Keep controls awake on real clicks on the bars (never on hover or layout events).
     val barClickActivity = Modifier.pointerInput(Unit) {
         awaitPointerEventScope {
             while (true) {
@@ -174,7 +181,6 @@ fun EmbeddedPlayer(modifier: Modifier = Modifier) {
     // The bars never overlap the video: on Windows mpv renders through a heavyweight child window
     // that would both hide anything drawn over it and eat its clicks. Showing/hiding the bars
     // resizes the video area cleanly to 100 % of the screen when hidden.
-    val barsVisible = controlsVisible
     Box(modifier.fillMaxSize().background(Color.Black)) {
         Column(Modifier.fillMaxSize()) {
             if (barsVisible) {
@@ -203,8 +209,8 @@ fun EmbeddedPlayer(modifier: Modifier = Modifier) {
     }
 }
 
-/** Delay after which the player controls hide themselves once the mouse stops moving. */
-private const val CONTROLS_IDLE_MS = 3000L
+/** Delay after which the player controls hide themselves once the mouse stops moving (Netflix / myCANAL style). */
+internal const val CONTROLS_IDLE_MS = 5_000L
 
 /** Pure decision of the auto-hiding controls, unit-tested: true when they may hide after idle. */
 internal fun controlsAutoHide(
@@ -380,6 +386,21 @@ private fun PlayerBottomBar(
     var dragging by remember { mutableStateOf(false) }
     var dragValue by remember { mutableStateOf(0f) }
 
+    // Safety net: if the bottom bar unmounts or Material3 Slider drops onValueChangeFinished (e.g.
+    // single click or pointer released outside the window), never leave sliderDragging stuck true.
+    DisposableEffect(Unit) {
+        onDispose { onDraggingChange(false) }
+    }
+    LaunchedEffect(dragging, dragValue) {
+        if (!dragging) return@LaunchedEffect
+        kotlinx.coroutines.delay(1_200)
+        if (dragging) {
+            PlayerController.seekTo(dragValue.toDouble())
+            dragging = false
+            onDraggingChange(false)
+        }
+    }
+
     Column(
         modifier
             .fillMaxWidth()
@@ -514,7 +535,10 @@ private fun PlayerBottomBar(
             }
             Slider(
                 value = if (muted) 0f else volume.toFloat(),
-                onValueChange = { PlayerController.changeVolume(it.roundToInt()) },
+                onValueChange = {
+                    PlayerSurface.showControlsNow()
+                    PlayerController.changeVolume(it.roundToInt())
+                },
                 valueRange = 0f..150f,
                 modifier = Modifier.width(90.dp),
             )
@@ -950,14 +974,9 @@ private class VideoCanvas : NativeCanvas() {
                 }
             }
         })
-        // Moving the mouse over the video shows the controls again — using absolute SCREEN
-        // coordinates so hiding/showing the top bar (which shifts the canvas's local y by 52 dp)
-        // never triggers a false movement event!
-        addMouseMotionListener(object : java.awt.event.MouseMotionAdapter() {
-            override fun mouseMoved(e: java.awt.event.MouseEvent) {
-                PlayerSurface.mouseActivityScreen(e.xOnScreen, e.yOnScreen)
-            }
-        })
+        // Physical mouse movement is tracked solely by EmbeddedPlayer's OS-level MouseInfo poller
+        // in screen coordinates so hiding/showing the bars (which moves/resizes this Canvas) can
+        // never emit synthetic WM_MOUSEMOVE events that bounce the bars back onto the screen.
     }
 
     private var cursorHidden = false
@@ -993,7 +1012,7 @@ private class VideoCanvas : NativeCanvas() {
     }
 
     companion object {
-        private val blankCursor: java.awt.Cursor by lazy {
+        internal val blankCursor: java.awt.Cursor by lazy {
             runCatching {
                 val img = java.awt.image.BufferedImage(1, 1, java.awt.image.BufferedImage.TYPE_INT_ARGB)
                 java.awt.Toolkit.getDefaultToolkit().createCustomCursor(img, java.awt.Point(0, 0), "blank")

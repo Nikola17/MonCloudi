@@ -1,16 +1,18 @@
 package com.moncloudi
 
 import com.moncloudi.player.PlayerSurface
+import com.moncloudi.ui.CONTROLS_IDLE_MS
 import com.moncloudi.ui.controlsAutoHide
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
-/** Truth table and screen-coordinate anti-bounce tests for the player controls auto-hide. */
+/** Truth table and Netflix/myCANAL 5-second auto-hide state machine tests. */
 class ControlsAutoHideTest {
     @Test
     fun hidesOnlyWhenTheMouseReachesTheVideo() {
+        assertEquals(5_000L, CONTROLS_IDLE_MS)
         assertTrue(controlsAutoHide(passthrough = true, pip = false, panelOpen = false, paused = false))
         assertFalse(controlsAutoHide(passthrough = false, pip = false, panelOpen = false, paused = false))
     }
@@ -24,26 +26,51 @@ class ControlsAutoHideTest {
     }
 
     @Test
-    fun ignoresStationaryOrTinyJitterAndWakesOnRealScreenMovement() {
-        PlayerSurface.resetMouseTracking()
-        val before = PlayerSurface.mouseTick
-
-        // First sample only seeds the screen coordinates — never wakes controls.
-        PlayerSurface.mouseActivityScreen(500, 500)
+    fun hidesAfter5SecondsIdleIgnoresJitterAndWakesOnRealMovement() {
+        val t0 = 1_000_000L
+        PlayerSurface.resetMouseTracking(nowMs = t0)
         javax.swing.SwingUtilities.invokeAndWait {}
-        assertEquals(before, PlayerSurface.mouseTick)
+        assertTrue(PlayerSurface.controlsVisible)
 
-        // Identical screen coordinates (e.g. Windows synthetic WM_MOUSEMOVE when top bar hides)
-        // or < 6 px micro-jitter must NOT bump mouseTick.
-        PlayerSurface.mouseActivityScreen(500, 500)
-        PlayerSurface.mouseActivityScreen(502, 501)
+        // Seed cursor at (500, 500) — does not alter visibility.
+        PlayerSurface.mouseActivityScreen(500, 500, nowMs = t0 + 100)
+        // Before 5 s idle: still visible.
+        PlayerSurface.tickControlsAutoHide(CONTROLS_IDLE_MS, nowMs = t0 + 4_900)
         javax.swing.SwingUtilities.invokeAndWait {}
-        assertEquals(before, PlayerSurface.mouseTick)
+        assertTrue(PlayerSurface.controlsVisible)
 
-        // Genuine physical mouse movement (>= 6 px) wakes the controls.
-        PlayerSurface.mouseActivityScreen(540, 500)
+        // Small micro-jitter (< 12 px) must NOT reset the 5 s countdown.
+        PlayerSurface.mouseActivityScreen(505, 503, nowMs = t0 + 4_950)
+        PlayerSurface.tickControlsAutoHide(CONTROLS_IDLE_MS, nowMs = t0 + 5_000)
         javax.swing.SwingUtilities.invokeAndWait {}
-        assertTrue(PlayerSurface.mouseTick > before)
+        assertFalse(PlayerSurface.controlsVisible, "Les barres doivent disparaître après 5 s d'inactivité")
+
+        // Stationary or < 12 px micro-jitter while hidden must NOT wake the bars.
+        PlayerSurface.mouseActivityScreen(500, 500, nowMs = t0 + 5_200)
+        PlayerSurface.mouseActivityScreen(504, 504, nowMs = t0 + 5_400)
+        javax.swing.SwingUtilities.invokeAndWait {}
+        assertFalse(PlayerSurface.controlsVisible, "Un micro-mouvement ne doit pas réveiller les barres")
+
+        // Genuine physical mouse movement (>= 12 px) wakes the bars immediately.
+        PlayerSurface.mouseActivityScreen(540, 500, nowMs = t0 + 6_000)
+        javax.swing.SwingUtilities.invokeAndWait {}
+        assertTrue(PlayerSurface.controlsVisible, "Un vrai mouvement de souris doit réafficher les barres")
+
+        // And 5 s later with no movement, they hide again cleanly.
+        PlayerSurface.tickControlsAutoHide(CONTROLS_IDLE_MS, nowMs = t0 + 11_000)
+        javax.swing.SwingUtilities.invokeAndWait {}
+        assertFalse(PlayerSurface.controlsVisible, "Les barres doivent se recacher 5 s après le dernier mouvement")
+
+        // keepControlsOpen (e.g. pause / side panel) re-shows and gives a fresh 5 s window on release.
+        PlayerSurface.keepControlsOpen(nowMs = t0 + 12_000)
+        javax.swing.SwingUtilities.invokeAndWait {}
+        assertTrue(PlayerSurface.controlsVisible)
+        PlayerSurface.tickControlsAutoHide(CONTROLS_IDLE_MS, nowMs = t0 + 16_900)
+        javax.swing.SwingUtilities.invokeAndWait {}
+        assertTrue(PlayerSurface.controlsVisible)
+        PlayerSurface.tickControlsAutoHide(CONTROLS_IDLE_MS, nowMs = t0 + 17_000)
+        javax.swing.SwingUtilities.invokeAndWait {}
+        assertFalse(PlayerSurface.controlsVisible)
     }
 
     @Test
@@ -72,6 +99,7 @@ class ControlsAutoHideTest {
             }
             val screen = frame.graphicsConfiguration.bounds
             assertTrue(PlayerSurface.fullscreen)
+            assertFalse(PlayerSurface.controlsVisible, "Les barres doivent disparaître immédiatement en entrant en plein écran")
             assertEquals(0, fsInsets!!.top, "La barre de titre Windows doit disparaître en plein écran")
             assertEquals(screen.width, fsBounds!!.width, "La largeur plein écran doit couvrir 100% du moniteur")
             assertEquals(screen.height, fsBounds!!.height, "La hauteur plein écran doit couvrir 100% du moniteur")
@@ -79,6 +107,7 @@ class ControlsAutoHideTest {
             javax.swing.SwingUtilities.invokeAndWait { PlayerSurface.switchFullscreen(false) }
             Thread.sleep(200)
             assertFalse(PlayerSurface.fullscreen)
+            assertTrue(PlayerSurface.controlsVisible)
         } finally {
             PlayerSurface.awtWindow = null
             PlayerSurface.window = null

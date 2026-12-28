@@ -266,6 +266,34 @@ fun main(args: Array<String>) {
                     surface.active && surface.panelOpen && isBackspace -> false
                     surface.active && isBackspace -> true.also { surface.stop() }
                     surface.active && event.key == Key.F11 -> true.also { surface.switchFullscreen(!surface.fullscreen, hideControlsImmediately = !surface.fullscreen) }
+                    // Netflix / myCANAL player shortcuts: work even when a bar button or slider has focus.
+                    surface.active && !surface.panelOpen && !surface.menuOpen && event.key == Key.F -> true.also {
+                        surface.switchFullscreen(!surface.fullscreen, hideControlsImmediately = !surface.fullscreen)
+                    }
+                    surface.active && !surface.panelOpen && !surface.menuOpen && event.key == Key.Spacebar -> true.also {
+                        com.moncloudi.player.PlayerController.togglePause()
+                        surface.showControlsNow()
+                    }
+                    surface.active && !surface.panelOpen && !surface.menuOpen && event.key == Key.M -> true.also {
+                        com.moncloudi.player.PlayerController.toggleMute()
+                        surface.showControlsNow()
+                    }
+                    surface.active && !surface.panelOpen && !surface.menuOpen && event.key == Key.DirectionLeft -> true.also {
+                        com.moncloudi.player.PlayerController.seekBy(-10.0)
+                        surface.showControlsNow()
+                    }
+                    surface.active && !surface.panelOpen && !surface.menuOpen && event.key == Key.DirectionRight -> true.also {
+                        com.moncloudi.player.PlayerController.seekBy(10.0)
+                        surface.showControlsNow()
+                    }
+                    surface.active && !surface.panelOpen && !surface.menuOpen && event.key == Key.DirectionUp -> true.also {
+                        com.moncloudi.player.PlayerController.changeVolume(com.moncloudi.player.PlayerController.volume + 5)
+                        surface.showControlsNow()
+                    }
+                    surface.active && !surface.panelOpen && !surface.menuOpen && event.key == Key.DirectionDown -> true.also {
+                        com.moncloudi.player.PlayerController.changeVolume(com.moncloudi.player.PlayerController.volume - 5)
+                        surface.showControlsNow()
+                    }
                     !isBack -> false
                     // Escape leaves full screen / picture in picture first, then closes the video cleanly.
                     surface.fullscreen -> true.also { surface.switchFullscreen(false) }

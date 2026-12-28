@@ -221,7 +221,13 @@ class PhaseFixesTest {
     @Test
     fun mpvDisablesScriptAutoloadAndFiltersStremioErrorPlaceholders() = runBlocking {
         // 1. Prevent Windows mpv from auto-loading app/resources/mpv/scripts twice ([moncloudi] + [moncloudi2]).
-        val iface = com.moncloudi.player.ExternalPlayer.interfaceArgs(hasNext = true, live = false, embedded = true)
+        val savedSettings = Store.settings
+        val iface = try {
+            Store.updateSettings { it.copy(player = com.moncloudi.core.PlayerKind.MPV, playerInterface = true) }
+            com.moncloudi.player.ExternalPlayer.interfaceArgs(hasNext = true, live = false, embedded = true)
+        } finally {
+            Store.updateSettings { savedSettings }
+        }
         assertTrue("--load-scripts=no" in iface, "Expected --load-scripts=no in interfaceArgs, got $iface")
 
         // 2. Reject Stremio placeholder error videos (Stream-Fusion error.mp4) in SmartPicker & bestLink.

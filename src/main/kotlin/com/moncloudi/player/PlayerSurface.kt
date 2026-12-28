@@ -43,19 +43,16 @@ object PlayerSurface {
         private set
     var pip by mutableStateOf(false)
         private set
-    /** Last genuine physical mouse movement (epoch ms); wakes the auto-hiding player controls. */
-    var mouseTick by mutableStateOf(0L)
+    /** Whether the player top/bottom bars and cursor are currently shown (single source of truth). */
+    var controlsVisible by mutableStateOf(true)
         private set
-    /** Incremented when the user explicitly clicks Fullscreen so bars hide immediately without waiting 3 s. */
-    var controlsHideNonce by mutableStateOf(0L)
-        private set
-    @Volatile var lastForcedHideAt: Long = 0L
+    /** Epoch ms of the last real user activity (mouse move >= 12 px, click, key, or pause/panel). */
+    @Volatile var lastActivityAt: Long = 0L
         private set
 
-    private const val MOUSE_MOVE_THRESHOLD_PX = 6
+    internal const val MOUSE_MOVE_THRESHOLD_PX = 12
     private var lastMouseScreenX = Int.MIN_VALUE
     private var lastMouseScreenY = Int.MIN_VALUE
-    @Volatile private var suppressMouseUntil = 0L
 
     /** Records the current physical screen cursor without waking the controls. */
     fun seedMousePosition() {
@@ -65,22 +62,11 @@ object PlayerSurface {
     }
 
     /**
-     * Called right before hiding the player bars or toggling fullscreen: resynchronizes the
-     * reference screen coordinates and suppresses synthetic resize mouse events briefly so
-     * hiding the bars can never bounce them straight back on screen.
+     * Called from the single OS-level cursor poller (`MouseInfo`) using absolute screen
+     * coordinates. Ignores stationary cursor and tiny (< 12 px) sensor/desk jitter; wakes the
+     * bars and resets the 5-second idle timer immediately on genuine physical mouse movement.
      */
-    fun noteControlsHidden(graceMs: Long = 350L) {
-        seedMousePosition()
-        suppressMouseUntil = System.currentTimeMillis() + graceMs
-    }
-
-    /**
-     * Called on physical mouse movement using ABSOLUTE SCREEN coordinates (`xOnScreen`/`yOnScreen`
-     * or `MouseInfo`). Unlike canvas-local coordinates, screen coordinates never shift when the
-     * top/bottom control bars appear or disappear and resize the video panel — eliminating the
-     * hide → resize → WM_MOUSEMOVE → re-show infinite loop on Windows.
-     */
-    fun mouseActivityScreen(screenX: Int, screenY: Int) {
+    fun mouseActivityScreen(screenX: Int, screenY: Int, nowMs: Long = System.currentTimeMillis()) {
         if (lastMouseScreenX == Int.MIN_VALUE) {
             lastMouseScreenX = screenX
             lastMouseScreenY = screenY
@@ -90,23 +76,46 @@ object PlayerSurface {
         if (delta < MOUSE_MOVE_THRESHOLD_PX) return
         lastMouseScreenX = screenX
         lastMouseScreenY = screenY
-        if (System.currentTimeMillis() < suppressMouseUntil) return
-        val now = System.currentTimeMillis()
-        ui { mouseTick = now }
+        showControlsNow(nowMs)
     }
 
-    /** Explicit user interaction (e.g. clicking a control button): wakes the bars immediately. */
-    fun showControlsNow() {
-        val now = System.currentTimeMillis()
-        ui { mouseTick = now }
+    /** Explicit user interaction (click, seek, volume, key): shows bars and restarts the 5 s timer. */
+    fun showControlsNow(nowMs: Long = System.currentTimeMillis()) {
+        lastActivityAt = nowMs
+        if (!controlsVisible) ui { controlsVisible = true }
     }
 
-    /** Reset mouse tracking state (used by unit tests and on player close). */
-    internal fun resetMouseTracking() {
+    /** Keeps bars visible while paused, dragging a slider, in PiP, or with a side panel open. */
+    fun keepControlsOpen(nowMs: Long = System.currentTimeMillis()) {
+        lastActivityAt = nowMs
+        if (!controlsVisible) ui { controlsVisible = true }
+    }
+
+    /** Immediately hides the top/bottom bars (e.g. when entering fullscreen). */
+    fun hideControlsNow() {
+        seedMousePosition()
+        lastActivityAt = 0L
+        if (controlsVisible) ui { controlsVisible = false }
+    }
+
+    /** Called periodically while playing normally: hides bars after [idleMs] without mouse/key activity. */
+    fun tickControlsAutoHide(idleMs: Long, nowMs: Long = System.currentTimeMillis()) {
+        if (!controlsVisible) return
+        if (lastActivityAt == 0L) {
+            lastActivityAt = nowMs
+            return
+        }
+        if (nowMs - lastActivityAt >= idleMs) {
+            ui { controlsVisible = false }
+        }
+    }
+
+    /** Reset mouse & controls tracking state (used on player start/close and by unit tests). */
+    internal fun resetMouseTracking(nowMs: Long = System.currentTimeMillis()) {
         lastMouseScreenX = Int.MIN_VALUE
         lastMouseScreenY = Int.MIN_VALUE
-        suppressMouseUntil = 0L
-        lastForcedHideAt = 0L
+        lastActivityAt = nowMs
+        ui { controlsVisible = true }
     }
     /** True while an EmbeddedPlayer side panel (Subtitles, Audio, Sources, Episodes, Settings) is open. */
     var panelOpen by mutableStateOf(false)
@@ -161,6 +170,7 @@ object PlayerSurface {
         handle?.takeIf { active }?.let { ui { this.title = title; this.panelOpen = false }; return it }
         val deferred = CompletableDeferred<Long>()
         waiting = deferred
+        resetMouseTracking()
         ui {
             this.title = title
             this.panelOpen = false
@@ -277,6 +287,7 @@ object PlayerSurface {
 
     private fun close() {
         VideoInputPassThrough.restore()
+        awtWindow?.cursor = java.awt.Cursor.getDefaultCursor()
         if (pip || fullscreen) restoreWindow()
         pip = false
         fullscreen = false
@@ -288,19 +299,14 @@ object PlayerSurface {
 
     fun switchFullscreen(on: Boolean, hideControlsImmediately: Boolean = false) {
         if (on == fullscreen) {
-            if (on && hideControlsImmediately) {
-                val now = System.currentTimeMillis()
-                lastForcedHideAt = now
-                noteControlsHidden(graceMs = 500L)
-                controlsHideNonce++
-            }
+            if (on && hideControlsImmediately) hideControlsNow()
             return
         }
         val state = window ?: return
         // A disabled mpv child flickers while its parent window is transformed: re-enable it
         // for the duration of the transition (pass-through comes back afterwards).
         VideoInputPassThrough.suspendDuringTransition()
-        noteControlsHidden(graceMs = 550L)
+        seedMousePosition()
         if (on) {
             if (pip) restoreWindow().also { pip = false }
             panelOpen = false
@@ -308,10 +314,7 @@ object PlayerSurface {
             if (!enterWinBorderlessFullscreen(awtWindow)) {
                 state.placement = WindowPlacement.Fullscreen
             }
-            if (hideControlsImmediately) {
-                lastForcedHideAt = System.currentTimeMillis()
-                controlsHideNonce++
-            }
+            if (hideControlsImmediately) hideControlsNow()
         } else {
             restoreWindow()
             showControlsNow()

@@ -24,6 +24,7 @@ class EmbeddedPlayerTest {
         if (GraphicsEnvironment.isHeadless() || (linux && System.getenv("DISPLAY").isNullOrBlank()) || !PlayerSurface.supported) return
         val mpv = (listOfNotNull(System.getProperty("test.mpv")) + listOf("/usr/bin/mpv", "/usr/local/bin/mpv"))
             .map(::File).firstOrNull { it.isFile } ?: return
+        val savedSettings = Store.settings
         Store.updateSettings { it.copy(player = PlayerKind.MPV, playerPath = mpv.path, playerInWindow = true, playerInterface = false, subtitleBackground = 60) }
 
         lateinit var window: ComposeWindow
@@ -86,6 +87,7 @@ class EmbeddedPlayerTest {
             while (PlayerSurface.ipcPath != null && System.currentTimeMillis() < end) Thread.sleep(100)
             assertTrue(PlayerSurface.ipcPath == null, "La vidéo ne s'est pas fermée")
         } finally {
+            Store.updateSettings { savedSettings }
             SwingUtilities.invokeAndWait { window.dispose() }
         }
     }
