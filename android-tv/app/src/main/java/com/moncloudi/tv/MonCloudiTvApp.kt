@@ -11,5 +11,6 @@ class MonCloudiTvApp : Application() {
         TvStore.init(this)
         TvI18n.init(this)
         TvPluginManager.init(this)
+        com.moncloudi.tv.providers.TvNuvioEngine.init(this)
     }
 }

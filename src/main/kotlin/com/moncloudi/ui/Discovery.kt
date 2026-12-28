@@ -53,13 +53,21 @@ object Hubs {
         val id: String,
         val label: String,
         val subtitle: String,
-        /** Title keyword filter (studios, genres). */
+        /** Title/section keywords matched when filtering locally (studios, genres, franchises). */
         val keyword: String? = null,
+        val aliases: List<String> = emptyList(),
         /** Home tab to switch to. */
         val tab: HomeTab? = null,
         /** "server" = first Plex/Jellyfin provider, "iptv" = first IPTV provider. */
         val providerKind: String? = null,
-    )
+    ) {
+        fun matchesItem(title: String, sectionName: String = ""): Boolean {
+            val kw = keyword?.lowercase() ?: return true
+            val hay = "${title.lowercase()} ${sectionName.lowercase()}"
+            if (kw in hay) return true
+            return aliases.any { it in hay }
+        }
+    }
 
     val all = listOf(
         Hub("servers", "Mes Serveurs", "Plex · Jellyfin", providerKind = "server"),
@@ -67,13 +75,13 @@ object Hubs {
         Hub("cinema", "Cinéma", "Tous les films", tab = HomeTab.Movies),
         Hub("series", "Séries", "Toutes les séries", tab = HomeTab.Series),
         Hub("anime", "Animation", "Animés & cartoons", tab = HomeTab.Anime),
-        Hub("documentaires", "Documentaires", "Docs & nature", keyword = "documentaire"),
-        Hub("marvel", "Marvel", "L'univers Marvel", keyword = "marvel"),
-        Hub("starwars", "Star Wars", "La saga Star Wars", keyword = "star wars"),
-        Hub("pixar", "Pixar", "Les films Pixar", keyword = "pixar"),
-        Hub("ghibli", "Ghibli", "Le studio Ghibli", keyword = "ghibli"),
-        Hub("a24", "A24", "Le studio A24", keyword = "a24"),
-        Hub("hbo", "HBO", "Les séries HBO", keyword = "hbo"),
+        Hub("documentaires", "Documentaires", "Docs & nature", keyword = "documentaire", aliases = listOf("doc", "nature", "histoire", "planète")),
+        Hub("marvel", "Marvel", "L'univers Marvel", keyword = "marvel", aliases = listOf("avengers", "spider-man", "spiderman", "iron man", "thor", "deadpool", "x-men", "gardiens", "captain america", "doctor strange", "black panther", "loki", "daredevil", "venom", "fantastic four", "thunderbolts")),
+        Hub("starwars", "Star Wars", "La saga Star Wars", keyword = "star wars", aliases = listOf("mandalorian", "andor", "ahsoka", "obi-wan", "boba fett", "rogue one", "skywalker", "jedi", "clone wars", "acolyte")),
+        Hub("pixar", "Pixar", "Les films Pixar", keyword = "pixar", aliases = listOf("toy story", "vice-versa", "inside out", "coco", "ratatouille", "wall-e", "indestructibles", "incredibles", "là-haut", "nemo", "cars", "soul", "luca", "élémentaire", "elio", "monstres")),
+        Hub("ghibli", "Ghibli", "Le studio Ghibli", keyword = "ghibli", aliases = listOf("chihiro", "totoro", "mononoké", "mononoke", "château ambulant", "howl", "kiki", "ponyo", "héron", "nausicaä", "laputa", "porco rosso")),
+        Hub("a24", "A24", "Le studio A24", keyword = "a24", aliases = listOf("everything everywhere", "midsommar", "hereditary", "civil war", "moonlight", "uncut gems", "past lives", "the whale", "ex machina", "beau is afraid", "talk to me", "zone of interest", "marty supreme")),
+        Hub("hbo", "HBO", "Les séries HBO", keyword = "hbo", aliases = listOf("game of thrones", "house of the dragon", "last of us", "succession", "euphoria", "sopranos", "the wire", "white lotus", "true detective", "the penguin", "chernobyl", "westworld", "knight of the seven kingdoms")),
     )
 }
 

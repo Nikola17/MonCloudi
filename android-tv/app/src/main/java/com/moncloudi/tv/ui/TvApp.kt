@@ -58,7 +58,11 @@ import com.moncloudi.tv.plugins.TvPluginManager
 import com.moncloudi.tv.providers.BuiltinProviders
 import com.moncloudi.tv.providers.IptvProvider
 import com.moncloudi.tv.providers.StremioApiProvider
+import com.moncloudi.tv.providers.TvBridgeProvider
+import com.moncloudi.tv.providers.TvHomeCache
+import com.moncloudi.tv.providers.TvJellyfinProvider
 import com.moncloudi.tv.providers.TvPerson
+import com.moncloudi.tv.providers.TvPlexProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -118,7 +122,8 @@ fun visibleTvProviders(): List<MainAPI> {
     val profile = TvStore.profile
     val allowNsfw = s.nsfw && !profile.kids
     return TvPluginManager.providers.filter { api ->
-        val isBuiltin = api is IptvProvider || api is StremioApiProvider
+        val isBuiltin = api is IptvProvider || api is StremioApiProvider ||
+            api is TvPlexProvider || api is TvJellyfinProvider || api is TvBridgeProvider
         (s.providerLanguages.isEmpty() || api.lang in s.providerLanguages || isBuiltin) &&
             (allowNsfw || TvType.NSFW !in api.supportedTypes) &&
             api.name !in profile.hiddenProviders &&
@@ -163,6 +168,11 @@ object TvHomeState {
         loading = true
         error = null
         sections.clear()
+        // Stale-while-revalidate: instant home display from disk cache while refreshing from network.
+        val cached = withContext(Dispatchers.IO) { TvHomeCache.read(api.name) }
+        if (!cached.isNullOrEmpty()) {
+            withContext(Dispatchers.Main) { cached.forEach { (idx, rows) -> sections[idx] = rows } }
+        }
         val pages = api.mainPage.ifEmpty { listOf(MainPageData("Accueil", api.mainUrl, false)) }
         val permits = Semaphore(4)
         pages.mapIndexed { index, page ->
@@ -179,6 +189,9 @@ object TvHomeState {
         loading = false
         if (sections.values.all { it.isEmpty() }) {
             error = "Aucun contenu renvoyé par ${api.name}."
+        } else {
+            val snap = sections.toMap()
+            withContext(Dispatchers.IO) { TvHomeCache.write(api.name, snap) }
         }
     }
 }

@@ -117,11 +117,12 @@ suspend fun launchBestPlayback(
             return
         }
     }
-    val (links, subs) = TvLinkResolver.resolve(api, data, isLive)
+    val (links, subs) = TvLinkResolver.resolve(api, data, isLive, response = response, season = allEps.firstOrNull()?.season, episode = allEps.firstOrNull()?.episode)
     if (links.isEmpty()) {
         onToast("Aucune source trouvée")
         return
     }
+    val skipSegs = if (!isLive) TvLinkResolver.skipSegmentsFor(api, data) else emptyList()
     val preferred = TvStore.preferredSource(api.name, response.url)
     val startIdx = if (preferred != null) links.indexOfFirst { it.name == preferred }.coerceAtLeast(0) else 0
     TvStore.recordHistory(response.toSavedItem(), epLabel, data)
@@ -142,6 +143,7 @@ suspend fun launchBestPlayback(
             subtitles = subs,
             isLive = isLive,
             resumeFromSec = resumeSec,
+            skipSegments = skipSegs,
         ),
     )
 }
@@ -230,16 +232,21 @@ fun TvDetailsScreen(
                 )
             }
 
-            fun startPlay(dataUrl: String, epLabel: String?, chooseSource: Boolean, nextEp: Pair<String, () -> Unit>? = null) {
+            fun startPlay(
+                dataUrl: String,
+                epLabel: String?,
+                chooseSource: Boolean,
+                nextEp: Pair<String, () -> Unit>? = null,
+                season: Int? = null,
+                episode: Int? = null,
+            ) {
                 if (resolving) return
                 val isLive = loaded is LiveStreamLoadResponse
-                // TvAppScope (pas le scope d'écran, annulé dès que le lecteur ouvre) : ce callback peut être
-                // invoqué depuis le lecteur via nextEpisode, après la disposal de TvDetailsScreen.
                 TvAppScope.launch {
                     resolving = true
                     try {
                         onToast("Recherche des sources…")
-                        val (links, subs) = TvLinkResolver.resolve(api, dataUrl, isLive)
+                        val (links, subs) = TvLinkResolver.resolve(api, dataUrl, isLive, response = loaded, season = season, episode = episode)
                         if (links.isEmpty()) {
                             onToast("Aucune source disponible")
                             return@launch
@@ -247,6 +254,7 @@ fun TvDetailsScreen(
                         if (chooseSource || (!TvStore.settings.autoPlayBestSource && links.size > 1)) {
                             sourceDialogData = Triple(dataUrl, epLabel, links to subs)
                         } else {
+                            val skipSegs = if (!isLive) TvLinkResolver.skipSegmentsFor(api, dataUrl) else emptyList()
                             val pref = TvStore.preferredSource(api.name, loaded.url)
                             val startIdx = if (pref != null) links.indexOfFirst { it.name == pref }.coerceAtLeast(0) else 0
                             TvStore.recordHistory(saved, epLabel, dataUrl)
@@ -269,6 +277,7 @@ fun TvDetailsScreen(
                                     resumeFromSec = resumeSec,
                                     nextEpisodeTitle = nextEp?.first,
                                     nextEpisode = nextEp?.second,
+                                    skipSegments = skipSegs,
                                 ),
                             )
                         }
@@ -285,7 +294,7 @@ fun TvDetailsScreen(
                     val nxtLabel = "S${nxt.season ?: 1}·E${nxt.episode ?: (index + 2)}" + (nxt.name?.let { " · $it" } ?: "")
                     nxtLabel to { playEpisodeAt(index + 1, false) }
                 }
-                startPlay(ep.data, epLabel, chooseSource, next)
+                startPlay(ep.data, epLabel, chooseSource, next, season = ep.season, episode = ep.episode ?: (index + 1))
             }
 
             // Pick smart start target (resume last watched episode or next unwatched, identical to PC PlayQueue.startIndex)
@@ -309,8 +318,30 @@ fun TvDetailsScreen(
             val mainProgress = mainDataUrl?.let { TvStore.progressOf(loaded.apiName, it)?.takeIf { p -> p.positionSec > 15 && !p.finished } }
             val mainEpShort = if (mainEpIndex >= 0) "S${episodes[mainEpIndex].season ?: 1}·E${episodes[mainEpIndex].episode ?: (mainEpIndex + 1)}" else null
 
+            // Smart Source Picker prefetch on Details open (instant playback on click)
+            var prefetchedSources by remember(loaded, mainDataUrl) { mutableStateOf<Pair<List<PlayableLink>, List<ExternalSubtitle>>?>(null) }
+            LaunchedEffect(loaded, mainDataUrl) {
+                if (!TvStore.settings.sourcePreferences.prefetchOnDetailsOpen || loaded is LiveStreamLoadResponse || mainDataUrl == null) return@LaunchedEffect
+                val ep = episodes.getOrNull(mainEpIndex)
+                prefetchedSources = runCatching {
+                    TvLinkResolver.resolve(api, mainDataUrl, false, response = loaded, season = ep?.season, episode = ep?.episode)
+                }.getOrNull()
+            }
+
+            // HBO Max style details tabs (Aperçu, Épisodes, Saga, Similaires, Distribution, Sources)
+            var activeTab by remember(loaded) { mutableStateOf("overview") }
+            val tabItems = buildList {
+                add("overview" to "Aperçu")
+                if (episodes.isNotEmpty() || episodesByDub.size > 1) add("episodes" to "Épisodes")
+                if (enriched?.collection?.parts?.size?.let { it > 1 } == true) add("saga" to "Saga")
+                if (enriched?.similar?.isNotEmpty() == true) add("similar" to "Similaires")
+                if (enriched?.cast?.isNotEmpty() == true && TvStore.settings.showCast) add("cast" to "Distribution")
+                if (mainDataUrl != null) add("sources" to "Sources")
+            }
+            val effectiveTab = if (tabItems.any { it.first == activeTab }) activeTab else "overview"
+
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 48.dp)) {
-                // Hero Header (exact PC layout!)
+                // Hero Header (exact PC layout + HBO Max Ambient Glow!)
                 item(key = "header") {
                     Box(Modifier.fillMaxWidth()) {
                         val backdrop = loaded.backgroundPosterUrl ?: enriched?.background ?: loaded.posterUrl ?: route.fallbackPoster
@@ -321,6 +352,7 @@ fun TvDetailsScreen(
                             alignment = Alignment.TopCenter,
                             modifier = Modifier.fillMaxWidth().height(390.dp),
                         )
+                        TvAmbientGlowBox(loaded.name, Modifier.fillMaxWidth().height(390.dp))
                         Box(
                             Modifier.fillMaxWidth().height(390.dp).background(
                                 Brush.verticalGradient(listOf(CsColors.Background.copy(alpha = 0.50f), CsColors.Background)),
@@ -484,8 +516,22 @@ fun TvDetailsScreen(
                     }
                 }
 
+                // Details tabs row
+                if (tabItems.size > 1) {
+                    item(key = "details-tabs") {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 36.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            items(tabItems, key = { it.first }) { (id, label) ->
+                                TvFilterPill(label, selected = effectiveTab == id, onClick = { activeTab = id })
+                            }
+                        }
+                    }
+                }
+
                 // Seasons, VF/VOSTFR DubStatus, and Episodes list (PC parity)
-                if (episodes.isNotEmpty() || episodesByDub.size > 1) {
+                if ((episodes.isNotEmpty() || episodesByDub.size > 1) && (effectiveTab == "overview" || effectiveTab == "episodes")) {
                     item(key = "episodes-controls") {
                         Column(Modifier.padding(horizontal = 36.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             if (episodesByDub.size > 1) {
@@ -532,7 +578,7 @@ fun TvDetailsScreen(
 
                 // Cast & Crew row (PC parity)
                 val cast = enriched?.cast.orEmpty()
-                if (cast.isNotEmpty() && TvStore.settings.showCast) {
+                if (cast.isNotEmpty() && TvStore.settings.showCast && (effectiveTab == "overview" || effectiveTab == "cast")) {
                     item(key = "cast") {
                         Spacer(Modifier.height(20.dp))
                         MediaRow("Acteurs et distribution", spacing = 18.dp) {
@@ -567,9 +613,73 @@ fun TvDetailsScreen(
                     }
                 }
 
+                // Sagas / Franchise row (TMDB collections)
+                val collection = enriched?.collection
+                if (collection != null && collection.parts.size > 1 && (effectiveTab == "overview" || effectiveTab == "saga")) {
+                    item(key = "saga") {
+                        MediaRow("Dans la même saga · ${collection.name}") {
+                            items(collection.parts, key = { "saga:${it.title}|${it.year}" }) { part ->
+                                PosterCard(
+                                    title = part.title,
+                                    posterUrl = part.posterUrl,
+                                    badge = part.year?.toString(),
+                                    score = part.rating?.let { "%.1f".format(it).removeSuffix(",0").removeSuffix(".0") },
+                                ) { onSearchTitle(part.title) }
+                            }
+                        }
+                    }
+                }
+
+                // Direct Sources tab (clickable sources + TechBadges)
+                if (effectiveTab == "sources" && mainDataUrl != null) {
+                    item(key = "sources-tab") {
+                        val links = prefetchedSources?.first.orEmpty()
+                        val subs = prefetchedSources?.second.orEmpty()
+                        Column(Modifier.padding(horizontal = 36.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Sources agrégées (${links.size})", style = MaterialTheme.typography.titleLarge, color = Color.White)
+                            if (links.isEmpty()) {
+                                Text("Recherche des sources multi-fournisseurs (Plex, Jellyfin, Stremio, Nuvio, CloudStream)…", color = CsColors.TextMuted, fontSize = 13.sp)
+                            } else {
+                                links.forEachIndexed { idx, link ->
+                                    TvFocusBox(
+                                        onClick = {
+                                            TvStore.setPreferredSource(api.name, loaded.url, link.name)
+                                            TvStore.recordHistory(saved, mainEpShort, mainDataUrl)
+                                            onPlaySession(
+                                                PlaySession(
+                                                    title = loaded.name,
+                                                    subtitle = mainEpShort,
+                                                    apiName = api.name,
+                                                    itemUrl = loaded.url,
+                                                    posterUrl = loaded.posterUrl,
+                                                    type = loaded.type,
+                                                    episodeData = mainDataUrl,
+                                                    links = links,
+                                                    initialSourceIndex = idx,
+                                                    subtitles = subs,
+                                                    isLive = loaded is LiveStreamLoadResponse,
+                                                    resumeFromSec = mainProgress?.positionSec ?: 0.0,
+                                                ),
+                                            )
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        contentAlignment = Alignment.CenterStart,
+                                    ) {
+                                        Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            Icon(Icons.Default.PlayArrow, null, tint = CsColors.Primary, modifier = Modifier.size(20.dp))
+                                            Text(link.name, color = Color.White, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            TvTechBadgeRow(link.name)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Similar Titles row (PC parity!)
                 val similar = enriched?.similar.orEmpty()
-                if (similar.isNotEmpty()) {
+                if (similar.isNotEmpty() && (effectiveTab == "overview" || effectiveTab == "similar")) {
                     item(key = "similar") {
                         MediaRow("Similaires à « ${loaded.name} »") {
                             items(similar, key = { "${it.title}|${it.year}" }) { sim ->

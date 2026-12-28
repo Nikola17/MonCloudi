@@ -129,15 +129,23 @@ fun PosterCard(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsActiveAsState()
+    val popupInteraction = remember { MutableInteractionSource() }
+    val popupHovered by popupInteraction.collectIsActiveAsState()
     val settings = Store.settings
     val width = if (horizontal) posterWidth * 1.45f else posterWidth
     val shape = RoundedCornerShape(8.dp)
     var previewVisible by remember { mutableStateOf(false) }
-    LaunchedEffect(hovered, preview) {
-        if (hovered && preview) {
-            delay(1_200)
+    LaunchedEffect(hovered, popupHovered, preview) {
+        if (!preview) {
+            previewVisible = false
+        } else if (hovered) {
+            if (!previewVisible) delay(1_200)
             previewVisible = true
-        } else {
+        } else if (popupHovered) {
+            previewVisible = true
+        } else if (previewVisible) {
+            // Small grace period so the cursor can cross the gap from the poster into the popup button.
+            delay(240)
             previewVisible = false
         }
     }
@@ -236,6 +244,7 @@ fun PosterCard(
             Column(
                 Modifier
                     .width(300.dp)
+                    .hoverable(popupInteraction)
                     .clip(RoundedCornerShape(12.dp))
                     .background(CsColors.SurfaceHigh)
                     .border(1.dp, CsColors.Primary.copy(alpha = 0.4f), RoundedCornerShape(12.dp)),

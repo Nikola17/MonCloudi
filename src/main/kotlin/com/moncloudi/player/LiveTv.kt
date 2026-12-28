@@ -119,10 +119,15 @@ object LiveTv {
 
     /**
      * The programmes on now and next on the channel being played (mini-EPG), null when the
-     * channel or its guide is unknown. The guide must be loaded (see [startOverRequest]).
+     * channel or its guide is unknown. Loads the guide first when [loadGuideIfNeeded] is true
+     * so opening a live channel shows the mini-EPG immediately without visiting Guide TV first.
      */
-    suspend fun nowNext(request: PlayRequest): Pair<com.moncloudi.providers.Programme?, com.moncloudi.providers.Programme?>? {
+    suspend fun nowNext(
+        request: PlayRequest,
+        loadGuideIfNeeded: Boolean = false,
+    ): Pair<com.moncloudi.providers.Programme?, com.moncloudi.providers.Programme?>? {
         val provider = request.api as? IptvProvider ?: return null
+        if (loadGuideIfNeeded && !provider.guide.isLoaded) runCatching { provider.loadGuide() }
         val (epgId, _) = provider.channelIdentity(request.response.url) ?: return null
         if (epgId == null || !provider.guide.isLoaded) return null
         val now = System.currentTimeMillis()

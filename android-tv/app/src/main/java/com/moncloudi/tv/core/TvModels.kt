@@ -75,6 +75,37 @@ data class StremioAddonEntry(
     val fromAccount: Boolean = false,
 )
 
+enum class MediaServerKind { PLEX, JELLYFIN }
+
+data class MediaServerAccount(
+    val id: String = "",
+    val kind: MediaServerKind = MediaServerKind.PLEX,
+    val name: String = "",
+    val serverUrl: String = "",
+    val alternateUrls: List<String> = emptyList(),
+    val accessToken: String = "",
+    val userId: String = "",
+    val userName: String = "",
+    val clientId: String = "",
+    val enabled: Boolean = true,
+)
+
+data class NuvioRepoEntry(
+    val url: String = "",
+    val name: String = "",
+    val enabled: Boolean = true,
+)
+
+data class SourcePreferences(
+    val preferLocalServers: Boolean = true,
+    val preferredLanguages: List<String> = listOf("VF", "VFF", "MULTI", "VOSTFR"),
+    val excludeCamTs: Boolean = true,
+    val maxFileSizeGb: Double = 0.0,
+    val prefetchOnDetailsOpen: Boolean = true,
+)
+
+data class SkipSegment(val kind: String, val start: Double, val stop: Double)
+
 /** Mirror of Desktop Settings so Android TV matches PC 1:1. */
 data class TvSettings(
     val repositories: List<RepositoryEntry> = emptyList(),
@@ -82,20 +113,29 @@ data class TvSettings(
     val stremioAddons: List<StremioAddonEntry> = emptyList(),
     val stremioAccount: StremioAccount? = null,
     val iptvAccounts: List<IptvAccount> = emptyList(),
+    val mediaServerAccounts: List<MediaServerAccount> = emptyList(),
+    val nuvioRepos: List<NuvioRepoEntry> = emptyList(),
+    val disabledNuvioPlugins: List<String> = emptyList(),
     val homeProvider: String? = null,
     val autoUpdatePlugins: Boolean = true,
 
-    // Général
+    // Général & Pont PC LAN
     val language: String = "fr",
     val searchHistoryEnabled: Boolean = true,
     val checkAppUpdates: Boolean = true,
+    val companionHostUrl: String = "",
+    val companionToken: String = "",
 
     // Lecteur & Sous-titres (parité PC)
     val preferredQuality: Int? = null, // null = meilleure
+    val sourcePreferences: SourcePreferences = SourcePreferences(),
     val autoPlayBestSource: Boolean = true,
     val autoPlayNextEpisode: Boolean = true,
     val resumePlayback: Boolean = true,
     val playbackSpeed: Float = 1.0f,
+    val nightAudioMode: Boolean = false,
+    val autoFrameRate: Boolean = false,
+    val statsForNerds: Boolean = false,
     val audioLanguages: String = "fr,fre,fra,french",
     val subtitleLanguages: String = "fr,fre,fra,french",
     val subtitleSize: Int = 55, // 35..80 mapped onto ExoPlayer fractional text size
@@ -114,6 +154,8 @@ data class TvSettings(
     val primaryColor: Long = 0xFF3D50FA,
     val showHero: Boolean = true,
     val showCast: Boolean = true,
+    val ambientGlow: Boolean = true,
+    val showSourceSwitcher: Boolean = true,
 
     // Comptes & Sécurité
     val tmdbApiKey: String = "",
@@ -216,6 +258,7 @@ data class PlaySession(
     val onPrevChannel: (() -> Unit)? = null,
     val onNextChannel: (() -> Unit)? = null,
     val liveProgramLabel: String? = null,
+    val skipSegments: List<SkipSegment> = emptyList(),
 )
 
 data class ProfileStats(

@@ -19,6 +19,9 @@
     tab: 'home',
     stack: [],
     homeFilter: 'all',
+    activeHubId: null,
+    activeMoodId: null,
+    tonightCards: [],
     homeSections: [],
     homeLoading: false,
     homeLoadedFor: null,
@@ -34,6 +37,8 @@
     addonsTab: 'all',
     guideState: { accountId: null, channels: [], epg: {}, group: '', onlyFavs: false, loading: false },
     qrPollTimer: null,
+    plexPollTimer: null,
+    jfPollTimer: null,
     exitArmedUntil: 0,
     gateMandatory: false,
 
@@ -52,13 +57,55 @@
 
     bootstrapData: function () {
       var self = this;
+      var V4 = root.MonCloudiV4;
       var syncP = (Store.settings.stremioAccount && Store.settings.stremioAccount.authKey)
         ? Stremio.AccountClient.syncAccount(Store.settings.stremioAccount).catch(function () { return Stremio.Hub.syncFromStore(); })
         : Stremio.Hub.syncFromStore();
+      var nuvioP = (V4 && V4.NuvioHub) ? V4.NuvioHub.syncAll(Store.settings.nuvioRepos || []).catch(function () {}) : Promise.resolve();
+      var bridgeP = (V4 && V4.CompanionBridge) ? V4.CompanionBridge.loadProviders().catch(function () {}) : Promise.resolve();
 
-      syncP.then(function () {
+      Promise.all([syncP, nuvioP, bridgeP]).then(function () {
         self.loadHome(true);
+        self.loadTonightTv();
       });
+    },
+
+    loadTonightTv: function () {
+      var self = this;
+      var accounts = (Store.settings.iptvAccounts || []).filter(function (a) { return a.enabled !== false; });
+      if (!accounts.length) { this.tonightCards = []; return; }
+      var acc = accounts[0];
+      Iptv.IptvHub.loadAccount(acc, false).then(function (bundle) {
+        if (!bundle || !bundle.channels || !bundle.channels.length) return;
+        return Iptv.IptvHub.loadEpg(acc, bundle.epgUrl).then(function (epg) {
+          var now = Date.now();
+          var fmt = function (ms) {
+            var d = new Date(ms);
+            var p = function (n) { return n < 10 ? '0' + n : String(n); };
+            return p(d.getHours()) + ':' + p(d.getMinutes());
+          };
+          var out = [];
+          for (var i = 0; i < bundle.channels.length && out.length < 14; i++) {
+            var ch = bundle.channels[i];
+            var key = (ch.epgId || ch.name || '').toLowerCase();
+            var progs = (epg && epg[key]) || [];
+            var cur = null;
+            for (var j = 0; j < progs.length; j++) {
+              if (progs[j].start <= now && progs[j].stop > now) { cur = progs[j]; break; }
+            }
+            if (!cur) continue;
+            var dur = Math.max(1, cur.stop - cur.start);
+            out.push({
+              channel: ch,
+              programTitle: cur.title,
+              timeLabel: fmt(cur.start) + ' – ' + fmt(cur.stop),
+              progress: Math.max(0, Math.min(1, (now - cur.start) / dur))
+            });
+          }
+          self.tonightCards = out;
+          if (self.tab === 'home' && self.stack.length === 0 && out.length) self.render();
+        });
+      }).catch(function () {});
     },
 
     startHeroTimer: function () {
@@ -118,9 +165,11 @@
       var html = '<h2>Fournisseur</h2>' +
         providers.map(function (pr) {
           var isSel = selected && pr.key === selected.key;
+          var tagCls = pr.kind === 'iptv' ? 'tag-iptv' : (pr.kind === 'plex' ? 'tag-plex' : (pr.kind === 'jellyfin' ? 'tag-jf' : (pr.kind === 'bridge' ? 'tag-bridge' : 'tag-stremio')));
+          var tagLbl = pr.kind === 'iptv' ? 'IPTV' : (pr.kind === 'plex' ? 'Plex' : (pr.kind === 'jellyfin' ? 'Jellyfin' : (pr.kind === 'bridge' ? 'Pont PC' : 'Stremio')));
           return '<button class="focusable stream-item" style="' + (isSel ? 'border-color:var(--primary);background:var(--primary-soft);' : '') + '" data-pick-prov="' + esc(pr.key) + '">' +
             '<span style="font-weight:' + (isSel ? '700' : '500') + ';">' + esc(pr.name) + '</span>' +
-            '<span class="tag-pill ' + (pr.kind === 'iptv' ? 'tag-iptv' : 'tag-stremio') + '">' + (pr.kind === 'iptv' ? 'IPTV' : 'Stremio') + '</span>' +
+            '<span class="tag-pill ' + tagCls + '">' + tagLbl + '</span>' +
           '</button>';
         }).join('') +
         '<div style="text-align:right;margin-top:12px;"><button class="focusable btn-tonal btn-sm" data-modal-close="1">Fermer</button></div>';
@@ -146,6 +195,10 @@
 
     getHomeProviders: function () {
       var list = [];
+      (Store.settings.mediaServerAccounts || []).filter(function (a) { return a.enabled !== false && a.accessToken; }).forEach(function (ms) {
+        var k = ms.kind === 'JELLYFIN' ? 'jellyfin' : 'plex';
+        list.push({ key: k + ':' + ms.id, kind: k, name: (k === 'plex' ? 'Plex · ' : 'Jellyfin · ') + ms.name, account: ms });
+      });
       Stremio.Hub.addons.forEach(function (ad) {
         if (ad.catalogs.some(function (c) { return !c.requiresExtra; })) {
           list.push({ key: 'stremio:' + ad.key, kind: 'stremio', name: ad.name, addon: ad });
@@ -154,6 +207,12 @@
       (Store.settings.iptvAccounts || []).filter(function (a) { return a.enabled !== false; }).forEach(function (ip) {
         list.push({ key: 'iptv:' + ip.id, kind: 'iptv', name: ip.name, account: ip });
       });
+      var V4 = root.MonCloudiV4;
+      if (V4 && V4.CompanionBridge && Array.isArray(V4.CompanionBridge.providers)) {
+        V4.CompanionBridge.providers.forEach(function (bp) {
+          if (bp && bp.name) list.push({ key: 'bridge:' + bp.name, kind: 'bridge', name: 'Pont PC · ' + bp.name, bridgeName: bp.name });
+        });
+      }
       return list;
     },
 
@@ -167,6 +226,8 @@
 
     loadHome: function (force) {
       var self = this;
+      var V4 = root.MonCloudiV4;
+      var MS = root.MonCloudiMediaServers;
       var providers = this.getHomeProviders();
       var selected = this.getSelectedProvider(providers);
       if (!selected) {
@@ -180,9 +241,18 @@
 
       this.homeLoadedFor = selected.key;
       this.homeLoading = true;
-      this.homeSections = [];
       this.heroIndex = 0;
+      var cached = (V4 && V4.HomeCache) ? V4.HomeCache.read(selected.key) : null;
+      this.homeSections = cached || [];
       this.render();
+
+      var finish = function (secs) {
+        self.homeSections = secs || [];
+        self.homeLoading = false;
+        if (V4 && V4.HomeCache && self.homeSections.length) V4.HomeCache.write(selected.key, self.homeSections);
+        self.prefetchActiveHeroMeta();
+        self.render();
+      };
 
       if (selected.kind === 'stremio') {
         var ad = selected.addon;
@@ -191,21 +261,20 @@
           return Stremio.Hub.fetchCatalog(ad, cat).then(function (items) {
             return items.length ? { title: cat.name, type: cat.type, items: items, addon: ad, catalog: cat } : null;
           }).catch(function () { return null; });
-        })).then(function (secs) {
-          self.homeSections = secs.filter(Boolean);
-          self.homeLoading = false;
-          self.prefetchActiveHeroMeta();
-          self.render();
-        });
+        })).then(function (secs) { finish(secs.filter(Boolean)); });
+      } else if (selected.kind === 'plex' && MS) {
+        MS.PlexHub.loadHome(selected.account).then(finish).catch(function () { self.homeLoading = false; self.render(); });
+      } else if (selected.kind === 'jellyfin' && MS) {
+        MS.JellyfinHub.loadHome(selected.account).then(finish).catch(function () { self.homeLoading = false; self.render(); });
+      } else if (selected.kind === 'bridge' && V4) {
+        V4.CompanionBridge.loadHome(selected.bridgeName).then(finish).catch(function () { self.homeLoading = false; self.render(); });
       } else {
         Iptv.IptvHub.loadAccount(selected.account, force).then(function (bundle) {
           var secs = [];
           if (bundle.movies.length) secs.push({ title: 'Films · ' + selected.name, type: 'movie', items: bundle.movies.slice(0, 30) });
           if (bundle.series.length) secs.push({ title: 'Séries · ' + selected.name, type: 'series', items: bundle.series.slice(0, 30) });
           if (bundle.channels.length) secs.push({ title: 'TV en direct · ' + selected.name, type: 'live', items: bundle.channels.slice(0, 30) });
-          self.homeSections = secs;
-          self.homeLoading = false;
-          self.render();
+          finish(secs);
         }).catch(function () {
           self.homeLoading = false;
           self.render();
@@ -250,149 +319,244 @@
         });
         return;
       }
-      var route = { kind: 'details', item: item, meta: null, loading: true, selectedSeason: null };
+      var route = {
+        kind: 'details', item: item, meta: null, loading: true, selectedSeason: null,
+        activeTab: null, prefetchedSources: [], prefetchedSubs: [], prefetchedSkips: [], prefetchedFor: null, prefetching: false
+      };
       this.stack.push(route);
       this.render();
 
+      var onMetaReady = function (meta) {
+        route.meta = meta || { name: item.name, poster: item.posterUrl, background: item.backdropUrl, description: item.description || '' };
+        route.loading = false;
+        self.render();
+        var sp = Store.settings.sourcePreferences || {};
+        if (sp.prefetchOnDetailsOpen !== false) self.prefetchRouteSources(route);
+      };
+
+      var MS = root.MonCloudiMediaServers;
+      var V4 = root.MonCloudiV4;
+      if ((item.mediaKind === 'PLEX' || (item.url && item.url.indexOf('plex://') === 0)) && MS) {
+        var pAcc = (Store.settings.mediaServerAccounts || []).filter(function (a) { return a.id === item.accountId; })[0];
+        if (pAcc) {
+          MS.PlexHub.loadDetails(pAcc, item).then(onMetaReady).catch(function () { onMetaReady(null); });
+          return;
+        }
+      }
+      if ((item.mediaKind === 'JELLYFIN' || (item.url && item.url.indexOf('jellyfin://') === 0)) && MS) {
+        var jAcc = (Store.settings.mediaServerAccounts || []).filter(function (a) { return a.id === item.accountId; })[0];
+        if (jAcc) {
+          MS.JellyfinHub.loadDetails(jAcc, item).then(onMetaReady).catch(function () { onMetaReady(null); });
+          return;
+        }
+      }
+      if (item.bridgeProvider && V4 && V4.CompanionBridge) {
+        V4.CompanionBridge.loadDetails(item.bridgeProvider, item.url).then(onMetaReady).catch(function () { onMetaReady(null); });
+        return;
+      }
       if (item.url && item.url.indexOf('iptv://') === 0) {
         var acc = (Store.settings.iptvAccounts || []).filter(function (a) { return a.id === item.accountId; })[0];
         if (item.type === 'series' && acc && item.seriesId) {
           Iptv.IptvHub.loadSeriesEpisodes(acc, item.seriesId).then(function (data) {
-            route.meta = {
+            onMetaReady({
               name: (data.info && data.info.name) || item.name,
               description: (data.info && data.info.plot) || item.description || '',
               poster: (data.info && data.info.cover) || item.posterUrl,
               background: item.backdropUrl || item.posterUrl,
               videos: data.videos
-            };
-            route.loading = false;
-            self.render();
-          }).catch(function () { route.loading = false; self.render(); });
+            });
+          }).catch(function () { onMetaReady(null); });
         } else {
-          route.meta = { name: item.name, poster: item.posterUrl, background: item.backdropUrl, description: item.description || '' };
-          route.loading = false;
-          this.render();
+          onMetaReady({ name: item.name, poster: item.posterUrl, background: item.backdropUrl, description: item.description || '' });
         }
         return;
       }
 
-      Stremio.Hub.fetchMeta(item.addonKey, item.type || 'movie', item.id).then(function (meta) {
-        route.meta = meta || { name: item.name, poster: item.posterUrl, background: item.backdropUrl, description: item.description || '' };
-        route.loading = false;
-        self.render();
+      Stremio.Hub.fetchMeta(item.addonKey, item.type || 'movie', item.id).then(onMetaReady).catch(function () { onMetaReady(null); });
+    },
+
+    prefetchRouteSources: function (route) {
+      var self = this;
+      var item = route.item;
+      var meta = route.meta || {};
+      var firstEp = (meta.videos && meta.videos.length) ? meta.videos[0] : null;
+      var epData = firstEp ? (firstEp.id || firstEp.directStreamUrl) : (meta.directData || item.directStreamUrl || item.id);
+      var season = firstEp ? (firstEp.season || 1) : null;
+      var episode = firstEp ? (firstEp.episode || 1) : null;
+      route.prefetching = true;
+      route.prefetchedFor = epData;
+      this.resolveSuperAggregator(item, meta, epData, season, episode).then(function (bundle) {
+        route.prefetchedSources = bundle.streams;
+        route.prefetchedSubs = bundle.subtitles;
+        route.prefetchedSkips = bundle.skipSegments;
+        route.prefetching = false;
+        if (self.stack[self.stack.length - 1] === route) self.render();
       }).catch(function () {
-        route.loading = false;
-        self.render();
+        route.prefetching = false;
+        if (self.stack[self.stack.length - 1] === route) self.render();
       });
     },
 
-    playFromDetails: function (route, mode, episodeData, episodeLabel) {
+    resolveSuperAggregator: function (item, meta, episodeData, season, episode) {
+      var MS = root.MonCloudiMediaServers;
+      var V4 = root.MonCloudiV4;
+      var isSeries = item.type === 'series' || item.type === 'anime' || season != null;
+      var tasks = [];
+      var title = (meta && meta.name) || item.name;
+      var year = (meta && (meta.year || meta.releaseInfo)) ? parseInt(String(meta.year || meta.releaseInfo).slice(0, 4), 10) : (item.year || null);
+
+      var primaryAccountId = item.accountId || null;
+      if ((item.mediaKind === 'PLEX' || (item.url && item.url.indexOf('plex://') === 0)) && MS) {
+        var pAcc = (Store.settings.mediaServerAccounts || []).filter(function (a) { return a.id === item.accountId; })[0];
+        if (pAcc) tasks.push(MS.PlexHub.loadStreams(pAcc, episodeData || item.id));
+      } else if ((item.mediaKind === 'JELLYFIN' || (item.url && item.url.indexOf('jellyfin://') === 0)) && MS) {
+        var jAcc = (Store.settings.mediaServerAccounts || []).filter(function (a) { return a.id === item.accountId; })[0];
+        if (jAcc) tasks.push(MS.JellyfinHub.loadStreams(jAcc, episodeData || item.id));
+      } else if (item.bridgeProvider && V4 && V4.CompanionBridge) {
+        var bData = episodeData || (meta && meta.directData) || item.url;
+        tasks.push(V4.CompanionBridge.loadStreams(item.bridgeProvider, bData));
+      } else if (item.url && item.url.indexOf('iptv://') === 0) {
+        var u = episodeData && /^https?:/i.test(episodeData) ? episodeData : item.directStreamUrl;
+        if (u) tasks.push(Promise.resolve({ streams: [{ addonName: item.apiName, name: item.name, label: item.apiName + ' · ' + item.name, url: u, quality: 1080 }], subtitles: [], skipSegments: [] }));
+      } else {
+        var stType = item.type || 'movie';
+        var stId = episodeData || item.id;
+        tasks.push(
+          Promise.all([
+            Stremio.Hub.fetchAllStreams(stType, stId).catch(function () { return []; }),
+            Stremio.Hub.fetchAllSubtitles(stType, stId).catch(function () { return []; })
+          ]).then(function (r) { return { streams: r[0], subtitles: r[1], skipSegments: [] }; })
+        );
+      }
+
+      if (MS) {
+        (Store.settings.mediaServerAccounts || []).filter(function (a) { return a.enabled !== false && a.accessToken && a.id !== primaryAccountId; }).forEach(function (ms) {
+          if (ms.kind === 'PLEX') tasks.push(MS.PlexHub.findLinksFor(ms, title, year, isSeries, season, episode));
+          else if (ms.kind === 'JELLYFIN') tasks.push(MS.JellyfinHub.findLinksFor(ms, title, year, isSeries, season, episode));
+        });
+      }
+
+      if (V4 && V4.NuvioHub) {
+        tasks.push(V4.NuvioHub.resolveFor(item, season, episode).then(function (arr) { return { streams: arr, subtitles: [], skipSegments: [] }; }).catch(function () { return { streams: [], subtitles: [], skipSegments: [] }; }));
+      }
+
+      return Promise.all(tasks).then(function (bundles) {
+        var allStreams = [];
+        var allSubs = [];
+        var allSkips = [];
+        bundles.forEach(function (b) {
+          if (!b) return;
+          if (Array.isArray(b.streams)) allStreams = allStreams.concat(b.streams);
+          if (Array.isArray(b.subtitles)) allSubs = allSubs.concat(b.subtitles);
+          if (Array.isArray(b.skipSegments)) allSkips = allSkips.concat(b.skipSegments);
+        });
+        var sorted = (V4 && V4.SmartPicker)
+          ? V4.SmartPicker.sort(allStreams, Store.settings.sourcePreferences, Store.settings.preferredQuality)
+          : allStreams;
+        return { streams: sorted, subtitles: allSubs, skipSegments: allSkips };
+      });
+    },
+
+    playFromDetails: function (route, mode, episodeData, episodeLabel, forcedIdx) {
       var self = this;
       var item = route.item;
       var meta = route.meta || {};
 
-      // IPTV Direct movie/episode
-      if (item.url && item.url.indexOf('iptv://') === 0) {
-        var directUrl = item.directStreamUrl;
-        var nextEpFn = null;
-        if (meta.videos && meta.videos.length) {
-          var epIdx = 0;
-          if (episodeData) {
-            for (var i = 0; i < meta.videos.length; i++) {
-              if (meta.videos[i].id === episodeData || meta.videos[i].directStreamUrl === episodeData) { epIdx = i; break; }
-            }
-          }
-          var ep = meta.videos[epIdx];
-          directUrl = ep.directStreamUrl;
-          episodeData = ep.id;
-          episodeLabel = 'S' + ep.season + 'E' + ep.episode + ' · ' + ep.title;
-          if (epIdx + 1 < meta.videos.length) {
-            var nextEp = meta.videos[epIdx + 1];
-            nextEpFn = function () { self.playFromDetails(route, 'auto', nextEp.id, 'S' + nextEp.season + 'E' + nextEp.episode + ' · ' + nextEp.title); };
-          }
-        }
-        if (!directUrl) { this.toast('Aucun flux IPTV disponible.'); return; }
-        root.MonCloudiPlayer.open({
-          title: meta.name || item.name,
-          subtitle: episodeLabel || item.apiName,
-          item: item,
-          episodeData: episodeData || item.url,
-          isLive: false,
-          sources: [{ name: item.apiName, label: item.name, url: directUrl }],
-          onNextEpisode: nextEpFn
-        });
-        return;
-      }
-
-      // Stremio Streams resolution
-      var streamType = item.type || 'movie';
-      var streamId = episodeData || item.id;
+      var targetData = episodeData || (meta.directData || item.directStreamUrl || item.id);
+      var season = null;
+      var episode = null;
       var nextFn = null;
+
       if (meta.videos && meta.videos.length) {
-        var idx2 = 0;
+        var epIdx = 0;
         if (episodeData) {
           for (var j = 0; j < meta.videos.length; j++) {
-            if (meta.videos[j].id === episodeData) { idx2 = j; break; }
+            if (meta.videos[j].id === episodeData || meta.videos[j].directStreamUrl === episodeData) { epIdx = j; break; }
           }
-        } else {
-          streamId = meta.videos[0].id;
-          episodeLabel = 'S' + (meta.videos[0].season || 1) + 'E' + (meta.videos[0].episode || 1) + ' · ' + (meta.videos[0].title || meta.videos[0].name || '');
         }
-        if (idx2 + 1 < meta.videos.length) {
-          var nxt = meta.videos[idx2 + 1];
-          nextFn = function () { self.playFromDetails(route, 'auto', nxt.id, 'S' + (nxt.season || 1) + 'E' + (nxt.episode || 1) + ' · ' + (nxt.title || nxt.name || '')); };
+        var ep = meta.videos[epIdx];
+        targetData = ep.directStreamUrl || ep.id;
+        season = ep.season || 1;
+        episode = ep.episode || (epIdx + 1);
+        if (!episodeLabel) episodeLabel = 'S' + season + 'E' + episode + (ep.title || ep.name ? (' · ' + (ep.title || ep.name)) : '');
+        if (epIdx + 1 < meta.videos.length) {
+          var nxt = meta.videos[epIdx + 1];
+          nextFn = function () {
+            var nData = nxt.directStreamUrl || nxt.id;
+            var nLabel = 'S' + (nxt.season || 1) + 'E' + (nxt.episode || 1) + (nxt.title || nxt.name ? (' · ' + (nxt.title || nxt.name)) : '');
+            self.playFromDetails(route, 'auto', nData, nLabel);
+          };
         }
       }
 
-      this.toast('Recherche des sources Stremio…');
-      Promise.all([
-        Stremio.Hub.fetchAllStreams(streamType, streamId),
-        Stremio.Hub.fetchAllSubtitles(streamType, streamId)
-      ]).then(function (res) {
-        var streams = res[0];
-        var subs = res[1];
+      var openWith = function (bundle) {
+        var streams = bundle.streams || [];
+        var subs = bundle.subtitles || [];
+        var skips = bundle.skipSegments || [];
         if (!streams.length) {
-          self.toast('Aucune source trouvée dans vos addons Stremio.');
+          self.toast('Aucune source trouvée dans vos addons et serveurs.');
+          return;
+        }
+        if (typeof forcedIdx === 'number' && streams[forcedIdx] && streams[forcedIdx].url) {
+          root.MonCloudiPlayer.open({
+            title: meta.name || item.name,
+            subtitle: episodeLabel || item.apiName,
+            item: item,
+            episodeData: targetData,
+            isLive: false,
+            sources: streams,
+            initialSourceIndex: forcedIdx,
+            subtitles: subs,
+            skipSegments: skips,
+            onNextEpisode: nextFn
+          });
           return;
         }
         var playable = streams.filter(function (s) { return !!s.url; });
         if (mode === 'pick' || !Store.settings.autoPlayBestSource || playable.length === 0) {
-          self.openSourcesModal(meta.name || item.name, episodeLabel, item, streamId, streams, subs, nextFn);
+          self.openSourcesModal(meta.name || item.name, episodeLabel, item, targetData, streams, subs, nextFn, skips);
         } else {
-          // Pick preferred quality if set
-          var pref = Store.settings.preferredQuality;
           var bestIdx = 0;
-          if (pref) {
-            for (var k = 0; k < streams.length; k++) {
-              if (streams[k].url && streams[k].quality > 0 && streams[k].quality <= pref) { bestIdx = k; break; }
-            }
+          for (var k = 0; k < streams.length; k++) {
+            if (streams[k].url) { bestIdx = k; break; }
           }
           root.MonCloudiPlayer.open({
             title: meta.name || item.name,
             subtitle: episodeLabel || item.apiName,
             item: item,
-            episodeData: streamId,
+            episodeData: targetData,
             isLive: false,
             sources: streams,
             initialSourceIndex: bestIdx,
             subtitles: subs,
+            skipSegments: skips,
             onNextEpisode: nextFn
           });
         }
-      });
+      };
+
+      if (route.prefetchedSources && route.prefetchedSources.length && route.prefetchedFor === targetData) {
+        openWith({ streams: route.prefetchedSources, subtitles: route.prefetchedSubs || [], skipSegments: route.prefetchedSkips || [] });
+        return;
+      }
+
+      this.toast('Agrégation des sources (Plex, Jellyfin, Stremio, Nuvio)…');
+      this.resolveSuperAggregator(item, meta, targetData, season, episode).then(openWith);
     },
 
-    openSourcesModal: function (title, subtitle, item, episodeData, streams, subs, onNext) {
+    openSourcesModal: function (title, subtitle, item, episodeData, streams, subs, onNext, skipSegments) {
       var self = this;
+      var V4 = root.MonCloudiV4;
       var html = '<h2>Sources · ' + esc(title) + '</h2>' +
         (subtitle ? '<p class="muted" style="margin-bottom:14px;">' + esc(subtitle) + '</p>' : '') +
         streams.map(function (st, idx) {
-          var badges = (st.badges || []).map(function (b) { return '<span class="tag-pill ' + b.cls + '">' + esc(b.label) + '</span>'; }).join('');
+          var rawBadges = (st.badges && st.badges.length) ? st.badges : (V4 ? V4.SmartPicker.extractTechBadges(st.label || st.name || '') : []);
+          var badges = rawBadges.map(function (b) { return '<span class="tag-pill ' + b.cls + '">' + esc(b.label) + '</span>'; }).join('');
           var warn = st.isTorrentOnly ? '<span class="tag-pill tag-warn">Torrent P2P (Debrid requis sur TV Samsung)</span>' : '';
           return '<button class="focusable stream-item' + (st.isTorrentOnly ? ' disabled-stream' : '') + '" data-pick-stream="' + idx + '">' +
             '<div style="flex:1;min-width:0;padding-right:10px;">' +
-              '<div style="font-weight:600;font-size:15px;">' + esc(st.addonName) + badges + warn + '</div>' +
-              '<div class="muted" style="font-size:13px;margin-top:4px;white-space:pre-line;">' + esc(st.description || st.name) + '</div>' +
+              '<div style="font-weight:600;font-size:15px;">' + esc(st.addonName || st.name) + badges + warn + '</div>' +
+              '<div class="muted" style="font-size:13px;margin-top:4px;white-space:pre-line;">' + esc(st.description || st.label || st.name) + '</div>' +
             '</div>' +
             '<span>' + (st.url ? '▶' : '⚠') + '</span>' +
           '</button>';
@@ -405,7 +569,7 @@
           btns[i].onclick = function () {
             var idx = parseInt(this.getAttribute('data-pick-stream'), 10);
             if (!streams[idx] || !streams[idx].url) {
-              self.toast('Ce lien est un torrent P2P brut : configurez un addon HTTPS/Debrid sur votre compte Stremio.');
+              self.toast('Ce lien est un torrent P2P brut : utilisez le Pont PC ou un addon HTTPS/Debrid.');
               return;
             }
             self.closeModal();
@@ -418,6 +582,7 @@
               sources: streams,
               initialSourceIndex: idx,
               subtitles: subs,
+              skipSegments: skipSegments || [],
               onNextEpisode: onNext
             });
           };
@@ -476,6 +641,211 @@
 
     stopQrPoll: function () {
       if (this.qrPollTimer) { clearInterval(this.qrPollTimer); this.qrPollTimer = null; }
+      if (this.plexPollTimer) { clearInterval(this.plexPollTimer); this.plexPollTimer = null; }
+      if (this.jfPollTimer) { clearInterval(this.jfPollTimer); this.jfPollTimer = null; }
+    },
+
+    openPlexQrModal: function () {
+      var self = this;
+      var MS = root.MonCloudiMediaServers;
+      if (!MS) return;
+      this.stopQrPoll();
+      var clientId = 'mc-tizen-' + Date.now().toString(36);
+      this.openModal('<h2>Connecter un serveur Plex</h2><div style="text-align:center;padding:24px 0;"><div class="spinner" style="margin:0 auto 14px auto;"></div><p class="muted">Génération du code PIN sur plex.tv…</p></div><div style="text-align:right;"><button class="focusable btn-tonal btn-sm" data-modal-close="1">Annuler</button></div>');
+
+      MS.PlexClient.createPin(clientId).then(function (pin) {
+        var qrSvg = root.MonCloudiQR.renderSvg(pin.link, 220);
+        self.openModal(
+          '<h2>Connecter un serveur Plex</h2><div style="text-align:center;">' +
+            '<p class="muted" style="font-size:14px;margin-bottom:8px;">Scannez ce QR code ou ouvrez <strong style="color:#FBBF24;">plex.tv/link</strong> et entrez ce code :</p>' +
+            '<div class="qr-code-box">' + qrSvg + '</div><br/>' +
+            '<div class="link-code-big">' + esc(pin.code) + '</div>' +
+            '<p id="plex-st" class="muted" style="font-size:13px;margin-top:8px;">● En attente de validation…</p>' +
+          '</div><div style="text-align:right;margin-top:14px;"><button class="focusable btn-tonal btn-sm" data-modal-close="1">Fermer</button></div>'
+        );
+        var tries = 0;
+        self.plexPollTimer = setInterval(function () {
+          if (++tries > 75) { self.stopQrPoll(); return; }
+          MS.PlexClient.pollPin(clientId, pin.id).then(function (token) {
+            if (!token) return;
+            self.stopQrPoll();
+            var st = document.getElementById('plex-st');
+            if (st) st.textContent = '✓ Connecté ! Découverte de vos serveurs Plex…';
+            return Promise.all([
+              MS.PlexClient.listServers(token, clientId),
+              MS.PlexClient.fetchUserName(token, clientId)
+            ]).then(function (res) {
+              var servers = res[0] || [];
+              var userName = res[1] || '';
+              if (!servers.length) { self.closeModal(); self.toast('Aucun serveur Plex actif trouvé sur ce compte.'); return; }
+              var saveServer = function (srv) {
+                var acc = {
+                  id: 'plex_' + Date.now().toString(36),
+                  kind: 'PLEX',
+                  name: srv.name,
+                  serverUrl: srv.url,
+                  alternateUrls: srv.alternateUrls || [],
+                  accessToken: token,
+                  userId: '',
+                  userName: userName,
+                  clientId: clientId,
+                  enabled: true
+                };
+                Store.updateSettings({ mediaServerAccounts: (Store.settings.mediaServerAccounts || []).concat([acc]) });
+                self.closeModal();
+                self.toast('Serveur Plex « ' + srv.name + ' » connecté !');
+                self.loadHome(true);
+                self.render();
+              };
+              if (servers.length === 1) { saveServer(servers[0]); return; }
+              var pickHtml = '<h2>Choisir un serveur Plex</h2>' +
+                servers.map(function (s, idx) {
+                  return '<button class="focusable stream-item" data-pick-plex="' + idx + '"><span>' + esc(s.name) + ' <small class="muted">(' + esc(s.url) + ')</small></span><span>' + (s.local ? 'LAN' : 'Distant') + '</span></button>';
+                }).join('');
+              self.openModal(pickHtml, function (m) {
+                forEachNode(m.querySelectorAll('[data-pick-plex]'), function (b) {
+                  b.onclick = function () { saveServer(servers[parseInt(this.getAttribute('data-pick-plex'), 10)]); };
+                });
+              });
+            });
+          }).catch(function () {});
+        }, 4000);
+      }).catch(function (e) {
+        self.openModal('<h2>Connexion Plex</h2><p style="color:var(--error);margin:14px 0;">' + esc(e.message) + '</p><div style="text-align:right;"><button class="focusable btn-tonal btn-sm" data-modal-close="1">Fermer</button></div>');
+      });
+    },
+
+    openJellyfinModal: function () {
+      var self = this;
+      var MS = root.MonCloudiMediaServers;
+      if (!MS) return;
+      var clientId = 'mc-tizen-' + Date.now().toString(36);
+      var html = '<h2>Connecter Jellyfin / Emby</h2>' +
+        '<input id="jf-url" class="tv-input focusable" style="width:100%;margin-bottom:10px;" placeholder="http://192.168.1.10:8096"/>' +
+        '<div style="display:flex;margin-bottom:10px;">' +
+          '<input id="jf-user" class="tv-input focusable" style="margin-right:10px;" placeholder="Utilisateur (ou utilisez Quick Connect)"/>' +
+          '<input id="jf-pass" class="tv-input focusable" type="password" placeholder="Mot de passe"/>' +
+        '</div>' +
+        '<div id="jf-qc-box" style="text-align:center;"></div>' +
+        '<p id="jf-err" style="color:var(--error);font-size:13px;min-height:18px;"></p>' +
+        '<div class="row-gap" style="justify-content:flex-end;margin-top:8px;">' +
+          '<button class="focusable btn-tonal btn-sm" data-modal-close="1">Annuler</button>' +
+          '<button id="jf-qc" class="focusable btn-tonal btn-sm">⚡ Quick Connect</button>' +
+          '<button id="jf-go" class="focusable btn-primary btn-sm">Connexion</button>' +
+        '</div>';
+      this.openModal(html, function (m) {
+        var saveAuth = function (url, auth) {
+          var acc = {
+            id: 'jf_' + Date.now().toString(36),
+            kind: 'JELLYFIN',
+            name: auth.serverName || 'Jellyfin',
+            serverUrl: url.replace(/\/+$/, ''),
+            alternateUrls: [],
+            accessToken: auth.token,
+            userId: auth.userId,
+            userName: auth.userName || '',
+            clientId: clientId,
+            enabled: true
+          };
+          Store.updateSettings({ mediaServerAccounts: (Store.settings.mediaServerAccounts || []).concat([acc]) });
+          self.closeModal();
+          self.toast('Serveur Jellyfin « ' + acc.name + ' » connecté !');
+          self.loadHome(true);
+          self.render();
+        };
+        m.querySelector('#jf-go').onclick = function () {
+          var url = m.querySelector('#jf-url').value.trim();
+          var user = m.querySelector('#jf-user').value.trim();
+          var pass = m.querySelector('#jf-pass').value;
+          if (!url || !user) return;
+          m.querySelector('#jf-err').textContent = '';
+          MS.JellyfinClient.authenticate(url, clientId, user, pass).then(function (auth) {
+            saveAuth(url, auth);
+          }).catch(function (e) { m.querySelector('#jf-err').textContent = e.message; });
+        };
+        m.querySelector('#jf-qc').onclick = function () {
+          var url = m.querySelector('#jf-url').value.trim();
+          if (!url) { m.querySelector('#jf-err').textContent = 'Entrez d’abord l’adresse de votre serveur Jellyfin.'; return; }
+          m.querySelector('#jf-err').textContent = '';
+          MS.JellyfinClient.quickConnectInitiate(url, clientId).then(function (qc) {
+            m.querySelector('#jf-qc-box').innerHTML = '<div class="link-code-big">' + esc(qc.code) + '</div><p class="muted" style="font-size:13px;">Entrez ce code dans Jellyfin → Profil → Quick Connect</p>';
+            self.stopQrPoll();
+            var tries = 0;
+            self.jfPollTimer = setInterval(function () {
+              if (++tries > 75) { self.stopQrPoll(); return; }
+              MS.JellyfinClient.pollQuickConnect(url, clientId, qc.secret).then(function (auth) {
+                if (!auth) return;
+                self.stopQrPoll();
+                saveAuth(url, auth);
+              }).catch(function () {});
+            }, 3000);
+          }).catch(function (e) { m.querySelector('#jf-err').textContent = e.message; });
+        };
+      });
+    },
+
+    openNuvioRepoModal: function () {
+      var self = this;
+      var V4 = root.MonCloudiV4;
+      var html = '<h2>Ajouter un dépôt Nuvio JS</h2>' +
+        '<p class="muted" style="font-size:13px;margin-bottom:12px;">URL du manifest.json Nuvio (exécuté nativement dans le moteur V8 de votre TV Samsung).</p>' +
+        '<input id="nv-url" class="tv-input focusable" style="width:100%;margin-bottom:10px;" placeholder="https://…/manifest.json"/>' +
+        '<p id="nv-err" style="color:var(--error);font-size:13px;min-height:18px;"></p>' +
+        '<div class="row-gap" style="justify-content:flex-end;">' +
+          '<button class="focusable btn-tonal btn-sm" data-modal-close="1">Annuler</button>' +
+          '<button id="nv-add" class="focusable btn-primary btn-sm">Installer le dépôt</button>' +
+        '</div>';
+      this.openModal(html, function (m) {
+        m.querySelector('#nv-add').onclick = function () {
+          var raw = m.querySelector('#nv-url').value.trim();
+          if (!raw || !V4) return;
+          var btn = this;
+          btn.textContent = 'Téléchargement…';
+          V4.NuvioHub.fetchRepo(raw).then(function (plugins) {
+            var norm = V4.NuvioHub.normalize(raw);
+            var next = (Store.settings.nuvioRepos || []).filter(function (r) { return V4.NuvioHub.normalize(r.url) !== norm; });
+            next.push({ url: norm, name: norm.replace(/^https?:\/\//i, '').split('/')[0], enabled: true });
+            Store.updateSettings({ nuvioRepos: next });
+            self.closeModal();
+            self.toast('Dépôt Nuvio ajouté : ' + plugins.length + ' plugin(s) JS prêt(s)');
+            self.render();
+          }).catch(function (e) {
+            m.querySelector('#nv-err').textContent = e.message;
+            btn.textContent = 'Installer le dépôt';
+          });
+        };
+      });
+    },
+
+    openPcBridgeModal: function () {
+      var self = this;
+      var V4 = root.MonCloudiV4;
+      var html = '<h2>Pont PC & Synchronisation LAN</h2>' +
+        '<p class="muted" style="font-size:13px;margin-bottom:12px;">Sur MonCloudi PC, ouvrez Paramètres → Télécommande / Pont PC pour voir l’adresse IP et le jeton d’appairage.</p>' +
+        '<input id="pc-host" class="tv-input focusable" style="width:100%;margin-bottom:10px;" placeholder="http://192.168.1.10:8787" value="' + esc(Store.settings.companionHostUrl || '') + '"/>' +
+        '<input id="pc-tok" class="tv-input focusable" style="width:100%;margin-bottom:10px;" placeholder="Jeton d’appairage (Token)" value="' + esc(Store.settings.companionToken || '') + '"/>' +
+        '<p id="pc-err" style="color:var(--error);font-size:13px;min-height:18px;"></p>' +
+        '<div class="row-gap" style="justify-content:flex-end;">' +
+          '<button class="focusable btn-tonal btn-sm" data-modal-close="1">Annuler</button>' +
+          '<button id="pc-sync" class="focusable btn-primary btn-sm">Synchroniser tout en 1 clic</button>' +
+        '</div>';
+      this.openModal(html, function (m) {
+        m.querySelector('#pc-sync').onclick = function () {
+          var host = m.querySelector('#pc-host').value.trim();
+          var tok = m.querySelector('#pc-tok').value.trim();
+          var btn = this;
+          btn.textContent = 'Synchronisation…';
+          m.querySelector('#pc-err').textContent = '';
+          V4.CompanionBridge.syncFromPc(host, tok).then(function (msg) {
+            self.closeModal();
+            self.toast(msg);
+            self.bootstrapData();
+          }).catch(function (e) {
+            m.querySelector('#pc-err').textContent = e.message;
+            btn.textContent = 'Synchroniser tout en 1 clic';
+          });
+        };
+      });
     },
 
     openStremioEmailModal: function () {
@@ -772,8 +1142,21 @@
       Store.addSearchHistory(q);
       this.searching = true;
       this.render();
-      Stremio.Hub.searchAll(q).then(function (items) {
-        // Also search loaded IPTV VOD/Live
+      var MS = root.MonCloudiMediaServers;
+      var V4 = root.MonCloudiV4;
+      var jobs = [Stremio.Hub.searchAll(q).catch(function () { return []; })];
+      if (MS) {
+        (Store.settings.mediaServerAccounts || []).filter(function (a) { return a.enabled !== false && a.accessToken; }).forEach(function (ms) {
+          jobs.push(ms.kind === 'PLEX' ? MS.PlexHub.search(ms, q) : MS.JellyfinHub.search(ms, q));
+        });
+      }
+      if (V4 && V4.CompanionBridge && Array.isArray(V4.CompanionBridge.providers)) {
+        V4.CompanionBridge.providers.slice(0, 6).forEach(function (bp) {
+          jobs.push(V4.CompanionBridge.search(bp.name, q));
+        });
+      }
+      Promise.all(jobs).then(function (nested) {
+        var items = nested.reduce(function (acc, a) { return acc.concat(a || []); }, []);
         var low = q.toLowerCase();
         Object.keys(Iptv.IptvHub.cache).forEach(function (k) {
           var b = Iptv.IptvHub.cache[k];
@@ -907,10 +1290,51 @@
       forEachNode(rootEl.querySelectorAll('[data-home-filter]'), function (el) {
         el.onclick = function () { self.homeFilter = this.getAttribute('data-home-filter'); self.heroIndex = 0; self.render(); };
       });
+      forEachNode(rootEl.querySelectorAll('[data-hub-id]'), function (el) {
+        el.onclick = function () {
+          var hid = this.getAttribute('data-hub-id');
+          var V4 = root.MonCloudiV4;
+          var hub = V4 ? V4.HUBS.filter(function (h) { return h.id === hid; })[0] : null;
+          if (!hub) return;
+          if (self.activeHubId === hid) { self.activeHubId = null; self.render(); return; }
+          if (hub.providerKind) {
+            var provs = self.getHomeProviders();
+            var match = provs.filter(function (p) {
+              return hub.providerKind === 'server' ? (p.kind === 'plex' || p.kind === 'jellyfin') : (p.kind === 'iptv');
+            })[0];
+            if (match) {
+              Store.updateSettings({ homeProvider: match.key });
+              self.activeHubId = null;
+              self.homeFilter = 'all';
+              self.loadHome(true);
+            } else {
+              self.toast(hub.providerKind === 'server' ? 'Aucun serveur Plex/Jellyfin configuré' : 'Aucun compte IPTV configuré');
+            }
+            return;
+          }
+          if (hub.filter) {
+            self.homeFilter = hub.filter;
+            self.activeHubId = hid;
+          } else {
+            self.homeFilter = 'all';
+            self.activeHubId = hid;
+          }
+          self.render();
+        };
+      });
+      forEachNode(rootEl.querySelectorAll('[data-mood-id]'), function (el) {
+        el.onclick = function () {
+          var mid = this.getAttribute('data-mood-id');
+          self.activeMoodId = self.activeMoodId === mid ? null : mid;
+          self.render();
+        };
+      });
       forEachNode(rootEl.querySelectorAll('[data-switch-provider]'), function (el) {
         el.onclick = function () {
           Store.updateSettings({ homeProvider: this.getAttribute('data-switch-provider') });
           self.homeFilter = 'all';
+          self.activeHubId = null;
+          self.activeMoodId = null;
           self.loadHome(true);
         };
       });
@@ -954,6 +1378,15 @@
 
       // Details bindings
       if (topRoute && topRoute.kind === 'details') {
+        forEachNode(rootEl.querySelectorAll('[data-details-tab]'), function (el) {
+          el.onclick = function () { topRoute.activeTab = this.getAttribute('data-details-tab'); self.render(); };
+        });
+        forEachNode(rootEl.querySelectorAll('[data-play-prefetched-source]'), function (el) {
+          el.onclick = function () {
+            var idx = parseInt(this.getAttribute('data-play-prefetched-source'), 10);
+            self.playFromDetails(topRoute, 'auto', topRoute.prefetchedFor, null, idx);
+          };
+        });
         forEachNode(rootEl.querySelectorAll('[data-details-play]'), function (el) {
           el.onclick = function () { self.playFromDetails(topRoute, this.getAttribute('data-details-play')); };
         });
@@ -1055,6 +1488,58 @@
           var patch = {};
           patch[k] = !Store.settings[k];
           Store.updateSettings(patch);
+          self.render();
+        };
+      });
+      forEachNode(rootEl.querySelectorAll('[data-toggle-sp]'), function (el) {
+        el.onclick = function () {
+          var k = this.getAttribute('data-toggle-sp');
+          var nextSp = Object.assign({}, Store.settings.sourcePreferences || {});
+          nextSp[k] = nextSp[k] === false;
+          Store.updateSettings({ sourcePreferences: nextSp });
+          self.render();
+        };
+      });
+      forEachNode(rootEl.querySelectorAll('[data-sp-maxsize]'), function (el) {
+        el.onclick = function () {
+          var nextSp = Object.assign({}, Store.settings.sourcePreferences || {}, { maxFileSizeGb: parseFloat(this.getAttribute('data-sp-maxsize')) || 0 });
+          Store.updateSettings({ sourcePreferences: nextSp });
+          self.render();
+        };
+      });
+
+      // Media Servers & Nuvio addon item actions
+      forEachNode(rootEl.querySelectorAll('[data-ms-toggle]'), function (el) {
+        el.onclick = function () {
+          var id = this.getAttribute('data-ms-toggle');
+          var list = (Store.settings.mediaServerAccounts || []).map(function (a) { return a.id === id ? Object.assign({}, a, { enabled: a.enabled === false }) : a; });
+          Store.updateSettings({ mediaServerAccounts: list });
+          self.loadHome(true);
+          self.render();
+        };
+      });
+      forEachNode(rootEl.querySelectorAll('[data-ms-del]'), function (el) {
+        el.onclick = function () {
+          var id = this.getAttribute('data-ms-del');
+          Store.updateSettings({ mediaServerAccounts: (Store.settings.mediaServerAccounts || []).filter(function (a) { return a.id !== id; }) });
+          self.loadHome(true);
+          self.render();
+        };
+      });
+      forEachNode(rootEl.querySelectorAll('[data-nuvio-toggle]'), function (el) {
+        el.onclick = function () {
+          var idx = parseInt(this.getAttribute('data-nuvio-toggle'), 10);
+          var list = (Store.settings.nuvioRepos || []).map(function (r, i) { return i === idx ? Object.assign({}, r, { enabled: r.enabled === false }) : r; });
+          Store.updateSettings({ nuvioRepos: list });
+          if (root.MonCloudiV4) root.MonCloudiV4.NuvioHub.syncAll(list).then(function () { self.render(); });
+          else self.render();
+        };
+      });
+      forEachNode(rootEl.querySelectorAll('[data-nuvio-del]'), function (el) {
+        el.onclick = function () {
+          var idx = parseInt(this.getAttribute('data-nuvio-del'), 10);
+          var list = (Store.settings.nuvioRepos || []).filter(function (_, i) { return i !== idx; });
+          Store.updateSettings({ nuvioRepos: list });
           self.render();
         };
       });
@@ -1184,14 +1669,30 @@
             );
           } else if (act === 'add-stremio-manual') self.openManualStremioModal();
           else if (act === 'add-iptv') self.openIptvModal(null);
+          else if (act === 'add-plex-qr') self.openPlexQrModal();
+          else if (act === 'add-jellyfin') self.openJellyfinModal();
+          else if (act === 'add-nuvio-repo') self.openNuvioRepoModal();
+          else if (act === 'open-pc-bridge') self.openPcBridgeModal();
+          else if (act === 'reset-home-filters') { self.activeHubId = null; self.activeMoodId = null; self.homeFilter = 'all'; self.render(); }
+          else if (act === 'surprise-me') {
+            var pool = [];
+            (self.homeSections || []).forEach(function (s) {
+              (s.items || []).forEach(function (it) { if (it.type !== 'live') pool.push(it); });
+            });
+            if (pool.length) self.openItem(pool[Math.floor(Math.random() * pool.length)]);
+            else self.toast('Aucun titre dans le catalogue actuel');
+          }
           else if (act === 'sync-all-addons') {
             self.toast('Synchronisation de tous vos addons…');
             var p = (Store.settings.stremioAccount && Store.settings.stremioAccount.authKey)
               ? Stremio.AccountClient.syncAccount(Store.settings.stremioAccount)
               : Stremio.Hub.syncFromStore();
-            p.then(function () {
+            var nvP = root.MonCloudiV4 ? root.MonCloudiV4.NuvioHub.syncAll(Store.settings.nuvioRepos || []) : Promise.resolve();
+            var brP = root.MonCloudiV4 ? root.MonCloudiV4.CompanionBridge.loadProviders() : Promise.resolve();
+            Promise.all([p, nvP, brP]).then(function () {
               Iptv.IptvHub.clearCache();
               self.loadHome(true);
+              self.loadTonightTv();
               self.toast('Tous vos addons sont synchronisés !');
               self.render();
             }).catch(function (e) { self.toast('Erreur : ' + e.message); });

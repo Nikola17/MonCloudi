@@ -3,6 +3,10 @@ package com.moncloudi.providers
 import com.moncloudi.core.Logger
 import com.moncloudi.core.mapper
 import com.lagradost.cloudstream3.app
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 
@@ -19,8 +23,13 @@ object PlexClient {
     /** Code de liaison en attente d'être validé par l'utilisateur sur plex.tv/link. */
     data class Pin(val id: String, val code: String)
 
-    /** Serveur Plex du compte ; [url] est la meilleure URI de connexion trouvée. */
-    data class Server(val name: String, val url: String, val local: Boolean)
+    /** Serveur Plex du compte ; [url] est la meilleure URI joignable et [alternateUrls] les replis (distant, relais). */
+    data class Server(
+        val name: String,
+        val url: String,
+        val local: Boolean,
+        val alternateUrls: List<String> = emptyList(),
+    )
 
     /** En-têtes plex.tv : MonCloudi s'identifie, le jeton s'ajoute lorsqu'on le connaît. */
     private fun tvHeaders(clientId: String, token: String? = null): Map<String, String> = buildMap {
@@ -81,10 +90,11 @@ object PlexClient {
     }
 
     /**
-     * Serveurs Plex du compte. Pour chacun, la meilleure URI parmi celles annoncées :
-     * locale d'abord, puis sans relais, puis https préféré à http à égalité.
+     * Serveurs Plex du compte. Pour chacun, teste rapidement (1,5 s) les connexions annoncées
+     * (locale d'abord, puis directe HTTPS, puis relais) pour élire la meilleure URI réellement
+     * joignable et conserver toutes les autres en repli ([Server.alternateUrls]).
      */
-    suspend fun servers(token: String, clientId: String): List<Server> {
+    suspend fun servers(token: String, clientId: String): List<Server> = coroutineScope {
         val response = try {
             app.get(
                 "$TV_BASE/resources?includeHttps=1&includeRelay=1",
@@ -102,26 +112,36 @@ object PlexClient {
         }
         val root = runCatching { mapper.readTree(response.text) }.getOrNull()
             ?: throw IllegalStateException("Réponse illisible de plex.tv.")
-        // La réponse est un tableau JSON à la racine ; certaines réponses l'enveloppent dans "items".
         val items = if (root.isArray) root.toList() else root.get("items").items()
-        return items.mapNotNull { item ->
-            // "provides" liste les rôles de l'appareil ("server", "player"…) séparés par des virgules.
+        val headers = tvHeaders(clientId, token)
+        items.mapNotNull { item ->
             if (item.str("provides")?.contains("server") != true) return@mapNotNull null
             val name = item.str("name") ?: return@mapNotNull null
-            val best = item.get("connections").items().mapNotNull { c ->
-                val uri = c.str("uri")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val ordered = item.get("connections").items().mapNotNull { c ->
+                val uri = c.str("uri")?.takeIf { it.isNotBlank() }?.trimEnd('/') ?: return@mapNotNull null
                 Connection(
                     uri = uri,
                     local = c.path("local").asBoolean(false),
                     relay = c.path("relay").asBoolean(false),
                     https = uri.startsWith("https://", ignoreCase = true),
                 )
-            }.sortedWith(
+            }.distinctBy { it.uri }.sortedWith(
                 compareByDescending<Connection> { it.local }
                     .thenBy { it.relay }
                     .thenByDescending { it.https },
-            ).firstOrNull() ?: return@mapNotNull null
-            Server(name = name, url = best.uri.trimEnd('/'), local = best.local)
+            )
+            if (ordered.isEmpty()) return@mapNotNull null
+            val probed = ordered.map { conn ->
+                async {
+                    val reachable = withTimeoutOrNull(1_800) {
+                        runCatching { app.get("${conn.uri}/identity", headers = headers, timeout = 2, cacheTime = 0).code in 200..499 }.getOrDefault(false)
+                    } == true
+                    conn to reachable
+                }
+            }.awaitAll()
+            val best = probed.firstOrNull { it.second }?.first ?: ordered.first()
+            val alternates = ordered.map { it.uri }.filter { it != best.uri }
+            Server(name = name, url = best.uri, local = best.local, alternateUrls = alternates)
         }
     }
 

@@ -1,13 +1,22 @@
 package com.moncloudi.player
 
 import com.moncloudi.core.Logger
+import com.moncloudi.plugins.PluginManager
+import com.moncloudi.providers.Cinemeta
+import com.moncloudi.providers.JellyfinProvider
+import com.moncloudi.providers.NuvioProvider
+import com.moncloudi.providers.PlexProvider
+import com.moncloudi.providers.StremioProvider
 import com.lagradost.cloudstream3.SubtitleFile
+import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.CopyOnWriteArrayList
 
 /** Fetches the sources (and subtitles) of a movie or episode from its extension. */
@@ -22,6 +31,8 @@ object LinkResolver {
     private const val CACHE_TTL_MS = 10 * 60 * 1000L
 
     fun found(data: String): List<ExtractorLink> = found[data].orEmpty()
+
+    private fun cacheKey(request: PlayRequest): String = "${request.api.name}|${request.playable.data}"
 
     /** Streams sources and subtitles as the extractors find them, without duplicates. */
     suspend fun load(
@@ -45,19 +56,81 @@ object LinkResolver {
             onLink(com.lagradost.cloudstream3.utils.newExtractorLink(request.api.name, "Torrent", torrent, type))
             return@withContext true
         }
-        // The page's own provider and the Nuvio plugins (super-aggregator) answer concurrently;
-        // both feed the same deduplicated bucket. Nuvio is a no-op when no repo is configured.
+        // True Super-Aggregator: main provider + Plex/Jellyfin local servers + Stremio + Nuvio
+        // all answer concurrently into the same deduplicated bucket (non-live titles only).
         coroutineScope {
-            val main = async { request.api.loadLinks(data, false, onSubtitle, onLink) }
-            val nuvio = async {
-                runCatching {
-                    com.moncloudi.providers.NuvioProvider.loadLinks(
-                        request.response, request.playable.data, request.playable.season, request.playable.episode,
-                        request.isLive, onLink,
-                    )
-                }.onFailure { Logger.error("Nuvio", it) }.getOrDefault(false)
+            val jobs = mutableListOf(
+                async { request.api.loadLinks(data, false, onSubtitle, onLink) },
+            )
+            if (!request.isLive) {
+                val isSeries = request.playable.season != null || request.playable.episode != null ||
+                    request.response.type in setOf(TvType.TvSeries, TvType.Anime, TvType.Cartoon, TvType.AsianDrama, TvType.OVA)
+                val otherProviders = PluginManager.providers.filter { it.name != request.api.name }
+
+                // 1. Nuvio JS scrapers
+                jobs += async {
+                    runCatching {
+                        NuvioProvider.loadLinks(
+                            request.response, request.playable.data, request.playable.season, request.playable.episode,
+                            false, onLink,
+                        )
+                    }.onFailure { Logger.error("Nuvio", it) }.getOrDefault(false)
+                }
+
+                // 2. Local Plex & Jellyfin servers (+100 SmartPicker local server priority)
+                otherProviders.filterIsInstance<PlexProvider>().forEach { plex ->
+                    jobs += async {
+                        withTimeoutOrNull(4_000) {
+                            runCatching {
+                                plex.findLinksFor(
+                                    request.response.name, request.response.year, isSeries,
+                                    request.playable.season, request.playable.episode, onSubtitle, onLink,
+                                )
+                            }.getOrDefault(false)
+                        } == true
+                    }
+                }
+                otherProviders.filterIsInstance<JellyfinProvider>().forEach { jf ->
+                    jobs += async {
+                        withTimeoutOrNull(4_000) {
+                            runCatching {
+                                jf.findLinksFor(
+                                    request.response.name, request.response.year, isSeries,
+                                    request.playable.season, request.playable.episode, onSubtitle, onLink,
+                                )
+                            }.getOrDefault(false)
+                        } == true
+                    }
+                }
+
+                // 3. Stremio stream addons (when title was opened from CloudStream / Plex / Jellyfin / IPTV VOD)
+                if (request.api !is StremioProvider) {
+                    val stremio = otherProviders.filterIsInstance<StremioProvider>().firstOrNull()
+                    if (stremio != null) {
+                        val stremioType = if (isSeries) "series" else "movie"
+                        if (stremio.canStream(stremioType)) {
+                            jobs += async {
+                                withTimeoutOrNull(6_000) {
+                                    runCatching {
+                                        val imdb = NuvioProvider.extractImdbId(request.response.url, data)
+                                            ?: Cinemeta.imdbId(request.response)
+                                            ?: return@runCatching false
+                                        val stremioData = if (isSeries) {
+                                            val s = request.playable.season ?: return@runCatching false
+                                            val e = request.playable.episode ?: return@runCatching false
+                                            "series|$imdb:$s:$e"
+                                        } else {
+                                            "movie|$imdb"
+                                        }
+                                        stremio.loadLinks(stremioData, false, onSubtitle, onLink)
+                                    }.getOrDefault(false)
+                                } == true
+                            }
+                        }
+                    }
+                }
             }
-            main.await() || nuvio.await()
+            jobs.awaitAll().any { it }
         }
     }
 
@@ -66,9 +139,10 @@ object LinkResolver {
      * or 1.5–3.5 s once playable sources have arrived (45 s max if none arrived yet).
      */
     suspend fun resolve(request: PlayRequest, force: Boolean = false): Resolved = coroutineScope {
+        val key = cacheKey(request)
         // A details page prefetches the sources; the Play click reuses them while fresh (10 min).
         if (!force) {
-            cache[request.playable.data]?.let { (at, resolved) ->
+            cache[key]?.let { (at, resolved) ->
                 if (System.currentTimeMillis() - at < CACHE_TTL_MS) return@coroutineScope resolved
             }
         }
@@ -111,7 +185,7 @@ object LinkResolver {
         if (!job.isActive) delay(150) else job.cancel()
         val resolved = Resolved(links.toList(), subtitles.toList(), error)
         if (resolved.error == null && resolved.links.isNotEmpty()) {
-            cache[request.playable.data] = System.currentTimeMillis() to resolved
+            cache[key] = System.currentTimeMillis() to resolved
         }
         resolved
     }

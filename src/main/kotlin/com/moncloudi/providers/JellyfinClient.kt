@@ -3,25 +3,71 @@ package com.moncloudi.providers
 import com.moncloudi.core.Logger
 import com.moncloudi.core.mapper
 import com.lagradost.cloudstream3.app
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.net.URLEncoder
 
 /**
- * Minimal Jellyfin/Emby API client for the settings screen: validates a server URL and logs a
- * user in with username/password. The access token is never logged, and no request URL carries
- * it here (authentication goes through the Authorization header only).
+ * Jellyfin/Emby API client for the settings screen: LAN UDP auto-discovery (port 7359),
+ * passwordless Quick Connect, and username/password login. Tokens travel only in headers and
+ * are never logged.
  */
 object JellyfinClient {
 
     /** Successful login, ready to fill a [com.moncloudi.core.MediaServerAccount]. */
     data class Auth(val token: String, val userId: String, val userName: String, val serverName: String)
 
+    /** A Jellyfin server discovered on the local network via UDP broadcast (port 7359). */
+    data class DiscoveredServer(val name: String, val address: String, val id: String = "")
+
+    /** Pending Quick Connect code (shown to the user while polling). */
+    data class QuickConnectSession(val code: String, val secret: String)
+
     /** Normalizes a typed URL: trims spaces and removes the trailing slash. */
     private fun normalize(serverUrl: String): String = serverUrl.trim().trimEnd('/')
 
     /** Client identification header, without token (login) — the provider adds the token itself. */
     private fun authHeader(clientId: String): String =
-        "MediaBrowser Client=\"MonCloudi\", Device=\"PC\", DeviceId=\"$clientId\", Version=\"4.0.0\""
+        "MediaBrowser Client=\"MonCloudi\", Device=\"PC\", DeviceId=\"$clientId\", Version=\"4.6.0\""
+
+    /**
+     * Broadcasts "Who is JellyfinServer?" on UDP port 7359 to auto-discover Jellyfin servers on LAN.
+     * Best-effort: returns empty list if broadcast is unavailable or no server answers.
+     */
+    suspend fun discoverLanServers(timeoutMs: Int = 1_500): List<DiscoveredServer> = withContext(Dispatchers.IO) {
+        val found = LinkedHashMap<String, DiscoveredServer>()
+        runCatching {
+            DatagramSocket().use { socket ->
+                socket.broadcast = true
+                socket.soTimeout = 400
+                val payload = "Who is JellyfinServer?".toByteArray(Charsets.UTF_8)
+                val target = InetAddress.getByName("255.255.255.255")
+                socket.send(DatagramPacket(payload, payload.size, target, 7359))
+                val deadline = System.currentTimeMillis() + timeoutMs
+                val buffer = ByteArray(2048)
+                while (System.currentTimeMillis() < deadline) {
+                    val packet = DatagramPacket(buffer, buffer.size)
+                    try {
+                        socket.receive(packet)
+                        val text = String(packet.data, 0, packet.length, Charsets.UTF_8)
+                        val node = runCatching { mapper.readTree(text) }.getOrNull() ?: continue
+                        val address = node.str("Address")?.trimEnd('/') ?: continue
+                        val name = node.str("Name") ?: address
+                        val id = node.str("Id") ?: address
+                        found[address] = DiscoveredServer(name = name, address = address, id = id)
+                    } catch (_: java.net.SocketTimeoutException) {
+                        // Keep listening until deadline.
+                    }
+                }
+            }
+        }
+        found.values.toList()
+    }
 
     /**
      * Public server name at the given address, or null when unreachable: used to validate the
@@ -32,6 +78,54 @@ object JellyfinClient {
         if (response.code !in 200..299) return@runCatching null
         mapper.readTree(response.text).str("ServerName")
     }.onFailure { Logger.info("Jellyfin : serveur injoignable (${it.message})") }.getOrNull()
+
+    /** Initiates Jellyfin Quick Connect (returns 6-character code + secret). */
+    suspend fun quickConnectInitiate(serverUrl: String, clientId: String): QuickConnectSession {
+        val server = normalize(serverUrl)
+        require(server.isNotEmpty()) { "Adresse du serveur vide." }
+        val response = try {
+            app.post(
+                "$server/QuickConnect/Initiate",
+                requestBody = "{}".toRequestBody("application/json".toMediaType()),
+                headers = mapOf("Authorization" to authHeader(clientId)),
+                timeout = 15,
+            )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            error("Serveur Jellyfin injoignable : vérifiez son adresse.")
+        }
+        if (response.code == 401 || response.code == 404) {
+            error("Quick Connect n'est pas activé sur ce serveur Jellyfin (activez-le dans Tableau de bord → Général).")
+        }
+        if (response.code !in 200..299) error("Quick Connect refusé par le serveur (HTTP ${response.code}).")
+        val root = runCatching { mapper.readTree(response.text) }.getOrNull() ?: error("Réponse Quick Connect illisible.")
+        val code = root.str("Code") ?: error("Code Quick Connect absent.")
+        val secret = root.str("Secret") ?: error("Secret Quick Connect absent.")
+        return QuickConnectSession(code = code, secret = secret)
+    }
+
+    /** Polls Quick Connect once; returns Auth as soon as the user approved the code, else null. */
+    suspend fun pollQuickConnect(serverUrl: String, clientId: String, secret: String): Auth? {
+        val server = normalize(serverUrl)
+        val encoded = URLEncoder.encode(secret, Charsets.UTF_8)
+        val check = runCatching {
+            app.get("$server/QuickConnect/Connect?secret=$encoded", headers = mapOf("Authorization" to authHeader(clientId)), timeout = 10, cacheTime = 0)
+        }.getOrNull() ?: return null
+        if (check.code !in 200..299) return null
+        val node = runCatching { mapper.readTree(check.text) }.getOrNull() ?: return null
+        if (!node.path("Authenticated").asBoolean(false)) return null
+
+        val body = mapper.writeValueAsString(mapOf("Secret" to secret)).toRequestBody("application/json".toMediaType())
+        val authRes = app.post(
+            "$server/Users/AuthenticateWithQuickConnect",
+            requestBody = body,
+            headers = mapOf("Authorization" to authHeader(clientId)),
+            timeout = 15,
+        )
+        if (authRes.code !in 200..299) error("Authentification Quick Connect refusée (HTTP ${authRes.code}).")
+        return parseAuth(server, mapper.readTree(authRes.text), fallbackUser = "")
+    }
 
     /**
      * Logs in against /Users/AuthenticateByName and returns the token and user details.
@@ -62,11 +156,18 @@ object JellyfinClient {
         } catch (e: Throwable) {
             error("Réponse illisible du serveur Jellyfin.")
         }
+        return parseAuth(server, root, fallbackUser = username)
+    }
+
+    private suspend fun parseAuth(server: String, root: com.fasterxml.jackson.databind.JsonNode, fallbackUser: String): Auth {
+        val realName = serverName(server)?.takeIf { it.isNotBlank() }
+            ?: runCatching { java.net.URI(server).host }.getOrNull()?.takeIf { it.isNotBlank() }
+            ?: "Jellyfin"
         return Auth(
             token = root.str("AccessToken") ?: error("Le serveur n'a pas retourné de token d'accès."),
             userId = root.get("User").str("Id") ?: error("Le serveur n'a pas retourné l'identifiant utilisateur."),
-            userName = root.get("User").str("Name") ?: username,
-            serverName = root.str("ServerId") ?: "",
+            userName = root.get("User").str("Name") ?: fallbackUser,
+            serverName = realName,
         )
     }
 }

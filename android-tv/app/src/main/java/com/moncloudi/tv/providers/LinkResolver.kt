@@ -1,31 +1,50 @@
 package com.moncloudi.tv.providers
 
 import com.lagradost.cloudstream3.APIHolder
+import com.lagradost.cloudstream3.LoadResponse
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.moncloudi.tv.core.ExternalSubtitle
+import com.moncloudi.tv.core.MediaServerKind
 import com.moncloudi.tv.core.PlayableLink
+import com.moncloudi.tv.core.SkipSegment
 import com.moncloudi.tv.core.TvLogger
 import com.moncloudi.tv.core.TvStore
 import com.moncloudi.tv.plugins.TvPluginManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 
 object BuiltinProviders {
     private val mutex = Mutex()
     private val managed = mutableListOf<MainAPI>()
 
     suspend fun reload() = mutex.withLock {
+        val s = TvStore.settings
         val next = mutableListOf<MainAPI>()
-        for (acc in TvStore.settings.iptvAccounts.filter { it.enabled && it.url.isNotBlank() }) {
+        for (acc in s.iptvAccounts.filter { it.enabled && it.url.isNotBlank() }) {
             next += IptvProvider(acc)
         }
         next += StremioHub.syncFromStore()
+        for (acc in s.mediaServerAccounts.filter { it.enabled && it.serverUrl.isNotBlank() }) {
+            val prov: MainAPI = when (acc.kind) {
+                MediaServerKind.PLEX -> TvPlexProvider(acc).also { runCatching { it.prepare() } }
+                MediaServerKind.JELLYFIN -> TvJellyfinProvider(acc).also { runCatching { it.prepare() } }
+            }
+            next += prov
+        }
+        runCatching { TvNuvioRepository.sync(s.nuvioRepos) }
+        if (s.companionHostUrl.isNotBlank() && s.companionToken.isNotBlank()) {
+            next += TvCompanionClient.listBridgeProviders(s.companionHostUrl, s.companionToken)
+        }
 
         synchronized(APIHolder.allProviders) {
             APIHolder.allProviders.removeAll(managed.toSet())
@@ -37,54 +56,101 @@ object BuiltinProviders {
     }
 }
 
+/** True Super-Aggregator + 10-min prefetch cache + SmartPicker scoring for Android TV. */
 object TvLinkResolver {
-    private const val RESOLVE_TIMEOUT_MS = 60_000L
+    private const val RESOLVE_TIMEOUT_MS = 45_000L
+    private const val CACHE_TTL_MS = 10 * 60 * 1000L
+    private val cache = ConcurrentHashMap<String, Pair<Long, Pair<List<PlayableLink>, List<ExternalSubtitle>>>>()
 
-    suspend fun resolve(api: MainAPI, data: String, isLive: Boolean = false): Pair<List<PlayableLink>, List<ExternalSubtitle>> =
-        withContext(Dispatchers.IO) {
-            val links = Collections.synchronizedList(mutableListOf<PlayableLink>())
-            val subs = Collections.synchronizedList(mutableListOf<ExternalSubtitle>())
-            val completed = runCatching {
-                withTimeoutOrNull(RESOLVE_TIMEOUT_MS) {
-                    api.loadLinks(
-                        data = data,
-                        isCasting = false,
-                        subtitleCallback = { sub ->
-                            if (sub.url.startsWith("http")) {
-                                subs += ExternalSubtitle(label = sub.lang, url = sub.url, lang = sub.lang)
-                            }
-                        },
-                        callback = { link ->
-                            if (link.url.startsWith("http")) {
-                                val mime = when (link.type) {
-                                    ExtractorLinkType.M3U8 -> "application/x-mpegURL"
-                                    ExtractorLinkType.DASH -> "application/dash+xml"
-                                    else -> null
-                                }
-                                links += PlayableLink(
-                                    name = listOf(link.source, link.name).filter { it.isNotBlank() }.distinct().joinToString(" · "),
-                                    url = link.url,
-                                    quality = link.quality,
-                                    headers = link.headers,
-                                    referer = link.referer,
-                                    isLive = isLive,
-                                    mimeType = mime,
-                                )
-                            }
-                        },
-                    )
-                }
-            }.getOrNull()
-            if (completed == null) {
-                TvLogger.error("Résolution liens ${api.name} : timeout ${RESOLVE_TIMEOUT_MS} ms ou erreur")
+    suspend fun resolve(
+        api: MainAPI,
+        data: String,
+        isLive: Boolean = false,
+        response: LoadResponse? = null,
+        season: Int? = null,
+        episode: Int? = null,
+        force: Boolean = false,
+    ): Pair<List<PlayableLink>, List<ExternalSubtitle>> = withContext(Dispatchers.IO) {
+        val key = "${api.name}|$data"
+        if (!force && !isLive) {
+            cache[key]?.let { (at, cached) ->
+                if (System.currentTimeMillis() - at < CACHE_TTL_MS) return@withContext cached
             }
-
-            val pref = TvStore.settings.preferredQuality
-            val sorted = links.distinctBy { it.url }.sortedWith(
-                compareByDescending<PlayableLink> {
-                    if (pref != null && it.quality > 0 && it.quality <= pref) 1 else 0
-                }.thenByDescending { it.quality },
-            )
-            sorted to subs.distinctBy { it.url }
         }
+        val links = Collections.synchronizedList(mutableListOf<PlayableLink>())
+        val subs = Collections.synchronizedList(mutableListOf<ExternalSubtitle>())
+
+        val subCb: (com.lagradost.cloudstream3.SubtitleFile) -> Unit = { sub ->
+            if (sub.url.startsWith("http")) subs += ExternalSubtitle(label = sub.lang, url = sub.url, lang = sub.lang)
+        }
+        val linkCb: (com.lagradost.cloudstream3.utils.ExtractorLink) -> Unit = { link ->
+            if (link.url.startsWith("http")) {
+                val mime = when (link.type) {
+                    ExtractorLinkType.M3U8 -> "application/x-mpegURL"
+                    ExtractorLinkType.DASH -> "application/dash+xml"
+                    else -> null
+                }
+                links += PlayableLink(
+                    name = listOf(link.source, link.name).filter { it.isNotBlank() }.distinct().joinToString(" · "),
+                    url = link.url,
+                    quality = link.quality,
+                    headers = link.headers,
+                    referer = link.referer,
+                    isLive = isLive,
+                    mimeType = mime,
+                )
+            }
+        }
+
+        coroutineScope {
+            val jobs = mutableListOf<kotlinx.coroutines.Deferred<Any?>>()
+            jobs.add(async {
+                runCatching {
+                    withTimeoutOrNull(RESOLVE_TIMEOUT_MS) { api.loadLinks(data, false, subCb, linkCb) }
+                }.onFailure { TvLogger.error("Résolution liens ${api.name}", it) }
+            })
+            if (!isLive && response != null) {
+                val isSeries = season != null || episode != null ||
+                    response.type in setOf(TvType.TvSeries, TvType.Anime, TvType.Cartoon, TvType.AsianDrama, TvType.OVA)
+                val others = TvPluginManager.providers.filter { it.name != api.name }
+
+                // 1. Nuvio JS scrapers (native Android V8 WebView)
+                jobs.add(async {
+                    runCatching { links += TvNuvioEngine.resolveFor(response, data, season, episode, false) }
+                })
+                // 2. Local Plex & Jellyfin servers (+100 SmartPicker priority)
+                others.filterIsInstance<TvPlexProvider>().forEach { plex ->
+                    jobs.add(async {
+                        withTimeoutOrNull(4_000) {
+                            runCatching { plex.findLinksFor(response.name, response.year, isSeries, season, episode, subCb, linkCb) }
+                        }
+                    })
+                }
+                others.filterIsInstance<TvJellyfinProvider>().forEach { jf ->
+                    jobs.add(async {
+                        withTimeoutOrNull(4_000) {
+                            runCatching { jf.findLinksFor(response.name, response.year, isSeries, season, episode, subCb, linkCb) }
+                        }
+                    })
+                }
+            }
+            jobs.awaitAll()
+        }
+
+        val sorted = TvSmartPicker.sort(links)
+        val result = sorted to subs.distinctBy { it.url }
+        if (!isLive && result.first.isNotEmpty()) {
+            cache[key] = System.currentTimeMillis() to result
+        }
+        result
+    }
+
+    /** Universal Skip Intro / Credits segments (Plex markers, Jellyfin MediaSegments/IntroSkipper). */
+    suspend fun skipSegmentsFor(api: MainAPI, data: String): List<SkipSegment> = withContext(Dispatchers.IO) {
+        when (api) {
+            is TvPlexProvider -> if (data.startsWith("plex|")) api.skipSegments(data.removePrefix("plex|")) else emptyList()
+            is TvJellyfinProvider -> if (data.startsWith("jf|")) api.skipSegments(data.removePrefix("jf|")) else emptyList()
+            else -> emptyList()
+        }
+    }
 }

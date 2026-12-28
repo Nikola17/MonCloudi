@@ -227,11 +227,12 @@ fun HomeScreen() {
     // Discovery filters (phase 3): one-click mood pills and "Univers & Studios" hubs.
     var mood by remember { mutableStateOf<String?>(null) }
     var hub by remember { mutableStateOf<Hubs.Hub?>(null) }
-    val hubKeyword = hub?.keyword?.lowercase()
-    val visible = ordered.filter { matches(it.second, tab) }.map { (index, section) ->
+    val activeHub = hub
+    val tabOrdered = ordered.filter { matches(it.second, tab) }
+    val visible = tabOrdered.map { (index, section) ->
         val filtered = section.list.filter { item ->
             Moods.matches(mood, item.name, item.yearOrNull(), item.score?.toDouble(10)?.takeIf { it > 0 }) &&
-                (hubKeyword == null || item.name.lowercase().contains(hubKeyword))
+                (activeHub == null || activeHub.matchesItem(item.name, section.name))
         }
         index to HomePageList(section.name, filtered, section.isHorizontalImages)
     }.filter { it.second.list.isNotEmpty() }
@@ -263,14 +264,20 @@ fun HomeScreen() {
         Store.updateSettings { it.copy(homeProvider = api.name) }
         HomeState.tab = HomeTab.All
     }
-    /** A "Univers & Studios" hub: switch provider/tab, or filter the rows by title keyword. */
-    val onHub: (Hubs.Hub?) -> Unit = { selected ->
-        hub = selected
-        when (selected?.providerKind) {
-            "server" -> providers.firstOrNull { it.name.startsWith("Plex") || it.name.startsWith("Jellyfin") }?.let(switchSource)
-            "iptv" -> providers.firstOrNull { it.name.startsWith("IPTV") }?.let(switchSource)
+    /** A "Univers & Studios" hub: switch provider/tab, or filter rows + offer cross-addon studio search. */
+    val onHub: (Hubs.Hub?) -> Unit = { chosen ->
+        hub = chosen
+        when (chosen?.providerKind) {
+            "server" -> {
+                val target = providers.firstOrNull { it is com.moncloudi.providers.PlexProvider || it is com.moncloudi.providers.JellyfinProvider }
+                if (target != null) switchSource(target) else nav.toast("Aucun serveur Plex ou Jellyfin connecté (Paramètres → Comptes IPTV & Serveurs)")
+            }
+            "iptv" -> {
+                val target = providers.firstOrNull { it is com.moncloudi.providers.IptvProvider }
+                if (target != null) switchSource(target) else nav.toast("Aucun compte IPTV connecté")
+            }
         }
-        selected?.tab?.let { HomeState.tab = it }
+        chosen?.tab?.let { HomeState.tab = it }
     }
     val showTopMovies = !isLiveOnly && (tab == HomeTab.All || tab == HomeTab.Movies) && topRecentMovies.isNotEmpty()
     val showTopSeries = !isLiveOnly && (tab == HomeTab.All || tab == HomeTab.Series) && topRecentSeries.isNotEmpty()
@@ -301,7 +308,8 @@ fun HomeScreen() {
                 ) { Text("Quitter le mode cinéma (Échap)", color = Color.White.copy(alpha = 0.7f)) }
             }
             else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 120.dp)) {
-                val featured = visible.firstOrNull { !it.second.isHorizontalImages }?.second?.list?.take(6).orEmpty()
+                val featured = (visible.firstOrNull { !it.second.isHorizontalImages } ?: tabOrdered.firstOrNull { !it.second.isHorizontalImages })
+                    ?.second?.list?.take(6).orEmpty()
                 item(key = "hero") {
                     if (Store.settings.showHero && featured.isNotEmpty()) {
                         Box {
@@ -312,12 +320,45 @@ fun HomeScreen() {
                         HomeTabs(tabs, tab, Modifier.padding(start = HomeInset, top = 30.dp, bottom = 24.dp), onGuide = guide) { HomeState.tab = it }
                     }
                 }
-                // Order of the home: hubs, new episodes, "Continuer à regarder", "Ce soir à la TV",
-                // the two Top 10, then the only two recommendation rows, then the addon's own sections.
-                // (The provider switcher bar was removed: switching stays available through the
-                // floating filter button and the settings.)
+                if (Store.settings.showSourceSwitcher && providers.size > 1) {
+                    item(key = "source-switcher") {
+                        androidx.compose.foundation.lazy.LazyRow(
+                            Modifier.padding(horizontal = HomeInset, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            items(providers.size, key = { providers[it].name }) { i ->
+                                val p = providers[i]
+                                FilterChip(p.name == selected.name, { switchSource(p) }, { Text(p.name) })
+                            }
+                        }
+                    }
+                }
                 item(key = "hubs") { HubsBar(hub?.id, onHub) }
                 item(key = "moods") { MoodPills(mood) { mood = it } }
+                if ((activeHub?.keyword != null || mood != null) && visible.isEmpty() && tab != HomeTab.Calendar) {
+                    item(key = "empty-filter") {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = HomeInset, vertical = 14.dp)
+                                .clip(RoundedCornerShape(12.dp)).background(CsColors.Surface).padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text(
+                                "Aucun titre sur cette page d'accueil ne correspond au filtre actif.",
+                                color = CsColors.TextMuted,
+                                modifier = Modifier.weight(1f),
+                            )
+                            activeHub?.keyword?.let { kw ->
+                                FilledTonalButton(onClick = {
+                                    SearchState.query = activeHub.label
+                                    SearchState.pendingSearch = true
+                                    nav.select(Tab.Search)
+                                }) { Text("Rechercher « ${activeHub.label} » partout") }
+                            }
+                            TextButton(onClick = { hub = null; mood = null }) { Text("Réinitialiser") }
+                        }
+                    }
+                }
                 if (tab == HomeTab.All) {
                     item(key = "new-episodes") { NewEpisodesRow() }
                     item(key = "continue") { ContinueWatchingRow(continueWatching) }

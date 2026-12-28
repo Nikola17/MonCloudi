@@ -1,14 +1,14 @@
 /* MonCloudi Samsung TizenOS — Pixel-Perfect 1:1 Desktop PC Design System (Theme.kt + App.kt + HomeDesign.kt + Components.kt) */
 
-@font-face { font-family: 'Outfit'; src: url('../fonts/Outfit-Medium.ttf') format('truetype'); font-weight: 500; font-style: normal; }
-@font-face { font-family: 'Outfit'; src: url('../fonts/Outfit-SemiBold.ttf') format('truetype'); font-weight: 600; font-style: normal; }
-@font-face { font-family: 'Outfit'; src: url('../fonts/Outfit-Bold.ttf') format('truetype'); font-weight: 700; font-style: normal; }
-@font-face { font-family: 'Outfit'; src: url('../fonts/Outfit-ExtraBold.ttf') format('truetype'); font-weight: 800; font-style: normal; }
+@font-face { font-family: 'Outfit'; src: url('../fonts/Outfit-Medium.ttf') format('truetype'); font-weight: 500; font-style: normal; font-display: swap; }
+@font-face { font-family: 'Outfit'; src: url('../fonts/Outfit-SemiBold.ttf') format('truetype'); font-weight: 600; font-style: normal; font-display: swap; }
+@font-face { font-family: 'Outfit'; src: url('../fonts/Outfit-Bold.ttf') format('truetype'); font-weight: 700; font-style: normal; font-display: swap; }
+@font-face { font-family: 'Outfit'; src: url('../fonts/Outfit-ExtraBold.ttf') format('truetype'); font-weight: 800; font-style: normal; font-display: swap; }
 
-@font-face { font-family: 'Inter'; src: url('../fonts/Inter-Regular.ttf') format('truetype'); font-weight: 400; font-style: normal; }
-@font-face { font-family: 'Inter'; src: url('../fonts/Inter-Medium.ttf') format('truetype'); font-weight: 500; font-style: normal; }
-@font-face { font-family: 'Inter'; src: url('../fonts/Inter-SemiBold.ttf') format('truetype'); font-weight: 600; font-style: normal; }
-@font-face { font-family: 'Inter'; src: url('../fonts/Inter-Bold.ttf') format('truetype'); font-weight: 700; font-style: normal; }
+@font-face { font-family: 'Inter'; src: url('../fonts/Inter-Regular.ttf') format('truetype'); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: 'Inter'; src: url('../fonts/Inter-Medium.ttf') format('truetype'); font-weight: 500; font-style: normal; font-display: swap; }
+@font-face { font-family: 'Inter'; src: url('../fonts/Inter-SemiBold.ttf') format('truetype'); font-weight: 600; font-style: normal; font-display: swap; }
+@font-face { font-family: 'Inter'; src: url('../fonts/Inter-Bold.ttf') format('truetype'); font-weight: 700; font-style: normal; font-display: swap; }
 
 :root {
   --bg: #000000;
@@ -1249,3 +1249,131 @@ button.focusable:not(.card):not(.cw-card):focus,
 /* Toast */
 .toast-root { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 100; pointer-events: none; }
 .toast-pill { background: rgba(28, 28, 34, 0.96); border: 1px solid rgba(255, 255, 255, 0.16); color: #FFFFFF; padding: 12px 24px; border-radius: 999px; font-size: 15px; font-weight: 500; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65); }
+
+/* ---- MonCloudi v4.6.0 Parity Styles (Ambient Glow, Hubs, Moods, Tonight TV, Details Tabs, Skip Intro, Stats) ---- */
+.ambient-glow {
+  position: absolute;
+  inset: -40px;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0.42;
+  filter: blur(55px);
+}
+.hubs-bar {
+  display: flex;
+  overflow-x: auto;
+  padding: 6px var(--home-inset) 12px var(--home-inset);
+}
+.hubs-bar::-webkit-scrollbar { height: 0; }
+.hub-tile {
+  width: 172px;
+  height: 96px;
+  margin-right: 12px;
+  flex-shrink: 0;
+  border-radius: 12px;
+  background: var(--surface-high);
+  border: 1.5px solid rgba(255, 255, 255, 0.10);
+  color: #FFFFFF;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  text-align: left;
+  transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+}
+.hub-tile.active {
+  background: var(--primary-soft);
+  border-color: var(--primary);
+}
+.hub-tile:focus,
+.hub-tile:hover {
+  transform: scale(1.05);
+  border-color: #FFFFFF;
+}
+.hub-tile-title { font-family: var(--font-display); font-size: 15px; font-weight: 700; color: #FFFFFF; }
+.hub-tile-sub { font-size: 11.5px; color: var(--text-muted); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.moods-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  padding: 2px var(--home-inset) 14px var(--home-inset);
+}
+.moods-bar .pill { margin: 0 8px 6px 0; }
+
+/* Canal+ style "En ce moment à la TV" row */
+.tonight-card {
+  width: 268px;
+  height: 142px;
+  flex-shrink: 0;
+  background: var(--surface);
+  border: 1.5px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+  padding: 13px 14px;
+  color: #FFFFFF;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  transition: transform 0.14s ease, border-color 0.14s ease;
+}
+.tonight-card:focus,
+.tonight-card:hover {
+  transform: scale(1.04);
+  border-color: #FFFFFF;
+}
+.tonight-top { display: flex; align-items: center; }
+.tonight-logo { width: 32px; height: 32px; border-radius: 6px; object-fit: contain; margin-right: 10px; background: rgba(0, 0, 0, 0.35); flex-shrink: 0; }
+.tonight-ch { font-size: 13px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tonight-time { font-size: 11px; color: var(--primary); font-weight: 600; }
+.tonight-live-badge { background: var(--error); color: #FFFFFF; font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 4px; margin-left: 8px; }
+.tonight-prog { font-size: 14px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.tonight-prog-track { height: 3px; border-radius: 2px; background: rgba(255, 255, 255, 0.2); overflow: hidden; margin-top: 6px; }
+.tonight-prog-fill { height: 100%; background: var(--primary); }
+
+/* HBO Max style Details Tabs & Tech Badges */
+.details-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  padding: 0 40px 14px 40px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  margin-bottom: 12px;
+}
+.details-tabs .pill { margin-right: 10px; }
+.tag-gold { background: rgba(245, 197, 24, 0.18); color: #F5C518; border: 1px solid rgba(245, 197, 24, 0.45); }
+.tag-nuvio { background: rgba(16, 185, 129, 0.20); color: #34D399; }
+.tag-plex { background: rgba(229, 160, 13, 0.20); color: #FBBF24; }
+.tag-jf { background: rgba(0, 164, 220, 0.20); color: #38BDF8; }
+.tag-bridge { background: rgba(236, 72, 153, 0.20); color: #F472B6; }
+
+/* Player Skip Intro / Stats for Nerds */
+.skip-intro-btn {
+  position: absolute;
+  right: 40px;
+  bottom: 140px;
+  z-index: 56;
+  background: rgba(16, 16, 22, 0.90);
+  color: #FFFFFF;
+  border: 1.5px solid #FFFFFF;
+  border-radius: 10px;
+  padding: 12px 22px;
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 700;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.6);
+}
+.stats-nerds-box {
+  position: absolute;
+  top: 24px;
+  left: 24px;
+  z-index: 56;
+  background: rgba(10, 10, 14, 0.84);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 10px;
+  padding: 10px 14px;
+  font-family: monospace;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: #E2E8F0;
+  pointer-events: none;
+}

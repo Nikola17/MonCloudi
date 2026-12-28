@@ -240,6 +240,42 @@ fun TvSettingsSubScreen(
                         checked = s.autoPlayNextEpisode,
                         onChange = { v -> TvStore.updateSettings { it.copy(autoPlayNextEpisode = v) } },
                     )
+                    SettingsToggleRow(
+                        title = "Mode Nuit Audio (voix boostées)",
+                        subtitle = "Amplifie les dialogues et limite les pics sonores",
+                        checked = s.nightAudioMode,
+                        onChange = { v -> TvStore.updateSettings { it.copy(nightAudioMode = v) } },
+                    )
+                    SettingsToggleRow(
+                        title = "AFR (fréquence d'affichage auto)",
+                        subtitle = "Adapte la TV au 23.976 / 24 / 50 / 60 Hz natif du flux",
+                        checked = s.autoFrameRate,
+                        onChange = { v -> TvStore.updateSettings { it.copy(autoFrameRate = v) } },
+                    )
+                    SettingsToggleRow(
+                        title = "Stats for Nerds",
+                        subtitle = "Affiche résolution, FPS, codec, débit et buffer dans le lecteur",
+                        checked = s.statsForNerds,
+                        onChange = { v -> TvStore.updateSettings { it.copy(statsForNerds = v) } },
+                    )
+                    SettingsSectionCard("Smart Source Picker", "Priorise automatiquement vos serveurs locaux et filtre les mauvaises copies.") {
+                        SettingsToggleRow("Serveurs Plex / Jellyfin en priorité", "Direct Play LAN avant les sources web (+100)", s.sourcePreferences.preferLocalServers) { v ->
+                            TvStore.updateSettings { it.copy(sourcePreferences = it.sourcePreferences.copy(preferLocalServers = v)) }
+                        }
+                        SettingsToggleRow("Exclure les copies CAM / TS", "Déclasse fortement les rips cinéma (-100)", s.sourcePreferences.excludeCamTs) { v ->
+                            TvStore.updateSettings { it.copy(sourcePreferences = it.sourcePreferences.copy(excludeCamTs = v)) }
+                        }
+                        SettingsToggleRow("Pré-charger les sources sur les fiches", "Démarrage quasi instantané au clic Lecture", s.sourcePreferences.prefetchOnDetailsOpen) { v ->
+                            TvStore.updateSettings { it.copy(sourcePreferences = it.sourcePreferences.copy(prefetchOnDetailsOpen = v)) }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(0.0 to "Taille illimitée", 10.0 to "10 Go max", 20.0 to "20 Go max", 40.0 to "40 Go max").forEach { (gb, lbl) ->
+                                TvFilterPill(lbl, selected = s.sourcePreferences.maxFileSizeGb == gb, onClick = {
+                                    TvStore.updateSettings { it.copy(sourcePreferences = it.sourcePreferences.copy(maxFileSizeGb = gb)) }
+                                })
+                            }
+                        }
+                    }
                     SettingsSectionCard("Vitesse de lecture par défaut") {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { spd ->
@@ -362,6 +398,18 @@ fun TvSettingsSubScreen(
                         subtitle = "Carrousel cinéma plein bord en haut de l'accueil",
                         checked = s.showHero,
                         onChange = { v -> TvStore.updateSettings { it.copy(showHero = v) } },
+                    )
+                    SettingsToggleRow(
+                        title = "Ambient Glow (halo coloré)",
+                        subtitle = "Halo immersif derrière le Hero et les fiches détails",
+                        checked = s.ambientGlow,
+                        onChange = { v -> TvStore.updateSettings { it.copy(ambientGlow = v) } },
+                    )
+                    SettingsToggleRow(
+                        title = "Barre rapide des sources sur l'accueil",
+                        subtitle = "Affiche les boutons pour basculer de fournisseur sous la bannière",
+                        checked = s.showSourceSwitcher,
+                        onChange = { v -> TvStore.updateSettings { it.copy(showSourceSwitcher = v) } },
                     )
                     SettingsToggleRow(
                         title = "Afficher les acteurs et la distribution",

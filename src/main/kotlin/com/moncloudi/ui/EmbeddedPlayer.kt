@@ -349,7 +349,8 @@ private fun PlayerBottomBar(
             LaunchedEffect(request) {
                 val live = request ?: return@LaunchedEffect
                 withContext(Dispatchers.IO) {
-                    epg = runCatching { com.moncloudi.player.LiveTv.nowNext(live) }.getOrNull()
+                    // Load guide first when needed so Mini-EPG displays immediately on first channel open.
+                    epg = runCatching { com.moncloudi.player.LiveTv.nowNext(live, loadGuideIfNeeded = true) }.getOrNull()
                     startOver = runCatching { com.moncloudi.player.LiveTv.startOverRequest(live) }.getOrNull()
                 }
             }
@@ -376,6 +377,42 @@ private fun PlayerBottomBar(
                 }
             }
         } else if (duration > 0.0) {
+            var trickplay by remember(request?.playable?.data) { mutableStateOf<com.moncloudi.player.Trickplay.Source?>(null) }
+            var previewThumb by remember(request?.playable?.data) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+            LaunchedEffect(request?.playable?.data) {
+                val req = request ?: return@LaunchedEffect
+                trickplay = runCatching { com.moncloudi.player.Trickplay.loadFor(req) }.getOrNull()
+            }
+            LaunchedEffect(dragging, dragValue, trickplay) {
+                val src = trickplay
+                if (dragging && src != null) {
+                    previewThumb = runCatching { src.thumbnailAt(dragValue.toDouble()) }.getOrNull()
+                } else {
+                    previewThumb = null
+                }
+            }
+            if (dragging) {
+                Box(Modifier.fillMaxWidth().padding(bottom = 6.dp), contentAlignment = Alignment.Center) {
+                    Column(
+                        Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xEE101018))
+                            .padding(6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        previewThumb?.let { bmp ->
+                            androidx.compose.foundation.Image(
+                                bitmap = bmp,
+                                contentDescription = null,
+                                modifier = Modifier.width(180.dp).height(101.dp).clip(RoundedCornerShape(6.dp)),
+                                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                        }
+                        Text(formatTime(dragValue.toDouble()), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     formatTime(if (dragging) dragValue.toDouble() else position),
@@ -525,7 +562,7 @@ private fun SubtitlesPanelContent() {
                     CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(6.dp))
                 }
-                Text("OpenSubtitles", fontSize = 12.sp)
+                Text("Sous-titres en ligne", fontSize = 12.sp)
             }
             OutlinedButton(
                 onClick = {
@@ -736,6 +773,15 @@ private fun QuickSettingsPanelContent() {
                 selected = Store.settings.statsForNerds,
                 onClick = { Store.updateSettings { it.copy(statsForNerds = !it.statsForNerds) } },
             )
+        }
+        Text("Upscaling & Shaders (Anime4K / CAS)", color = CsColors.TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            com.moncloudi.player.ShaderPresets.all.forEach { preset ->
+                SmallActionChip(
+                    label = preset.label.substringBefore(" ("),
+                    highlighted = Store.settings.videoShaderPreset == preset.id,
+                ) { PlayerController.applyShaderPreset(preset.id) }
+            }
         }
         if (Store.settings.statsForNerds) {
             val stats = PlayerController.stats

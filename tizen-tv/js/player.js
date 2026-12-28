@@ -54,6 +54,9 @@
     nextCountdown: null,
     nextCountdownTimer: null,
     nextCountdownDismissed: false,
+    nightMode: false,
+    showStats: false,
+    activeSkipKey: null,
 
     open: function (session) {
       var Store = root.MonCloudiCore.Store;
@@ -72,6 +75,9 @@
       this.externalSubCues = [];
       this.lastSavedSec = 0;
       this.nextCountdownDismissed = false;
+      this.nightMode = !!Store.settings.nightAudioMode;
+      this.showStats = !!Store.settings.statsForNerds;
+      this.activeSkipKey = null;
       this.usingAvPlay = hasSamsungAvPlay();
 
       document.getElementById('app').classList.add('hidden');
@@ -365,11 +371,35 @@
     onTimeTick: function () {
       if (!this.active || !this.session) return; // callback en file d'événements après fermeture du lecteur
       var Store = root.MonCloudiCore.Store;
-      // Persist progress every 10 seconds
+      // Persist progress every 10 seconds (+ report to Plex / Jellyfin)
       if (!this.session.isLive && this.session.item && Math.abs(this.currentSec - this.lastSavedSec) >= 10) {
         var delta = Math.max(0, Math.min(15, this.currentSec - this.lastSavedSec));
         this.lastSavedSec = this.currentSec;
         Store.recordProgress(this.session.item, this.session.episodeData, this.session.subtitle, this.currentSec, this.durationSec, delta);
+        if (root.MonCloudiMediaServers) {
+          root.MonCloudiMediaServers.reportProgress(this.session.item, this.session.episodeData, this.currentSec, this.durationSec, this.paused ? 'paused' : 'playing');
+        }
+      }
+      // Update Skip Intro / Credits button visibility cleanly without unnecessary DOM rebuilds
+      var segs = (this.session && this.session.skipSegments) || [];
+      var curSeg = null;
+      for (var si = 0; si < segs.length; si++) {
+        if (this.currentSec >= segs[si].start && this.currentSec <= segs[si].stop - 0.5) { curSeg = segs[si]; break; }
+      }
+      var segKey = curSeg ? (curSeg.kind + ':' + curSeg.start) : null;
+      if (segKey !== this.activeSkipKey) {
+        this.activeSkipKey = segKey;
+        this.renderOsd();
+      }
+      // Update live Stats for Nerds panel if open
+      var statsEl = document.getElementById('osd-stats-box');
+      if (statsEl && this.showStats) {
+        var curSrc = (this.session.sources && this.session.sources[this.sourceIndex]) || {};
+        statsEl.innerHTML = '<strong>Stats for Nerds</strong><br/>' +
+          'Moteur : ' + (this.usingAvPlay ? 'Samsung AVPlay (HW)' : 'HTML5 Video') + '<br/>' +
+          'Source : ' + escapeHtml(curSrc.addonName || curSrc.name || '—') + ' (' + (curSrc.quality ? curSrc.quality + 'p' : 'Auto') + ')<br/>' +
+          'Position : ' + formatTime(this.currentSec) + ' / ' + formatTime(this.durationSec) + ' · Vitesse ' + this.speed + '×<br/>' +
+          'Audio : ' + (this.nightMode ? 'Mode Nuit ON' : 'Standard');
       }
       // Update progress bar smoothly without rebuilding DOM
       var fill = document.getElementById('osd-progress-fill');
@@ -502,10 +532,27 @@
           '</div></div>'
         : '';
 
+      var skipBtnHtml = '';
+      if (this.activeSkipKey && !this.panel) {
+        var activeSeg = (this.session.skipSegments || []).filter(function (sg) { return (sg.kind + ':' + sg.start) === Player.activeSkipKey; })[0];
+        if (activeSeg) {
+          var skipLbl = activeSeg.kind === 'ed' ? 'Passer le générique' : (activeSeg.kind === 'recap' ? 'Passer le récap' : 'Passer l’intro');
+          skipBtnHtml = '<div style="position:absolute;right:48px;bottom:148px;z-index:20;">' +
+            '<button class="focusable hero-btn-white" data-player-action="skip-seg" data-val="' + activeSeg.stop + '">' + escapeHtml(skipLbl) + ' ⏭</button></div>';
+        }
+      }
+      var statsHtml = this.showStats
+        ? '<div id="osd-stats-box" style="position:absolute;top:92px;right:40px;z-index:18;background:rgba(0,0,0,0.82);border:1px solid rgba(255,255,255,0.18);border-radius:10px;padding:12px 16px;font-size:13px;line-height:1.5;color:#fff;">' +
+            '<strong>Stats for Nerds</strong><br/>Moteur : ' + (this.usingAvPlay ? 'Samsung AVPlay (HW)' : 'HTML5 Video') +
+            '<br/>Source : ' + escapeHtml(curSrc ? (curSrc.addonName || curSrc.name) : '—') + '</div>'
+        : '';
+
       var pct = this.durationSec > 0 ? Math.min(100, (this.currentSec / this.durationSec) * 100) : 0;
       overlay.innerHTML =
         (this.buffering ? '<div class="player-spinner"><div class="spinner"></div></div>' : '') +
         '<div class="player-sub-wrap"><span id="player-sub-box" class="player-sub-box" style="' + subStyle + 'display:none;"></span></div>' +
+        statsHtml +
+        skipBtnHtml +
         nextHtml +
         '<div id="player-osd-chrome" class="player-osd-chrome' + (this.osdVisible ? '' : ' osd-hidden') + '">' +
           '<div class="osd-top">' +
@@ -529,6 +576,8 @@
               '<button class="focusable btn-glass" data-player-action="panel-audio">Audio</button>' +
               '<button class="focusable btn-glass" data-player-action="panel-subtitles">Sous-titres</button>' +
               (!this.session.isLive ? '<button class="focusable btn-glass" data-player-action="panel-speed">' + this.speed + '×</button>' : '') +
+              '<button class="focusable ' + (this.nightMode ? 'btn-primary' : 'btn-glass') + '" data-player-action="toggle-night">' + (this.nightMode ? 'Mode Nuit ON' : 'Mode Nuit') + '</button>' +
+              '<button class="focusable ' + (this.showStats ? 'btn-primary' : 'btn-glass') + '" data-player-action="toggle-stats">' + (this.showStats ? 'Stats ON' : 'Stats') + '</button>' +
               '<button class="focusable btn-glass" data-player-action="resize">' + mode.label + '</button>' +
             '</div>' +
           '</div>' +
@@ -564,6 +613,19 @@
       else if (act === 'ch-prev') this.zapChannel(-1);
       else if (act === 'ch-next') this.zapChannel(1);
       else if (act === 'resize') this.cycleDisplayMode();
+      else if (act === 'toggle-night') {
+        this.nightMode = !this.nightMode;
+        root.MonCloudiCore.Store.updateSettings({ nightAudioMode: this.nightMode });
+        if (root.MonCloudiApp) root.MonCloudiApp.toast(this.nightMode ? 'Mode Nuit Audio activé' : 'Mode Nuit Audio désactivé');
+        this.renderOsd();
+      } else if (act === 'toggle-stats') {
+        this.showStats = !this.showStats;
+        root.MonCloudiCore.Store.updateSettings({ statsForNerds: this.showStats });
+        this.renderOsd();
+      } else if (act === 'skip-seg') {
+        var stopAt = parseFloat(valStr) || 0;
+        if (stopAt > this.currentSec) this.seekBy(stopAt - this.currentSec);
+      }
       else if (act === 'panel-sources') { this.panel = this.panel === 'sources' ? null : 'sources'; this.renderOsd(); }
       else if (act === 'panel-audio') { this.panel = this.panel === 'audio' ? null : 'audio'; this.renderOsd(); }
       else if (act === 'panel-subtitles') { this.panel = this.panel === 'subtitles' ? null : 'subtitles'; this.renderOsd(); }
@@ -598,6 +660,9 @@
       this.nextCountdown = null;
       if (this.active && this.session && !this.session.isLive && this.session.item && this.currentSec > 3) {
         root.MonCloudiCore.Store.recordProgress(this.session.item, this.session.episodeData, this.session.subtitle, this.currentSec, this.durationSec, 0);
+        if (root.MonCloudiMediaServers) {
+          root.MonCloudiMediaServers.reportProgress(this.session.item, this.session.episodeData, this.currentSec, this.durationSec, 'stopped');
+        }
       }
       // Persister immédiatement les progresses en attente (sauvegarde throttlée à 30 s pendant la lecture)
       if (root.MonCloudiCore && root.MonCloudiCore.Store.flushLibrary) root.MonCloudiCore.Store.flushLibrary();

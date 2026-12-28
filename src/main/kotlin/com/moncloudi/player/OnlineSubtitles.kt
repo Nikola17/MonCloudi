@@ -21,7 +21,10 @@ data class OnlineSubtitle(val url: String, val lang: String, val title: String)
  * plus local caching so mpv switches subtitles instantaneously without video-host header conflicts.
  */
 object OnlineSubtitles {
-    internal var base = "https://opensubtitles-v3.strem.io"
+    private const val DEFAULT_OPENSUBTITLES = "https://opensubtitles-v3.strem.io"
+    internal var base = DEFAULT_OPENSUBTITLES
+    internal var wyzieBase: String? = "https://sub.wyzie.ru"
+    internal var subdlBase: String? = "https://subdl.strem.top"
 
     /** Settings use "fr,en"; OpenSubtitles uses ISO 639-2 codes. */
     private val codes = mapOf(
@@ -66,6 +69,12 @@ object OnlineSubtitles {
         return if (includeEnglishFallback && "eng" !in primary) primary + "eng" else primary
     }
 
+    private val iso2ByIso3 = mapOf(
+        "fre" to "fr", "eng" to "en", "spa" to "es", "ger" to "de",
+        "ita" to "it", "por" to "pt", "ara" to "ar", "nld" to "nl",
+        "tur" to "tr", "pol" to "pl", "jpn" to "ja",
+    )
+
     suspend fun find(
         response: LoadResponse,
         playable: Playable,
@@ -75,20 +84,66 @@ object OnlineSubtitles {
         val imdb = runCatching { Cinemeta.imdbId(response) }.getOrNull() ?: return emptyList()
         val type = Cinemeta.typeOf(response)
         val id = if (type == "series") "$imdb:${playable.season ?: 1}:${playable.episode ?: 1}" else imdb
-        val subtitles = try {
+        val langs = wantedLanguages(includeEnglishFallback = includeEnglishFallback)
+        val results = mutableListOf<OnlineSubtitle>()
+
+        // 1. OpenSubtitles (Stremio v3 public addon — zero config)
+        val osSubs = try {
             mapper.readTree(app.get("$base/subtitles/$type/$id.json", timeout = 15).text).path("subtitles").toList()
         } catch (t: Throwable) {
             if (t is kotlinx.coroutines.CancellationException) throw t
-            Logger.info("Sous-titres en ligne indisponibles : ${t.message}")
-            return emptyList()
+            Logger.info("Sous-titres OpenSubtitles indisponibles : ${t.message}")
+            emptyList()
         }
-        val langs = wantedLanguages(includeEnglishFallback = includeEnglishFallback)
-        return langs.flatMap { lang ->
+        langs.forEach { lang ->
             val limit = if (lang == langs.first()) perLanguage else minOf(perLanguage, 3)
-            subtitles.filter { it.path("lang").asText() == lang }.take(limit).mapIndexed { i, sub ->
-                OnlineSubtitle(sub.path("url").asText(), lang, "OpenSubtitles · ${names[lang] ?: lang} ${i + 1}")
+            osSubs.filter { it.path("lang").asText() == lang }.take(limit).forEachIndexed { i, sub ->
+                val url = sub.path("url").asText()
+                if (url.startsWith("http")) results += OnlineSubtitle(url, lang, "OpenSubtitles · ${names[lang] ?: lang} ${i + 1}")
             }
-        }.filter { it.url.startsWith("http") }
+        }
+
+        // 2. Wyzie Subs + SubDL (only against real endpoints, skipped when base is overridden in offline unit tests)
+        if (base == DEFAULT_OPENSUBTITLES) {
+            val extraUrls = results.map { it.url }.toMutableSet()
+            // Wyzie Subs (public API: https://sub.wyzie.ru/search?id=tt...&season=...&episode=...&language=fr)
+            wyzieBase?.let { wBase ->
+                langs.take(2).forEach { lang ->
+                    val iso2 = iso2ByIso3[lang] ?: return@forEach
+                    runCatching {
+                        val query = buildString {
+                            append("$wBase/search?id=$imdb&language=$iso2")
+                            if (type == "series") append("&season=${playable.season ?: 1}&episode=${playable.episode ?: 1}")
+                        }
+                        val arr = mapper.readTree(app.get(query, timeout = 8).text)
+                        if (arr.isArray) {
+                            arr.take(3).forEachIndexed { idx, item ->
+                                val url = item.path("url").asText()
+                                if (url.startsWith("http") && extraUrls.add(url)) {
+                                    results += OnlineSubtitle(url, lang, "Wyzie · ${names[lang] ?: lang} ${idx + 1}")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // SubDL (Stremio-compatible public mirror)
+            subdlBase?.let { sBase ->
+                runCatching {
+                    val arr = mapper.readTree(app.get("$sBase/subtitles/$type/$id.json", timeout = 8).text).path("subtitles").toList()
+                    langs.take(2).forEach { lang ->
+                        arr.filter { inferLangCode(it.path("lang").asText()) == lang }.take(2).forEachIndexed { idx, sub ->
+                            val url = sub.path("url").asText()
+                            if (url.startsWith("http") && extraUrls.add(url)) {
+                                results += OnlineSubtitle(url, lang, "SubDL · ${names[lang] ?: lang} ${idx + 1}")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        return results
     }
 
     /**

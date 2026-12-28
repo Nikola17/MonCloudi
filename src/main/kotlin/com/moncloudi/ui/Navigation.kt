@@ -46,6 +46,7 @@ sealed interface Route {
     ) : Route
     data class Settings(val page: SettingsPage) : Route
     data object TvGuide : Route
+    data object MultiLive : Route
     data object Stats : Route
 }
 

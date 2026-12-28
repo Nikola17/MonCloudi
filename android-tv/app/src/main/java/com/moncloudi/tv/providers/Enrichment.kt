@@ -34,7 +34,13 @@ data class TvEpisodeExtra(
     val thumbnail: String? = null,
 )
 
-/** Full PC-parity metadata enrichment (IMDb badge, directors, backdrop, logo, cast photos, similar titles, episode thumbnails). */
+data class TvCollection(
+    val id: Int,
+    val name: String,
+    val parts: List<TvSimilarTitle>,
+)
+
+/** Full PC-parity metadata enrichment (IMDb badge, directors, backdrop, logo, cast photos, similar titles, sagas, episode thumbnails). */
 data class TvEnriched(
     val imdbRating: String? = null,
     val directors: List<String> = emptyList(),
@@ -43,6 +49,7 @@ data class TvEnriched(
     val logo: String? = null,
     val cast: List<TvPerson> = emptyList(),
     val similar: List<TvSimilarTitle> = emptyList(),
+    val collection: TvCollection? = null,
     val episodes: Map<String, TvEpisodeExtra> = emptyMap(),
 ) {
     fun episode(season: Int?, episode: Int?) = if (episode == null) null else episodes["${season ?: 1}:$episode"]
@@ -97,6 +104,16 @@ object TvEnrichment {
 
     internal fun cleanTitle(raw: String): String =
         raw.replace(Regex("\\s*[(\\[](VF|VOSTFR|VO|FR|HD|4K|\\d{4})[^)\\]]*[)\\]]", RegexOption.IGNORE_CASE), "").trim()
+
+    suspend fun findImdbId(response: LoadResponse): String? = withContext(Dispatchers.IO) {
+        Regex("tt\\d{5,}").find(response.url)?.value?.let { return@withContext it }
+        runCatching {
+            val cinemetaType = if (response.type == TvType.TvSeries || response.type == TvType.Anime || response.type == TvType.AsianDrama) "series" else "movie"
+            val q = URLEncoder.encode(cleanTitle(response.name), "UTF-8").replace("+", "%20")
+            val cat = tvMapper.readTree(app.get("https://v3-cinemeta.strem.io/catalog/$cinemetaType/top/search=$q.json", timeout = 10).text)
+            cat.path("metas").firstOrNull()?.path("id")?.asText()?.takeIf { it.startsWith("tt") }
+        }.getOrNull()
+    }
 
     suspend fun of(response: LoadResponse): TvEnriched? {
         if (response.type == TvType.Live) return null
@@ -189,12 +206,31 @@ object TvEnrichment {
         val bg = details.path("backdrop_path").asText().takeIf { it.startsWith("/") }?.let { "https://image.tmdb.org/t/p/w1280$it" }
         val directors = details.path("credits").path("crew").filter { it.path("job").asText() == "Director" }
             .mapNotNull { it.path("name").asText().takeIf { n -> n.isNotBlank() } }
+        val collection = if (type == "movie") {
+            details.path("belongs_to_collection").takeIf { it.isObject }?.let { col ->
+                val colId = col.path("id").asInt(0)
+                if (colId > 0) runCatching {
+                    val full = tvMapper.readTree(app.get("https://api.themoviedb.org/3/collection/$colId?api_key=$apiKey&language=fr-FR", timeout = 10).text)
+                    val parts = full.path("parts").mapNotNull { p ->
+                        val t = p.path("title").asText().takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                        TvSimilarTitle(
+                            title = t,
+                            posterUrl = p.path("poster_path").asText().takeIf { it.startsWith("/") }?.let { "https://image.tmdb.org/t/p/w342$it" },
+                            year = p.path("release_date").asText().take(4).toIntOrNull(),
+                            rating = p.path("vote_average").asDouble(0.0).takeIf { it > 0.0 },
+                        )
+                    }.sortedBy { it.year ?: Int.MAX_VALUE }
+                    if (parts.size > 1) TvCollection(colId, full.path("name").asText().ifBlank { col.path("name").asText() }, parts) else null
+                }.getOrNull() else null
+            }
+        } else null
         base.copy(
             overview = details.path("overview").asText().takeIf { it.isNotBlank() } ?: base.overview,
             background = bg ?: base.background,
             directors = directors.ifEmpty { base.directors },
             cast = cast.ifEmpty { base.cast },
             similar = similar.ifEmpty { base.similar },
+            collection = collection ?: base.collection,
         )
     }.getOrDefault(base)
 

@@ -29,6 +29,19 @@ object SmartPicker {
 
     fun isCamTs(link: ExtractorLink): Boolean = camTs.containsMatchIn(link.name)
 
+    private val sizePattern = Regex("(?i)\\b(\\d+(?:[.,]\\d+)?)\\s*(gb|go|mb|mo)\\b")
+
+    /** Extracts approximate file size in GB from a source title ("12.4 Go", "4.2 GB", "850 MB"), or null. */
+    fun fileSizeGb(link: ExtractorLink): Double? {
+        val m = sizePattern.find(link.name) ?: return null
+        val value = m.groupValues[1].replace(',', '.').toDoubleOrNull() ?: return null
+        return when (m.groupValues[2].lowercase()) {
+            "gb", "go" -> value
+            "mb", "mo" -> value / 1024.0
+            else -> null
+        }
+    }
+
     /** The strongest preferred language tag found in the source name, or null. */
     fun languageTag(link: ExtractorLink, preferred: List<String>): String? {
         if (preferred.isEmpty()) return null
@@ -55,6 +68,10 @@ object SmartPicker {
         val target = (qualityCap ?: 2160).coerceAtLeast(144)
         score += if (rank >= target) 30 else (rank * 30 / target).coerceIn(0, 29)
         if (prefs.excludeCamTs && isCamTs(link)) score -= 100
+        if (prefs.maxFileSizeGb > 0.0) {
+            val sizeGb = fileSizeGb(link)
+            if (sizeGb != null && sizeGb > prefs.maxFileSizeGb) score -= 80
+        }
         score += rank / 100 // quality tiebreak (0..21)
         return score
     }

@@ -41,13 +41,15 @@ object NuvioProvider {
      */
     suspend fun resolveTarget(response: LoadResponse, data: String?, season: Int?, episode: Int?, isLive: Boolean): Target? {
         if (isLive) return null
-        val mediaType = Cinemeta.typeOf(response)
+        val cinemetaType = Cinemeta.typeOf(response)
         val imdbId = extractImdbId(response.url, data)
             ?: Cinemeta.imdbId(response)
             ?: return null
-        val tmdbId = Cinemeta.meta(mediaType, imdbId)?.path("moviedb_id")?.asInt(0)?.takeIf { it > 0 }
+        val tmdbId = Cinemeta.meta(cinemetaType, imdbId)?.path("moviedb_id")?.asInt(0)?.takeIf { it > 0 }
             ?: return null
-        return Target(tmdbId.toString(), mediaType, season, episode)
+        // Nuvio JS scrapers follow the TMDB convention: "movie" or "tv" (not "series").
+        val nuvioMediaType = if (cinemetaType == "series") "tv" else cinemetaType
+        return Target(tmdbId.toString(), nuvioMediaType, season, episode)
     }
 
     /** HTTP bridge given to the sandbox: the app's own client, 15 s timeouts, any method. */

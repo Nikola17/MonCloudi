@@ -146,7 +146,10 @@ fun TvGuideScreen() {
 
     Column(Modifier.fillMaxSize()) {
         ScreenHeader("Guide TV", onBack = { nav.back() }) {
-            TextButton(onClick = { scrollToNow() }) { Text("Maintenant") }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = { nav.push(Route.MultiLive) }) { Text("Multi-Live (2–4)") }
+                TextButton(onClick = { scrollToNow() }) { Text("Maintenant") }
+            }
         }
         if (provider == null) {
             MessageBox("Aucun compte IPTV", "Ajoutez un compte Xtream ou une playlist M3U dans Paramètres > Comptes et Sécurité.")

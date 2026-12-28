@@ -279,12 +279,15 @@ private fun DetailsContent(api: MainAPI, data: LoadResponse) {
         trailerIds = runCatching { com.moncloudi.providers.Trailers.localizedTrailerIds(data) }.getOrDefault(emptyList())
     }
     var sourceLinks by remember(data) { mutableStateOf<List<com.lagradost.cloudstream3.utils.ExtractorLink>>(emptyList()) }
+    var sourceSubtitles by remember(data) { mutableStateOf<List<com.lagradost.cloudstream3.SubtitleFile>>(emptyList()) }
     val mainIndex = PlayQueue.startIndex(data, queue)
     LaunchedEffect(tab, data) {
         if (tab == DetailsTab.Sources && mainIndex in queue.indices) {
-            sourceLinks = withContext(Dispatchers.IO) {
+            val resolved = withContext(Dispatchers.IO) {
                 runCatching { com.moncloudi.player.LinkResolver.resolve(PlayRequest(api, data, queue, mainIndex)) }.getOrNull()
-            }?.links.orEmpty()
+            }
+            sourceLinks = resolved?.links.orEmpty()
+            sourceSubtitles = resolved?.subtitles.orEmpty()
         }
     }
 
@@ -718,11 +721,13 @@ private fun DetailsContent(api: MainAPI, data: LoadResponse) {
                         OutlinedButton(onClick = {
                             if (mainIndex in queue.indices) {
                                 scope.launch {
-                                    sourceLinks = withContext(Dispatchers.IO) {
+                                    val resolved = withContext(Dispatchers.IO) {
                                         runCatching {
                                             com.moncloudi.player.LinkResolver.resolve(PlayRequest(api, data, queue, mainIndex), force = true)
                                         }.getOrNull()
-                                    }?.links.orEmpty()
+                                    }
+                                    sourceLinks = resolved?.links.orEmpty()
+                                    sourceSubtitles = resolved?.subtitles.orEmpty()
                                 }
                             }
                         }) { Text("Rechercher à nouveau") }
@@ -736,12 +741,20 @@ private fun DetailsContent(api: MainAPI, data: LoadResponse) {
                     }
                     sourceLinks.forEach { link ->
                         Row(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(CsColors.Surface).padding(12.dp),
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(CsColors.Surface)
+                                .clickable(enabled = mainIndex in queue.indices) {
+                                    PlaybackManager.play(PlayRequest(api, data, queue, mainIndex), link, sourceSubtitles)
+                                }
+                                .padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
+                            Icon(Icons.Default.PlayArrow, null, tint = CsColors.Primary, modifier = Modifier.size(20.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(link.name, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(link.name, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 Text(link.url, color = CsColors.TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             TechBadgeRow(link.name)

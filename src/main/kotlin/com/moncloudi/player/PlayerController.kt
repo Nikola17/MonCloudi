@@ -400,6 +400,21 @@ object PlayerController {
         }
     }
 
+    /** Applies a GLSL video shader preset (Anime4K / CAS / none) live in mpv and persists it. */
+    fun applyShaderPreset(presetId: String) {
+        Store.updateSettings { it.copy(videoShaderPreset = presetId) }
+        val path = ipc() ?: return
+        val value = ShaderPresets.cliValue(presetId).orEmpty()
+        scope.launch {
+            if (value.isBlank()) {
+                MpvIpc.send(path, listOf("change-list", "glsl-shaders", "clr", ""))
+            } else {
+                MpvIpc.send(path, listOf("change-list", "glsl-shaders", "set", value))
+            }
+            MpvIpc.toScript(path, "status", "Shader GPU : ${ShaderPresets.labelOf(presetId)}")
+        }
+    }
+
     fun togglePause() {
         val path = ipc() ?: return
         scope.launch { MpvIpc.send(path, listOf("cycle", "pause")) }

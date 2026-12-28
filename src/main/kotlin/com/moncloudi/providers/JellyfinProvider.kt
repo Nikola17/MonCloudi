@@ -133,8 +133,8 @@ class JellyfinProvider(val account: MediaServerAccount) : MainAPI() {
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         val (items, hasNext) = when {
             request.data == "resume" -> {
-                val list = apiGet("Users/$uid/Items/Resume?Limit=20").get("Items").items()
-                list.mapNotNull { it.toSearchResponse() } to false
+                val list = apiGet("Users/$uid/Items/Resume?Limit=20&MediaTypes=Video").get("Items").items()
+                list.mapNotNull { it.toSearchResponse(fromResume = true) }.distinctBy { it.url } to false
             }
             request.data.startsWith("view:") -> {
                 val viewId = request.data.removePrefix("view:")
@@ -154,8 +154,8 @@ class JellyfinProvider(val account: MediaServerAccount) : MainAPI() {
 
     // ----- Search -----
 
-    /** Maps a Jellyfin item to a search response; null for the types the app does not show. */
-    private fun JsonNode.toSearchResponse(): SearchResponse? {
+    /** Maps a Jellyfin item (including resumed Episodes -> parent Series) to a search response. */
+    private fun JsonNode.toSearchResponse(fromResume: Boolean = false): SearchResponse? {
         val itemId = str("Id") ?: return null
         val title = str("Name") ?: return null
         val poster = if (get("ImageTags").str("Primary") != null) img(itemId) else null
@@ -171,6 +171,22 @@ class JellyfinProvider(val account: MediaServerAccount) : MainAPI() {
                 posterUrl = poster
                 this.year = year
                 score = rating
+            }
+            // /Users/{uid}/Items/Resume returns Episode objects for TV series in progress.
+            "Episode" -> if (!fromResume) null else {
+                val seriesId = str("SeriesId") ?: return null
+                val seriesName = str("SeriesName") ?: title
+                val thumb = when {
+                    get("ParentBackdropImageTags").items().isNotEmpty() -> "$server/Items/$seriesId/Images/Backdrop?api_key=${account.accessToken}"
+                    get("ImageTags").str("Primary") != null -> img(itemId)
+                    str("SeriesPrimaryImageTag") != null -> img(seriesId)
+                    else -> null
+                }
+                newTvSeriesSearchResponse(seriesName, "$scheme/show/$seriesId", TvType.TvSeries, fix = false) {
+                    posterUrl = thumb
+                    this.year = year
+                    score = rating
+                }
             }
             else -> null
         }
@@ -240,27 +256,62 @@ class JellyfinProvider(val account: MediaServerAccount) : MainAPI() {
     // ----- Links -----
 
     /**
-     * Intro/outro timestamps of an episode (Intro Skipper plugin), in seconds.
-     * Best-effort: without the plugin the server answers 404 and there is simply nothing
-     * to skip; a failure here must never break playback.
+     * Intro/outro/recap timestamps of an episode:
+     * 1. Jellyfin 10.10+ official `MediaSegments/{id}` API
+     * 2. Modern Intro Skipper `Episode/{id}/IntroSkipperSegments`
+     * 3. Legacy Intro Skipper `Episode/{id}/IntroTimestamps`
      */
-    suspend fun skipSegments(itemId: String): List<SkipSegment> = try {
-        val node = apiGet("Episode/$itemId/IntroTimestamps")
-        val segments = mutableListOf<SkipSegment>()
-        fun add(kind: String, startKey: String, stopKey: String) {
-            val start = node.path(startKey).asDouble(-1.0)
-            val stop = node.path(stopKey).asDouble(-1.0)
-            if (start >= 0 && stop > start) segments += SkipSegment(kind, start, stop)
+    suspend fun skipSegments(itemId: String): List<SkipSegment> {
+        // 1. Official Jellyfin 10.10+ MediaSegments API
+        runCatching {
+            val items = apiGet("MediaSegments/$itemId").get("Items").items()
+            val native = items.mapNotNull { seg ->
+                val kind = when (seg.str("Type")?.lowercase()) {
+                    "intro" -> "op"
+                    "outro", "credits" -> "ed"
+                    "recap" -> "recap"
+                    else -> return@mapNotNull null
+                }
+                val start = seg.path("StartTicks").asLong(-1L).takeIf { it >= 0L }?.div(10_000_000.0) ?: return@mapNotNull null
+                val stop = seg.path("EndTicks").asLong(-1L).takeIf { it > 0L }?.div(10_000_000.0) ?: return@mapNotNull null
+                if (stop <= start) null else SkipSegment(kind, start, stop)
+            }.sortedBy { it.start }
+            if (native.isNotEmpty()) return native
         }
-        add("op", "IntroStart", "IntroEnd")
-        add("ed", "OutroStart", "OutroEnd")
-        add("ed", "CreditsStart", "CreditsEnd")
-        segments.sortedBy { it.start }
-    } catch (e: kotlinx.coroutines.CancellationException) {
-        throw e
-    } catch (t: Throwable) {
-        Logger.info("Timestamps Jellyfin indisponibles pour $itemId : ${t.message}")
-        emptyList()
+        // 2. Modern Intro Skipper plugin endpoint
+        runCatching {
+            val node = apiGet("Episode/$itemId/IntroSkipperSegments")
+            val modern = mutableListOf<SkipSegment>()
+            fun parseBlock(kind: String, key: String) {
+                val block = node.get(key) ?: return
+                val start = block.path("IntroStart").asDouble(block.path("Start").asDouble(-1.0))
+                val stop = block.path("IntroEnd").asDouble(block.path("End").asDouble(-1.0))
+                if (start >= 0 && stop > start) modern += SkipSegment(kind, start, stop)
+            }
+            parseBlock("op", "Introduction")
+            parseBlock("ed", "Credits")
+            parseBlock("recap", "Recap")
+            if (modern.isNotEmpty()) return modern.sortedBy { it.start }
+        }
+        // 3. Legacy Intro Skipper plugin endpoint
+        return try {
+            val node = apiGet("Episode/$itemId/IntroTimestamps")
+            val segments = mutableListOf<SkipSegment>()
+            fun add(kind: String, startKey: String, stopKey: String) {
+                val start = node.path(startKey).asDouble(-1.0)
+                val stop = node.path(stopKey).asDouble(-1.0)
+                if (start >= 0 && stop > start) segments += SkipSegment(kind, start, stop)
+            }
+            add("op", "IntroStart", "IntroEnd")
+            add("ed", "OutroStart", "OutroEnd")
+            add("ed", "CreditsStart", "CreditsEnd")
+            segments.sortedBy { it.start }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Logger.info("Timestamps Jellyfin indisponibles pour $itemId : ${t.message}")
+            emptyList()
+        }
     }
 
     override suspend fun loadLinks(
@@ -270,27 +321,149 @@ class JellyfinProvider(val account: MediaServerAccount) : MainAPI() {
         callback: (ExtractorLink) -> Unit,
     ): Boolean {
         val itemId = data.removePrefix("jf|")
-        // Both links carry the token as api_key: the player loads them without our headers.
-        // Direct Play first (the file as stored), transcoded HLS as a fallback when the
-        // player cannot read the original codec.
-        callback(newExtractorLink(name, "Jellyfin · Direct Play",
-            "$server/Videos/$itemId/stream?static=true&MediaSourceId=$itemId&api_key=${account.accessToken}",
-            ExtractorLinkType.VIDEO) { quality = 2160 })
-        callback(newExtractorLink(name, "Jellyfin · HLS",
-            "$server/Videos/$itemId/master.m3u8?MediaSourceId=$itemId&VideoCodec=h264&AudioCodec=aac&api_key=${account.accessToken}",
-            ExtractorLinkType.M3U8) { quality = 1080 })
-        // Subtitles are best-effort: a failure here must never break playback.
-        runCatching {
-            val streams = apiGet("Items/$itemId/MediaSources").get("MediaSources").items()
-                .firstOrNull()?.get("MediaStreams")?.items().orEmpty()
+        // Real Jellyfin metadata endpoint: Users/{uid}/Items/{itemId} carries MediaSources & MediaStreams.
+        val mediaSources = runCatching {
+            apiGet("Users/$uid/Items/$itemId").get("MediaSources").items()
+        }.getOrDefault(emptyList())
+
+        if (mediaSources.isEmpty()) {
+            // Fallback when server returned no MediaSources array (older/custom servers).
+            callback(newExtractorLink(name, "Jellyfin · Direct Play",
+                "$server/Videos/$itemId/stream?static=true&MediaSourceId=$itemId&api_key=${account.accessToken}",
+                ExtractorLinkType.VIDEO) { quality = 1080 })
+            callback(newExtractorLink(name, "Jellyfin · HLS",
+                "$server/Videos/$itemId/master.m3u8?MediaSourceId=$itemId&VideoCodec=h264&AudioCodec=aac&api_key=${account.accessToken}",
+                ExtractorLinkType.M3U8) { quality = 1080 })
+            return true
+        }
+
+        for (source in mediaSources) {
+            val msId = source.str("Id") ?: itemId
+            val streams = source.get("MediaStreams").items()
+            val video = streams.firstOrNull { it.str("Type") == "Video" }
+            val height = video?.int("Height") ?: 1080
+            val quality = when {
+                height >= 2000 -> 2160
+                height >= 1400 -> 1440
+                height >= 1000 -> 1080
+                height >= 700 -> 720
+                height >= 450 -> 480
+                else -> 1080
+            }
+            val summary = mediaSourceSummary(source, streams, quality)
+            val directLabel = listOf("Jellyfin · Direct Play", summary).filter { it.isNotBlank() }.joinToString(" · ")
+            callback(newExtractorLink(name, directLabel,
+                "$server/Videos/$itemId/stream?static=true&MediaSourceId=$msId&api_key=${account.accessToken}",
+                ExtractorLinkType.VIDEO) { this.quality = quality })
+            callback(newExtractorLink(name, "Jellyfin · HLS · ${if (quality >= 2160) "1080p" else "${quality}p"}",
+                "$server/Videos/$itemId/master.m3u8?MediaSourceId=$msId&VideoCodec=h264&AudioCodec=aac&api_key=${account.accessToken}",
+                ExtractorLinkType.M3U8) { this.quality = minOf(quality, 1080) })
+
+            // External / text-deliverable subtitles from the real MediaStreams list.
             streams.filter { it.str("Type") == "Subtitle" }.forEach { stream ->
                 val index = stream.int("Index") ?: return@forEach
-                val codec = stream.str("Codec") ?: "srt"
-                val label = stream.str("Language") ?: stream.str("Codec") ?: "?"
+                val codec = (stream.str("Codec") ?: "srt").lowercase()
+                // Skip image-based subtitles (pgssub/dvdsub) for external HTTP text URLs: mpv reads embedded ones natively.
+                if (codec in setOf("pgssub", "hdmv_pgs_subtitle", "dvdsub", "vobsub") && !stream.path("IsExternal").asBoolean(false)) return@forEach
+                val ext = when (codec) {
+                    "subrip", "srt" -> "srt"
+                    "webvtt", "vtt" -> "vtt"
+                    "ass", "ssa" -> "ass"
+                    else -> "srt"
+                }
+                val label = stream.str("DisplayTitle") ?: stream.str("Language") ?: codec
                 subtitleCallback(newSubtitleFile(label,
-                    "$server/Videos/$itemId/$itemId/Subtitles/$index/Stream.$codec?api_key=${account.accessToken}"))
+                    "$server/Videos/$itemId/$msId/Subtitles/$index/Stream.$ext?api_key=${account.accessToken}"))
             }
-        }.onFailure { Logger.info("Jellyfin ${account.name} : sous-titres indisponibles (${it.message})") }
+        }
         return true
     }
+
+    private fun mediaSourceSummary(source: JsonNode, streams: List<JsonNode>, quality: Int): String {
+        val parts = mutableListOf<String>()
+        parts += if (quality >= 2160) "4K" else "${quality}p"
+        val video = streams.firstOrNull { it.str("Type") == "Video" }
+        val videoRange = listOfNotNull(video?.str("VideoRangeType"), video?.str("VideoRange"), video?.str("DisplayTitle")).joinToString(" ").lowercase()
+        when {
+            "dovi" in videoRange || "dolby" in videoRange -> parts += "Dolby Vision"
+            "hdr10+" in videoRange || "hdr10plus" in videoRange -> parts += "HDR10+"
+            "hdr" in videoRange -> parts += "HDR"
+        }
+        val audios = streams.filter { it.str("Type") == "Audio" }
+        val primaryAudio = audios.firstOrNull()
+        val hasAtmos = audios.any { (it.str("DisplayTitle") ?: "").contains("atmos", ignoreCase = true) }
+        val channels = primaryAudio?.int("Channels")
+        when {
+            hasAtmos -> parts += "ATMOS"
+            channels != null && channels >= 6 -> parts += "${primaryAudio.str("Codec")?.uppercase() ?: "5.1"} 5.1"
+            primaryAudio?.str("Codec") != null -> parts += primaryAudio.str("Codec")!!.uppercase()
+        }
+        val langs = audios.mapNotNull { it.str("Language")?.lowercase() }.toSet()
+        val hasFr = langs.any { it.startsWith("fr") }
+        val hasOther = langs.any { !it.startsWith("fr") && it != "und" }
+        when {
+            hasFr && hasOther -> parts += "MULTI VF"
+            hasFr -> parts += "VF"
+        }
+        val sizeBytes = source.path("Size").asLong(0L)
+        if (sizeBytes > 0L) {
+            val gb = sizeBytes / (1024.0 * 1024.0 * 1024.0)
+            parts += if (gb >= 1.0) "%.1f Go".format(java.util.Locale.US, gb) else "${sizeBytes / (1024 * 1024)} Mo"
+        }
+        return parts.joinToString(" · ")
+    }
+
+    /** Super-aggregator lookup: resolves local Jellyfin Direct Play streams for titles opened from another provider. */
+    suspend fun findLinksFor(
+        title: String,
+        year: Int?,
+        isSeries: Boolean,
+        season: Int?,
+        episode: Int?,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit,
+    ): Boolean {
+        val clean = com.moncloudi.providers.Cinemeta.cleanTitle(title)
+        val wanted = com.moncloudi.core.Recommender.normalizedTitle(clean)
+        if (wanted.isBlank()) return false
+        val term = URLEncoder.encode(clean, Charsets.UTF_8)
+        val typeFilter = if (isSeries) "Series" else "Movie"
+        val hits = runCatching {
+            apiGet("Users/$uid/Items?searchTerm=$term&Recursive=true&IncludeItemTypes=$typeFilter&Limit=15").get("Items").items()
+        }.getOrDefault(emptyList())
+        val matched = hits.firstOrNull { node ->
+            com.moncloudi.core.Recommender.normalizedTitle(node.str("Name").orEmpty()) == wanted &&
+                (year == null || node.int("ProductionYear")?.let { kotlin.math.abs(it - year) <= 1 } != false)
+        } ?: return false
+        val itemId = matched.str("Id") ?: return false
+        if (!isSeries) {
+            return loadLinks("jf|$itemId", false, subtitleCallback, callback)
+        }
+        if (season == null || episode == null) return false
+        val eps = runCatching { apiGet("Shows/$itemId/Episodes?userId=$uid").get("Items").items() }.getOrDefault(emptyList())
+        val epId = eps.firstOrNull { it.int("ParentIndexNumber") == season && it.int("IndexNumber") == episode }?.str("Id") ?: return false
+        return loadLinks("jf|$epId", false, subtitleCallback, callback)
+    }
+
+    /** Jellyfin Trickplay tile metadata for timeline thumbnail previews, if generated on server. */
+    data class TrickplaySpec(val itemId: String, val width: Int, val tileWidth: Int, val tileHeight: Int, val intervalMs: Int, val tileUrlTemplate: String)
+
+    suspend fun trickplaySpec(itemId: String): TrickplaySpec? = runCatching {
+        val item = apiGet("Users/$uid/Items/$itemId")
+        val trickplay = item.get("Trickplay") ?: return@runCatching null
+        val mediaNode = trickplay.fields().asSequence().firstOrNull()?.value ?: return@runCatching null
+        val (widthKey, info) = mediaNode.fields().asSequence().firstOrNull() ?: return@runCatching null
+        val width = widthKey.toIntOrNull() ?: info.int("Width") ?: return@runCatching null
+        val tileW = info.int("TileWidth") ?: 10
+        val tileH = info.int("TileHeight") ?: 10
+        val interval = info.int("Interval") ?: 10_000
+        TrickplaySpec(
+            itemId = itemId,
+            width = width,
+            tileWidth = tileW,
+            tileHeight = tileH,
+            intervalMs = interval,
+            tileUrlTemplate = "$server/Videos/$itemId/Trickplay/$width/{index}.jpg?api_key=${account.accessToken}",
+        )
+    }.getOrNull()
 }

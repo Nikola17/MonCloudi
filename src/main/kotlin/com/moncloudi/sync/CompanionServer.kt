@@ -1,14 +1,22 @@
 package com.moncloudi.sync
 
+import com.moncloudi.cast.CastProxy
 import com.moncloudi.core.Logger
 import com.moncloudi.core.Store
 import com.moncloudi.core.compactJson
 import com.moncloudi.core.mapper
+import com.moncloudi.player.Playable
 import com.moncloudi.player.RemoteControl
+import com.moncloudi.player.TorrentEngine
 import com.moncloudi.plugins.PluginManager
 import com.moncloudi.ui.yearOrNull
+import com.lagradost.cloudstream3.AnimeLoadResponse
+import com.lagradost.cloudstream3.LiveStreamLoadResponse
 import com.lagradost.cloudstream3.LoadResponse
 import com.lagradost.cloudstream3.MainPageRequest
+import com.lagradost.cloudstream3.MovieLoadResponse
+import com.lagradost.cloudstream3.SubtitleFile
+import com.lagradost.cloudstream3.TorrentLoadResponse
 import com.lagradost.cloudstream3.TvSeriesLoadResponse
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
@@ -100,6 +108,10 @@ object CompanionServer {
         if (!RemoteControl.isLocal(exchange.remoteAddress.address)) {
             return reply(exchange, 403, "text/plain", "Réseau local uniquement")
         }
+        // CORS preflight: TV browsers / Samsung Tizen WebView send OPTIONS before requests carrying X-MonCloudi-Token.
+        if (exchange.requestMethod.equals("OPTIONS", ignoreCase = true)) {
+            return reply(exchange, 204, "text/plain", "")
+        }
         val path = exchange.requestURI.path
         val query = exchange.requestURI.rawQuery.orEmpty().split('&').filter { '=' in it }
             .associate { it.substringBefore('=') to URLDecoder.decode(it.substringAfter('='), Charsets.UTF_8) }
@@ -109,6 +121,8 @@ object CompanionServer {
         when {
             path == "/api/sync/bundle" && exchange.requestMethod == "GET" ->
                 reply(exchange, 200, "application/json", compactJson(FolderSync.snapshot()))
+            path == "/api/sync/accounts" && exchange.requestMethod == "GET" ->
+                reply(exchange, 200, "application/json", compactJson(accountsBundle()))
             path == "/api/sync/merge" && exchange.requestMethod == "POST" -> merge(exchange)
             path == "/api/bridge/providers" && exchange.requestMethod == "GET" ->
                 reply(exchange, 200, "application/json", compactJson(providers()))
@@ -117,6 +131,25 @@ object CompanionServer {
             path.startsWith("/api/watchparty/") -> watchParty(exchange, path)
             else -> reply(exchange, 404, "text/plain", "")
         }
+    }
+
+    /** Full configuration bundle for 1-click LAN sync to Android TV & Samsung TizenOS. */
+    private fun accountsBundle(): Map<String, Any?> {
+        val s = Store.settings
+        return mapOf(
+            "profiles" to s.profiles,
+            "currentProfile" to s.currentProfile,
+            "theme" to s.theme,
+            "primaryColor" to s.primaryColor,
+            "stremioAccount" to s.stremioAccount,
+            "stremioAddons" to s.stremioAddons,
+            "nuvioRepos" to s.nuvioRepos,
+            "disabledNuvioPlugins" to s.disabledNuvioPlugins,
+            "iptvAccounts" to s.iptvAccounts,
+            "mediaServerAccounts" to s.mediaServerAccounts,
+            "sourcePreferences" to s.sourcePreferences,
+            "preferredQuality" to s.preferredQuality,
+        )
     }
 
     /** Merges the posted snapshot into this computer and answers the merged snapshot. */
@@ -166,7 +199,7 @@ object CompanionServer {
                 }
                 "/api/bridge/search" -> api.search(query["q"].orEmpty()).orEmpty().map(::item)
                 "/api/bridge/details" -> details(api.load(query["url"].orEmpty()))
-                "/api/bridge/streams" -> streams(api, query["data"].orEmpty())
+                "/api/bridge/streams" -> streams(exchange, api, query["data"].orEmpty(), forceProxy = query["proxy"] == "1")
                 else -> return reply(exchange, 404, "text/plain", "")
             }
         }.getOrElse {
@@ -177,6 +210,38 @@ object CompanionServer {
 
     private fun details(response: LoadResponse?): Map<String, Any?> {
         if (response == null) return mapOf("error" to "introuvable")
+        val directData = when (response) {
+            is MovieLoadResponse -> response.dataUrl
+            is LiveStreamLoadResponse -> response.dataUrl
+            is TorrentLoadResponse -> response.torrent
+            else -> null
+        }
+        val episodes = when (response) {
+            is TvSeriesLoadResponse -> response.episodes.map { ep ->
+                mapOf(
+                    "name" to ep.name,
+                    "season" to ep.season,
+                    "episode" to ep.episode,
+                    "data" to ep.data,
+                    "poster" to ep.posterUrl,
+                    "description" to ep.description,
+                )
+            }
+            is AnimeLoadResponse -> response.episodes.entries.flatMap { (dub, list) ->
+                list.map { ep ->
+                    mapOf(
+                        "name" to ep.name,
+                        "season" to ep.season,
+                        "episode" to ep.episode,
+                        "data" to ep.data,
+                        "poster" to ep.posterUrl,
+                        "description" to ep.description,
+                        "dub" to dub.name,
+                    )
+                }
+            }
+            else -> null
+        }
         return mapOf(
             "name" to response.name,
             "url" to response.url,
@@ -189,30 +254,48 @@ object CompanionServer {
             "tags" to response.tags,
             "duration" to response.duration,
             "score" to response.score?.toDouble(10),
-            "episodes" to (response as? TvSeriesLoadResponse)?.episodes?.map { ep ->
-                mapOf(
-                    "name" to ep.name,
-                    "season" to ep.season,
-                    "episode" to ep.episode,
-                    "data" to ep.data,
-                    "poster" to ep.posterUrl,
-                    "description" to ep.description,
-                )
-            },
+            "data" to directData,
+            "episodes" to episodes,
         )
     }
 
-    /** Resolved links of a title: direct URLs a TV player (Samsung AVPlay…) can open. */
-    private suspend fun streams(api: com.lagradost.cloudstream3.MainAPI, data: String): List<Map<String, Any?>> {
+    /**
+     * Resolved links of a title, ready for TV players (Samsung AVPlay, Android TV ExoPlayer):
+     * - Torrents are prepared via [TorrentEngine] and exposed over LAN HTTP via [CastProxy].
+     * - Header-gated streams (Referer/Cookie/custom UA) or `proxy=1` requests are proxied via [CastProxy].
+     */
+    private suspend fun streams(
+        exchange: HttpExchange,
+        api: com.lagradost.cloudstream3.MainAPI,
+        data: String,
+        forceProxy: Boolean = false,
+    ): List<Map<String, Any?>> {
         val links = mutableListOf<com.lagradost.cloudstream3.utils.ExtractorLink>()
-        api.loadLinks(data, false, {}) { links += it }
-        return links.map { link ->
+        val subs = mutableListOf<SubtitleFile>()
+        api.loadLinks(data, false, { subs += it }) { links += it }
+        val clientHost = exchange.remoteAddress.address.hostAddress ?: "127.0.0.1"
+        val subMaps = subs.distinctBy { it.url }.map { mapOf("lang" to it.lang, "url" to it.url) }
+        return links.mapNotNull { link ->
+            val resolvedUrl = when {
+                TorrentEngine.isTorrent(link) -> {
+                    if (!TorrentEngine.available) return@mapNotNull null
+                    val localHttp = runCatching { TorrentEngine.prepare(link, Playable(data, null, api.name)) }.getOrNull()
+                        ?: return@mapNotNull null
+                    runCatching { CastProxy.publish(localHttp, emptyMap(), clientHost) }.getOrDefault(localHttp)
+                }
+                forceProxy || link.headers.isNotEmpty() || link.referer.isNotBlank() -> {
+                    runCatching { CastProxy.publish(link.url, link.getAllHeaders(), clientHost) }.getOrDefault(link.url)
+                }
+                else -> link.url
+            }
             mapOf(
                 "name" to link.name,
-                "url" to link.url,
+                "url" to resolvedUrl,
+                "originalUrl" to link.url,
                 "quality" to link.quality,
                 "type" to link.type.name,
-                "headers" to link.headers,
+                "headers" to link.getAllHeaders(),
+                "subtitles" to subMaps,
             )
         }
     }
@@ -245,6 +328,9 @@ object CompanionServer {
         exchange.responseHeaders.add("Content-Type", type)
         exchange.responseHeaders.add("Cache-Control", "no-store")
         exchange.responseHeaders.add("X-Content-Type-Options", "nosniff")
+        exchange.responseHeaders.add("Access-Control-Allow-Origin", "*")
+        exchange.responseHeaders.add("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        exchange.responseHeaders.add("Access-Control-Allow-Headers", "Content-Type, X-MonCloudi-Token")
         exchange.sendResponseHeaders(code, if (bytes.isEmpty()) -1 else bytes.size.toLong())
         if (bytes.isNotEmpty()) exchange.responseBody.use { it.write(bytes) }
         exchange.close()

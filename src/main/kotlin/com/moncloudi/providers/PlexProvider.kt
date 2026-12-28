@@ -51,7 +51,10 @@ class PlexProvider(val account: MediaServerAccount) : MainAPI() {
     override val supportedTypes = setOf(TvType.Movie, TvType.TvSeries)
 
     private val scheme = "plex://${account.id}"
-    private val server get() = account.serverUrl.trimEnd('/')
+    private val candidateServers: List<String> =
+        (listOf(account.serverUrl) + account.alternateUrls).map { it.trimEnd('/') }.filter { it.isNotBlank() }.distinct()
+    @Volatile private var activeServer: String = candidateServers.firstOrNull() ?: account.serverUrl.trimEnd('/')
+    private val server get() = activeServer
 
     /** En-têtes envoyés sur chaque requête au serveur. */
     private val plexHeaders = mapOf(
@@ -142,7 +145,7 @@ class PlexProvider(val account: MediaServerAccount) : MainAPI() {
                 val metadata = container?.get("Metadata").items().ifEmpty {
                     container?.get("Hub").items().flatMap { it.get("Metadata").items() }
                 }
-                metadata.mapNotNull { it.toSearchResponse() }
+                metadata.mapNotNull { it.toSearchResponse(fromContinue = true) }.distinctBy { it.url }
             }
             request.data.startsWith("section:") -> {
                 val key = request.data.removePrefix("section:")
@@ -160,8 +163,8 @@ class PlexProvider(val account: MediaServerAccount) : MainAPI() {
         )
     }
 
-    /** Film ou série Plex en réponse de recherche ; null pour les autres types (épisodes, musique…). */
-    private fun JsonNode.toSearchResponse(): SearchResponse? {
+    /** Film, série ou épisode en cours Plex en réponse de recherche ; null pour la musique, etc. */
+    private fun JsonNode.toSearchResponse(fromContinue: Boolean = false): SearchResponse? {
         val ratingKey = str("ratingKey") ?: return null
         val title = str("title") ?: return null
         val poster = img(str("thumb"))
@@ -177,6 +180,17 @@ class PlexProvider(val account: MediaServerAccount) : MainAPI() {
                 posterUrl = poster
                 this.year = year
                 this.score = score
+            }
+            // /hubs/continueWatching renvoie les épisodes en cours pour les séries : on pointe vers la série parente.
+            "episode" -> if (!fromContinue) null else {
+                val showKey = str("grandparentRatingKey") ?: return null
+                val showTitle = str("grandparentTitle") ?: title
+                val epArt = img(str("art")) ?: img(str("thumb")) ?: img(str("grandparentThumb"))
+                newTvSeriesSearchResponse(showTitle, "$scheme/show/$showKey", TvType.TvSeries, fix = false) {
+                    posterUrl = epArt
+                    this.year = year
+                    this.score = score
+                }
             }
             else -> null
         }
@@ -278,23 +292,21 @@ class PlexProvider(val account: MediaServerAccount) : MainAPI() {
         val meta = getJson("/library/metadata/$ratingKey").get("MediaContainer")?.get("Metadata").items()
             .firstOrNull() ?: return false
         var emitted = false
-        // Une entrée Media par version du fichier (plusieurs débits, plusieurs disques) :
-        // chacune donne un lien Direct Play, via le premier fichier (Part) de la version.
         for (media in meta.get("Media").items()) {
             val quality = qualityOf(media.str("videoResolution"))
             val part = media.get("Part").items().firstOrNull() ?: continue
             val key = part.str("key") ?: continue
-            callback(newExtractorLink(name, "Plex · Direct Play", authUrl(key), ExtractorLinkType.VIDEO) {
+            val badgeSummary = mediaLabelSummary(media, part, quality)
+            val directName = listOf("Plex · Direct Play", badgeSummary).filter { it.isNotBlank() }.joinToString(" · ")
+            callback(newExtractorLink(name, directName, authUrl(key), ExtractorLinkType.VIDEO) {
                 this.quality = quality
             })
             emitted = true
-            // Sous-titres du fichier : best-effort, un souci ici ne doit pas casser la lecture.
             try {
                 for (stream in part.get("Stream").items()) {
-                    // streamType 3 = piste de sous-titres.
                     if (stream.str("streamType") != "3") continue
                     val streamKey = stream.str("key") ?: continue
-                    val label = stream.str("language") ?: stream.str("code") ?: "?"
+                    val label = stream.str("displayTitle") ?: stream.str("language") ?: stream.str("languageCode") ?: "?"
                     subtitleCallback(newSubtitleFile(label, authUrl(streamKey)))
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -303,31 +315,132 @@ class PlexProvider(val account: MediaServerAccount) : MainAPI() {
                 Logger.info("Plex ${account.name} : sous-titres illisibles (${t.javaClass.simpleName})")
             }
         }
+        if (emitted) {
+            // Repli HLS transcodé si le lecteur / la TV ne supporte pas le codec Direct Play.
+            val hlsPath = "/video/:/transcode/universal/start.m3u8?path=${URLEncoder.encode("/library/metadata/$ratingKey", Charsets.UTF_8)}" +
+                "&mediaIndex=0&partIndex=0&protocol=hls&directPlay=0&directStream=1&videoResolution=1920x1080" +
+                "&X-Plex-Client-Identifier=${URLEncoder.encode(account.clientId, Charsets.UTF_8)}&X-Plex-Product=MonCloudi"
+            callback(newExtractorLink(name, "Plex · HLS Transcode · 1080p", authUrl(hlsPath), ExtractorLinkType.M3U8) {
+                this.quality = 1080
+            })
+        }
         return emitted
     }
+
+    /** Formats resolution, HDR/DV, audio codec, language and file size for TechBadges & SmartPicker. */
+    private fun mediaLabelSummary(media: JsonNode, part: JsonNode, quality: Int): String {
+        val parts = mutableListOf<String>()
+        parts += when {
+            quality >= 2160 -> "4K"
+            quality >= 1440 -> "1440p"
+            quality >= 1080 -> "1080p"
+            quality >= 720 -> "720p"
+            else -> "${quality}p"
+        }
+        val streams = part.get("Stream").items()
+        val video = streams.firstOrNull { it.str("streamType") == "1" }
+        val hdr = listOfNotNull(video?.str("displayTitle"), video?.str("colorTrc"), video?.str("DOVIPresent")).joinToString(" ").lowercase()
+        when {
+            "dovi" in hdr || "dolby vision" in hdr || video?.path("DOVIPresent")?.asBoolean(false) == true -> parts += "Dolby Vision"
+            "hdr10+" in hdr -> parts += "HDR10+"
+            "hdr" in hdr || "smpte2084" in hdr -> parts += "HDR"
+        }
+        val audios = streams.filter { it.str("streamType") == "2" }
+        val audioCodec = media.str("audioCodec")?.uppercase() ?: audios.firstOrNull()?.str("codec")?.uppercase()
+        val audioChannels = media.int("audioChannels") ?: audios.firstOrNull()?.int("channels")
+        val hasAtmos = audios.any { (it.str("displayTitle") ?: "").contains("atmos", ignoreCase = true) }
+        when {
+            hasAtmos -> parts += "ATMOS"
+            audioChannels != null && audioChannels >= 6 -> parts += "${audioCodec ?: "5.1"} 5.1"
+            audioCodec != null -> parts += audioCodec
+        }
+        val langs = audios.mapNotNull { (it.str("languageCode") ?: it.str("language"))?.lowercase() }.toSet()
+        val hasFr = langs.any { it.startsWith("fr") }
+        val hasOther = langs.any { !it.startsWith("fr") && it != "und" }
+        when {
+            hasFr && hasOther -> parts += "MULTI VF"
+            hasFr -> parts += "VF"
+        }
+        val sizeBytes = part.str("size")?.toLongOrNull() ?: 0L
+        if (sizeBytes > 0L) {
+            val gb = sizeBytes / (1024.0 * 1024.0 * 1024.0)
+            parts += if (gb >= 1.0) "%.1f Go".format(java.util.Locale.US, gb) else "${sizeBytes / (1024 * 1024)} Mo"
+        }
+        return parts.joinToString(" · ")
+    }
+
+    /**
+     * Super-aggregator lookup: searches this Plex server for [title]/[year] and emits its Direct Play
+     * links if found (giving local servers +100 priority in SmartPicker even when browsing Stremio/CloudStream).
+     */
+    suspend fun findLinksFor(
+        title: String,
+        year: Int?,
+        isSeries: Boolean,
+        season: Int?,
+        episode: Int?,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit,
+    ): Boolean {
+        val wanted = com.moncloudi.core.Recommender.normalizedTitle(com.moncloudi.providers.Cinemeta.cleanTitle(title))
+        if (wanted.isBlank()) return false
+        val encoded = URLEncoder.encode(com.moncloudi.providers.Cinemeta.cleanTitle(title), Charsets.UTF_8)
+        val hits = runCatching { getJson("/search?query=$encoded").get("MediaContainer")?.get("Metadata").items() }.getOrDefault(emptyList())
+        val expectedType = if (isSeries) "show" else "movie"
+        val matched = hits.firstOrNull { node ->
+            node.str("type") == expectedType &&
+                com.moncloudi.core.Recommender.normalizedTitle(node.str("title").orEmpty()) == wanted &&
+                (year == null || node.str("year")?.toIntOrNull()?.let { kotlin.math.abs(it - year) <= 1 } != false)
+        } ?: return false
+        val ratingKey = matched.str("ratingKey") ?: return false
+        if (!isSeries) {
+            return loadLinks("plex|$ratingKey", false, subtitleCallback, callback)
+        }
+        if (season == null || episode == null) return false
+        val leaves = runCatching { getJson("/library/metadata/$ratingKey/allLeaves").get("MediaContainer")?.get("Metadata").items() }.getOrDefault(emptyList())
+        val epKey = leaves.firstOrNull { it.int("parentIndex") == season && it.int("index") == episode }?.str("ratingKey") ?: return false
+        return loadLinks("plex|$epKey", false, subtitleCallback, callback)
+    }
+
+    /** Trickplay / BIF timeline thumbnail URL for an item part (null if server has no media index). */
+    suspend fun bifIndexUrl(ratingKey: String): String? = runCatching {
+        val meta = getJson("/library/metadata/$ratingKey").get("MediaContainer")?.get("Metadata").items().firstOrNull()
+        val partId = meta?.get("Media")?.items()?.firstOrNull()?.get("Part")?.items()?.firstOrNull()?.str("id") ?: return@runCatching null
+        authUrl("/library/parts/$partId/indexes/sd")
+    }.getOrNull()
 
     /** Résolution annoncée par Plex (« 4k », « 1080 »…) convertie en hauteur pour le lecteur. */
     private fun qualityOf(resolution: String?): Int = when (resolution?.lowercase()) {
         "4k", "2160" -> 2160
+        "1440" -> 1440
         "1080" -> 1080
         "720" -> 720
         "480" -> 480
         else -> 1080
     }
 
-    /** GET JSON authentifié sur le serveur ; erreur française claire s'il ne répond pas. */
+    /** GET JSON authentifié sur le serveur avec bascule automatique vers les URL de repli ; erreur française claire si tout échoue. */
     private suspend fun getJson(path: String): JsonNode {
-        val response = try {
-            app.get("$server$path", headers = plexHeaders, timeout = 30, cacheTime = 0)
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (t: Throwable) {
-            throw IllegalStateException("Serveur Plex « ${account.name} » injoignable : vérifiez son adresse et qu'il est allumé.")
+        val order = (listOf(activeServer) + candidateServers).distinct()
+        var lastCode: Int? = null
+        for (base in order) {
+            val response = try {
+                app.get("$base$path", headers = plexHeaders, timeout = 15, cacheTime = 0)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                continue
+            }
+            if (response.code in 200..299) {
+                activeServer = base
+                return runCatching { mapper.readTree(response.text) }.getOrNull()
+                    ?: throw IllegalStateException("Le serveur Plex « ${account.name} » a renvoyé une réponse illisible.")
+            }
+            lastCode = response.code
         }
-        if (response.code !in 200..299) {
-            throw IllegalStateException("Le serveur Plex « ${account.name} » a répondu l'erreur HTTP ${response.code}.")
+        if (lastCode != null) {
+            throw IllegalStateException("Le serveur Plex « ${account.name} » a répondu l'erreur HTTP $lastCode.")
         }
-        return runCatching { mapper.readTree(response.text) }.getOrNull()
-            ?: throw IllegalStateException("Le serveur Plex « ${account.name} » a renvoyé une réponse illisible.")
+        throw IllegalStateException("Serveur Plex « ${account.name} » injoignable : vérifiez son adresse et qu'il est allumé.")
     }
 }

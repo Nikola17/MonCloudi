@@ -128,6 +128,7 @@ fun App(nav: Navigator) {
                                     is Route.Actor -> ActorScreen(route)
                                     is Route.Settings -> SettingsPageScreen(route.page)
                                     Route.TvGuide -> TvGuideScreen()
+                                    Route.MultiLive -> MultiLiveScreen()
                                     Route.Stats -> StatsScreen()
                                 }
                             }

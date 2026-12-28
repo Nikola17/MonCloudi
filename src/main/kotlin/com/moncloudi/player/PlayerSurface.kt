@@ -136,8 +136,8 @@ object PlayerSurface {
         // Windows: make mpv's child window click-through so the mouse reaches the video canvas
         // (click = pause, double-click = full screen, move = show the controls).
         if (Store.settings.playerMousePassthrough) VideoInputPassThrough.apply(handle, process.pid())
-        // "Plein écran" in the settings: the window goes full screen with the video.
-        if (Store.settings.fullscreen && !fullscreen && !pip) switchFullscreen(true)
+        // "Plein écran" in the settings: the window goes full screen with the video (always on EDT/UI thread).
+        ui { if (Store.settings.fullscreen && !fullscreen && !pip) switchFullscreen(true) }
         if (ipcPath != null) scope.launch {
             lastMpvFullscreen = null
             val watchedProps = (listOf("fullscreen") + PlayerController.observedProperties).distinct()

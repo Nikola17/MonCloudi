@@ -57,6 +57,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.moncloudi.tv.core.IptvAccount
 import com.moncloudi.tv.core.IptvType
+import com.moncloudi.tv.core.MediaServerAccount
+import com.moncloudi.tv.core.MediaServerKind
+import com.moncloudi.tv.core.NuvioRepoEntry
 import com.moncloudi.tv.core.RepositoryEntry
 import com.moncloudi.tv.core.StremioAddonEntry
 import com.moncloudi.tv.core.TvStore
@@ -67,6 +70,10 @@ import com.moncloudi.tv.plugins.TvPluginManager
 import com.moncloudi.tv.providers.BuiltinProviders
 import com.moncloudi.tv.providers.IptvProvider
 import com.moncloudi.tv.providers.StremioHub
+import com.moncloudi.tv.providers.TvCompanionClient
+import com.moncloudi.tv.providers.TvJellyfinClient
+import com.moncloudi.tv.providers.TvNuvioRepository
+import com.moncloudi.tv.providers.TvPlexClient
 import com.moncloudi.tv.providers.TvStremioAccountClient
 import io.nayuki.qrcodegen.QrCode
 import kotlinx.coroutines.Dispatchers
@@ -81,7 +88,10 @@ private enum class TvAddonTab(val label: String) {
     All("Tous mes addons"),
     CloudStream("CloudStream"),
     Stremio("Stremio"),
+    Nuvio("Nuvio JS"),
+    Servers("Plex / Jellyfin"),
     Iptv("IPTV"),
+    Bridge("Pont PC & Sync"),
 }
 
 /**
@@ -106,9 +116,16 @@ fun TvAddonsScreen(onToast: (String) -> Unit) {
     var syncingStremio by remember { mutableStateOf(false) }
     var editingIptv by remember { mutableStateOf<IptvAccount?>(null) }
     var editingIptvIsNew by remember { mutableStateOf(false) }
+    var showPlexDialog by remember { mutableStateOf(false) }
+    var showJellyfinDialog by remember { mutableStateOf(false) }
+    var nuvioUrlInput by remember { mutableStateOf("") }
+    var nuvioBusy by remember { mutableStateOf(false) }
+    var pcHostInput by remember(s.companionHostUrl) { mutableStateOf(s.companionHostUrl) }
+    var pcTokenInput by remember(s.companionToken) { mutableStateOf(s.companionToken) }
+    var pcSyncing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
-    val totalCount = s.installedPlugins.size + s.stremioAddons.size + s.iptvAccounts.size
+    val totalCount = s.installedPlugins.size + s.stremioAddons.size + s.iptvAccounts.size + s.mediaServerAccounts.size + s.nuvioRepos.size
 
     fun addCloudStreamRepo() {
         val typed = newRepoInput.trim()
@@ -161,7 +178,10 @@ fun TvAddonsScreen(onToast: (String) -> Unit) {
             TvFilterPill("${TvAddonTab.All.label} ($totalCount)", selected = activeTab == TvAddonTab.All, onClick = { activeTab = TvAddonTab.All })
             TvFilterPill("CloudStream (${s.installedPlugins.size})", selected = activeTab == TvAddonTab.CloudStream, onClick = { activeTab = TvAddonTab.CloudStream })
             TvFilterPill("Stremio (${s.stremioAddons.size})", selected = activeTab == TvAddonTab.Stremio, onClick = { activeTab = TvAddonTab.Stremio })
+            TvFilterPill("Nuvio JS (${s.nuvioRepos.size})", selected = activeTab == TvAddonTab.Nuvio, onClick = { activeTab = TvAddonTab.Nuvio })
+            TvFilterPill("Plex / Jellyfin (${s.mediaServerAccounts.size})", selected = activeTab == TvAddonTab.Servers, onClick = { activeTab = TvAddonTab.Servers })
             TvFilterPill("IPTV (${s.iptvAccounts.size})", selected = activeTab == TvAddonTab.Iptv, onClick = { activeTab = TvAddonTab.Iptv })
+            TvFilterPill("Pont PC & Sync", selected = activeTab == TvAddonTab.Bridge, onClick = { activeTab = TvAddonTab.Bridge })
         }
 
         LazyColumn(
@@ -443,6 +463,135 @@ fun TvAddonsScreen(onToast: (String) -> Unit) {
                     }
                 }
 
+                TvAddonTab.Nuvio -> {
+                    item(key = "nuvio-add") {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("Plugins Nuvio (JavaScript natif V8)", style = MaterialTheme.typography.titleMedium, color = Color.White)
+                            Text("Collez l'adresse d'un dépôt Nuvio (manifest.json) : ses scrapers JS tournent nativement sur votre TV et s'agrègent avec vos autres sources.", color = CsColors.TextMuted, fontSize = 13.sp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedTextField(nuvioUrlInput, { nuvioUrlInput = it }, placeholder = { Text("https://…/manifest.json") }, singleLine = true, modifier = Modifier.weight(1f))
+                                TvButton(if (nuvioBusy) "Ajout…" else "Ajouter", primary = true, onClick = {
+                                    if (nuvioBusy || nuvioUrlInput.isBlank()) return@TvButton
+                                    nuvioBusy = true
+                                    scope.launch {
+                                        runCatching {
+                                            val normalized = TvNuvioRepository.normalize(nuvioUrlInput)
+                                            val plugins = TvNuvioRepository.fetch(normalized)
+                                            val name = normalized.substringBefore("/manifest.json").substringAfterLast('/').ifBlank { normalized }
+                                            TvStore.updateSettings { st ->
+                                                st.copy(nuvioRepos = st.nuvioRepos.filterNot { it.url.equals(normalized, true) } + NuvioRepoEntry(normalized, name, true))
+                                            }
+                                            nuvioUrlInput = ""
+                                            onToast("Dépôt Nuvio ajouté : ${plugins.size} plugin(s)")
+                                        }.onFailure { onToast("Dépôt invalide : ${it.message}") }
+                                        nuvioBusy = false
+                                    }
+                                })
+                            }
+                        }
+                    }
+                    items(s.nuvioRepos, key = { "nv:${it.url}" }) { repo ->
+                        val count = TvNuvioRepository.cached(repo.url).size
+                        UnifiedAddonCard(
+                            title = repo.name.ifBlank { repo.url },
+                            subtitle = "${repo.url} · $count plugin(s)",
+                            badge = "Nuvio JS",
+                            badgeColor = Color(0xFF3DDC97),
+                            statusText = if (repo.enabled) "Actif (V8 natif)" else "Désactivé",
+                            statusOk = repo.enabled,
+                            icon = { Icon(Icons.Default.Extension, null, tint = Color(0xFF3DDC97)) },
+                        ) {
+                            Switch(repo.enabled, onCheckedChange = { v ->
+                                TvStore.updateSettings { st -> st.copy(nuvioRepos = st.nuvioRepos.map { if (it.url == repo.url) it.copy(enabled = v) else it }) }
+                            })
+                            TvFocusBox(onClick = {
+                                TvStore.updateSettings { st -> st.copy(nuvioRepos = st.nuvioRepos.filterNot { it.url == repo.url }) }
+                            }, modifier = Modifier.size(38.dp)) {
+                                Icon(Icons.Default.Delete, "Supprimer", tint = CsColors.Error, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+
+                TvAddonTab.Servers -> {
+                    item(key = "srv-actions") {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            TvButton("Connecter Plex (QR / PIN)", primary = true, onClick = { showPlexDialog = true }) { fg ->
+                                Icon(Icons.Default.QrCode2, null, tint = fg, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(5.dp))
+                            }
+                            TvButton("Connecter Jellyfin / Emby", onClick = { showJellyfinDialog = true }) { fg ->
+                                Icon(Icons.Default.Add, null, tint = fg, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(5.dp))
+                            }
+                        }
+                    }
+                    if (s.mediaServerAccounts.isEmpty()) {
+                        item { MessageBox("Aucun serveur personnel connecté", "Connectez votre serveur Plex (code PIN + QR) ou Jellyfin (découverte LAN + Quick Connect) pour lire vos films en Direct Play.", Modifier.fillMaxWidth().padding(top = 14.dp)) }
+                    } else {
+                        items(s.mediaServerAccounts, key = { "ms:${it.id}" }) { acc ->
+                            val accent = if (acc.kind == MediaServerKind.PLEX) Color(0xFFE5A00D) else Color(0xFF00A4DC)
+                            UnifiedAddonCard(
+                                title = acc.name,
+                                subtitle = "${acc.kind.name} · ${acc.userName} · ${acc.serverUrl}",
+                                badge = acc.kind.name,
+                                badgeColor = accent,
+                                statusText = if (acc.enabled) "Actif · Direct Play prioritaire" else "Désactivé",
+                                statusOk = acc.enabled,
+                                icon = { Icon(Icons.Default.LiveTv, null, tint = accent) },
+                            ) {
+                                Switch(acc.enabled, onCheckedChange = { v ->
+                                    TvStore.updateSettings { st -> st.copy(mediaServerAccounts = st.mediaServerAccounts.map { if (it.id == acc.id) it.copy(enabled = v) else it }) }
+                                    scope.launch { BuiltinProviders.reload(); TvHomeState.reset() }
+                                })
+                                TvFocusBox(onClick = {
+                                    TvStore.updateSettings { st -> st.copy(mediaServerAccounts = st.mediaServerAccounts.filterNot { it.id == acc.id }) }
+                                    scope.launch { BuiltinProviders.reload(); TvHomeState.reset() }
+                                }, modifier = Modifier.size(38.dp)) {
+                                    Icon(Icons.Default.Delete, "Supprimer", tint = CsColors.Error, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                TvAddonTab.Bridge -> {
+                    item(key = "pc-bridge") {
+                        Column(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(CsColors.Surface).padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text("MonCloudi Sync LAN & Pont PC", style = MaterialTheme.typography.titleMedium, color = Color.White)
+                            Text(
+                                "Activez « MonCloudi Sync & Pont PC » sur votre PC (Paramètres → Général), puis saisissez son adresse et son jeton ci-dessous pour synchroniser vos profils, comptes (Stremio, IPTV, Plex, Jellyfin, Nuvio) et bibliothèque, et accéder aux extensions/torrents du PC.",
+                                color = CsColors.TextMuted, fontSize = 13.sp,
+                            )
+                            OutlinedTextField(pcHostInput, { pcHostInput = it }, label = { Text("Adresse du PC (ex : http://192.168.1.10:8787)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(pcTokenInput, { pcTokenInput = it }, label = { Text("Jeton d'appairage") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                TvButton(if (pcSyncing) "Synchronisation…" else "Synchroniser & connecter le Pont PC", primary = true, onClick = {
+                                    if (pcSyncing) return@TvButton
+                                    pcSyncing = true
+                                    scope.launch {
+                                        runCatching { TvCompanionClient.syncFromPc(pcHostInput, pcTokenInput) }
+                                            .onSuccess { msg -> TvHomeState.reset(); onToast(msg) }
+                                            .onFailure { onToast("Échec : ${it.message}") }
+                                        pcSyncing = false
+                                    }
+                                })
+                                if (s.companionHostUrl.isNotBlank()) {
+                                    TvButton("Déconnecter", onClick = {
+                                        TvStore.updateSettings { it.copy(companionHostUrl = "", companionToken = "") }
+                                        pcHostInput = ""; pcTokenInput = ""
+                                        scope.launch { BuiltinProviders.reload(); TvHomeState.reset() }
+                                        onToast("Pont PC déconnecté")
+                                    })
+                                }
+                            }
+                        }
+                    }
+                }
+
                 TvAddonTab.Iptv -> {
                     item {
                         TvButton("Ajouter un compte IPTV", primary = true, onClick = {
@@ -662,6 +811,30 @@ fun TvAddonsScreen(onToast: (String) -> Unit) {
         )
     }
 
+    if (showPlexDialog) {
+        TvPlexLinkDialog(
+            onDismiss = { showPlexDialog = false },
+            onSaved = { acc ->
+                TvStore.updateSettings { st -> st.copy(mediaServerAccounts = st.mediaServerAccounts + acc) }
+                showPlexDialog = false
+                scope.launch { BuiltinProviders.reload(); TvHomeState.reset() }
+                onToast("Serveur Plex « ${acc.name} » connecté")
+            },
+        )
+    }
+
+    if (showJellyfinDialog) {
+        TvJellyfinDialog(
+            onDismiss = { showJellyfinDialog = false },
+            onSaved = { acc ->
+                TvStore.updateSettings { st -> st.copy(mediaServerAccounts = st.mediaServerAccounts + acc) }
+                showJellyfinDialog = false
+                scope.launch { BuiltinProviders.reload(); TvHomeState.reset() }
+                onToast("Serveur Jellyfin « ${acc.name} » connecté")
+            },
+        )
+    }
+
     if (showStremioQrLogin) {
         TvStremioQrLoginDialog(
             onDismiss = { showStremioQrLogin = false },
@@ -831,6 +1004,178 @@ private fun TvStremioEmailLoginDialog(
             }) { Text(if (loading) "Synchronisation…" else "Se connecter") }
         },
         dismissButton = { TextButton(enabled = !loading, onClick = onDismiss) { Text("Annuler") } },
+    )
+}
+
+@Composable
+private fun TvPlexLinkDialog(onDismiss: () -> Unit, onSaved: (MediaServerAccount) -> Unit) {
+    val clientId = remember { UUID.randomUUID().toString() }
+    var pin by remember { mutableStateOf<TvPlexClient.Pin?>(null) }
+    var token by remember { mutableStateOf("") }
+    var userName by remember { mutableStateOf("") }
+    var servers by remember { mutableStateOf<List<TvPlexClient.Server>>(emptyList()) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        try {
+            val created = TvPlexClient.createPin(clientId)
+            pin = created
+            repeat(80) {
+                delay(3_000)
+                val tok = TvPlexClient.pollPin(clientId, created.id)
+                if (!tok.isNullOrBlank()) {
+                    token = tok
+                    userName = TvPlexClient.userName(tok, clientId).orEmpty()
+                    servers = TvPlexClient.servers(tok, clientId)
+                    return@LaunchedEffect
+                }
+            }
+            error = "Code Plex expiré."
+        } catch (t: Throwable) {
+            error = t.message ?: "Impossible de contacter plex.tv"
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Connecter Plex") },
+        text = {
+            Column(Modifier.width(460.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                when {
+                    error != null -> Text(error!!, color = CsColors.Error)
+                    servers.isNotEmpty() -> {
+                        Text("Choisissez votre serveur Plex :", color = CsColors.TextMuted)
+                        servers.forEach { srv ->
+                            TvButton("${srv.name} (${if (srv.local) "LAN" else "Distant"})", primary = true, modifier = Modifier.fillMaxWidth(), onClick = {
+                                onSaved(
+                                    MediaServerAccount(
+                                        id = UUID.randomUUID().toString().take(8),
+                                        kind = MediaServerKind.PLEX,
+                                        name = srv.name,
+                                        serverUrl = srv.url,
+                                        alternateUrls = srv.alternateUrls,
+                                        accessToken = token,
+                                        userName = userName,
+                                        clientId = clientId,
+                                    ),
+                                )
+                            })
+                        }
+                    }
+                    pin != null -> {
+                        Text("Scannez ce QR ou entrez le code sur plex.tv/link :", color = CsColors.TextMuted, fontSize = 13.sp)
+                        TvQrImage("https://plex.tv/link/?pin=${pin!!.code}", Modifier.size(180.dp))
+                        Text(pin!!.code, fontSize = 34.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 8.sp, color = Color.White)
+                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    }
+                    else -> CircularProgressIndicator(Modifier.size(28.dp))
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Fermer") } },
+    )
+}
+
+@Composable
+private fun TvJellyfinDialog(onDismiss: () -> Unit, onSaved: (MediaServerAccount) -> Unit) {
+    val scope = rememberCoroutineScope()
+    val clientId = remember { UUID.randomUUID().toString() }
+    var url by remember { mutableStateOf("http://") }
+    var mode by remember { mutableStateOf("quickconnect") }
+    var user by remember { mutableStateOf("") }
+    var pass by remember { mutableStateOf("") }
+    var discovered by remember { mutableStateOf<List<TvJellyfinClient.DiscoveredServer>>(emptyList()) }
+    var qc by remember { mutableStateOf<TvJellyfinClient.QuickConnectSession?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    fun done(auth: TvJellyfinClient.Auth) {
+        onSaved(
+            MediaServerAccount(
+                id = UUID.randomUUID().toString().take(8),
+                kind = MediaServerKind.JELLYFIN,
+                name = listOf(auth.serverName, auth.userName).filter { it.isNotBlank() }.joinToString(" · "),
+                serverUrl = url.trim().trimEnd('/'),
+                accessToken = auth.token,
+                userId = auth.userId,
+                userName = auth.userName,
+                clientId = clientId,
+            ),
+        )
+    }
+
+    LaunchedEffect(Unit) {
+        discovered = TvJellyfinClient.discoverLanServers()
+        if (url == "http://" && discovered.isNotEmpty()) url = discovered.first().address
+    }
+
+    LaunchedEffect(qc) {
+        val sess = qc ?: return@LaunchedEffect
+        repeat(80) {
+            delay(3_000)
+            val auth = runCatching { TvJellyfinClient.pollQuickConnect(url, clientId, sess.secret) }.getOrNull()
+            if (auth != null) {
+                done(auth)
+                return@LaunchedEffect
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Connecter Jellyfin / Emby") },
+        text = {
+            Column(Modifier.width(480.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(url, { url = it; qc = null }, label = { Text("Adresse (http://192.168.x.x:8096)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                if (discovered.isNotEmpty()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        discovered.forEach { d -> TvFilterPill(d.name, selected = url.trimEnd('/') == d.address, onClick = { url = d.address; qc = null }) }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TvFilterPill("Quick Connect (code)", selected = mode == "quickconnect", onClick = { mode = "quickconnect"; error = null })
+                    TvFilterPill("Identifiant / Mot de passe", selected = mode == "password", onClick = { mode = "password"; qc = null; error = null })
+                }
+                if (mode == "quickconnect") {
+                    if (qc == null) {
+                        Text("Générez un code à 6 chiffres et validez-le dans Jellyfin (Connexion rapide).", color = CsColors.TextMuted, fontSize = 13.sp)
+                    } else {
+                        Text(qc!!.code, fontSize = 34.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 6.sp, color = Color.White)
+                        Text("En attente de validation dans Jellyfin…", color = CsColors.TextMuted, fontSize = 12.sp)
+                    }
+                } else {
+                    OutlinedTextField(user, { user = it }, label = { Text("Identifiant") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(pass, { pass = it }, label = { Text("Mot de passe") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                }
+                if (error != null) Text(error!!, color = CsColors.Error, fontSize = 13.sp)
+            }
+        },
+        confirmButton = {
+            if (mode == "quickconnect") {
+                if (qc == null) {
+                    TextButton(enabled = !busy && url.length > 7, onClick = {
+                        busy = true; error = null
+                        scope.launch {
+                            runCatching { TvJellyfinClient.quickConnectInitiate(url, clientId) }
+                                .onSuccess { qc = it }
+                                .onFailure { error = it.message }
+                            busy = false
+                        }
+                    }) { Text(if (busy) "Demande…" else "Générer le code") }
+                }
+            } else {
+                TextButton(enabled = !busy && url.length > 7 && user.isNotBlank(), onClick = {
+                    busy = true; error = null
+                    scope.launch {
+                        runCatching { TvJellyfinClient.authenticate(url, clientId, user, pass) }
+                            .onSuccess { done(it) }
+                            .onFailure { error = it.message }
+                        busy = false
+                    }
+                }) { Text(if (busy) "Connexion…" else "Connecter") }
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Annuler") } },
     )
 }
 

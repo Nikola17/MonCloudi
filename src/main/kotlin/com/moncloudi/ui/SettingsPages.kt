@@ -197,6 +197,11 @@ fun PlayerSettings() {
         "Les copies cinéma (CAM, telesync, screener…) sont fortement déclassées tant qu'une source propre existe",
         s.sourcePreferences.excludeCamTs,
     ) { v -> Store.updateSettings { it.copy(sourcePreferences = it.sourcePreferences.copy(excludeCamTs = v)) } }
+    SettingsChoice(
+        "Taille maximale des fichiers",
+        listOf(0.0 to "Illimitée", 5.0 to "5 Go max", 10.0 to "10 Go max", 20.0 to "20 Go max", 40.0 to "40 Go max"),
+        s.sourcePreferences.maxFileSizeGb,
+    ) { v -> Store.updateSettings { it.copy(sourcePreferences = it.sourcePreferences.copy(maxFileSizeGb = v)) } }
     SettingsSwitch(
         "Pré-charger les sources à l'ouverture d'une fiche",
         "Les liens sont résolus en arrière-plan dès l'ouverture des détails : le clic Lecture démarre instantanément (cache 10 min)",
@@ -273,6 +278,11 @@ fun PlayerSettings() {
         "fps, débit, cache et décodage matériel dans le panneau de réglages du lecteur",
         s.statsForNerds,
     ) { v -> Store.updateSettings { it.copy(statsForNerds = v) } }
+    SettingsChoice(
+        "Upscaling & Shaders GPU (mpv)",
+        com.moncloudi.player.ShaderPresets.all.map { it.id to it.label },
+        s.videoShaderPreset,
+    ) { v -> Store.updateSettings { it.copy(videoShaderPreset = v) } }
 
     SettingsCategory("TV en direct")
     SettingsChoice(
@@ -433,6 +443,11 @@ fun LayoutSettings() {
         "Halos colorés tirés de l'affiche derrière la bannière et l'en-tête des fiches",
         s.ambientGlow,
     ) { v -> Store.updateSettings { it.copy(ambientGlow = v) } }
+    SettingsSwitch(
+        "Barre rapide des sources sur l'accueil",
+        "Affiche les boutons pour basculer entre vos extensions directement sous la bannière",
+        s.showSourceSwitcher,
+    ) { v -> Store.updateSettings { it.copy(showSourceSwitcher = v) } }
     SettingsSwitch(
         "Bandes-annonces automatiques sur l'accueil",
         "Lance automatiquement la bande-annonce en arrière-plan de la bannière",

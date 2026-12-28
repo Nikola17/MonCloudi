@@ -745,11 +745,13 @@ private fun PlexLinkDialog(onDismiss: () -> Unit, onSave: (MediaServerAccount) -
                         error?.let { Text(it, color = CsColors.Primary) }
                     }
                     "code" -> {
-                        Text("Saisissez ce code sur", fontSize = 14.sp)
-                        Text("https://plex.tv/link", fontWeight = FontWeight.SemiBold, color = CsColors.Primary, fontSize = 16.sp)
+                        Text("Scannez le QR code ou saisissez ce code sur plex.tv/link :", fontSize = 14.sp)
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            QrImage("https://plex.tv/link/?pin=$code", Modifier.size(180.dp))
+                        }
                         Text(
-                            code, fontSize = 40.sp, fontWeight = FontWeight.Bold,
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                            code, fontSize = 36.sp, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                         )
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -803,6 +805,7 @@ private fun PlexLinkDialog(onDismiss: () -> Unit, onSave: (MediaServerAccount) -
                             kind = MediaServerKind.PLEX,
                             name = server.name,
                             serverUrl = server.url,
+                            alternateUrls = server.alternateUrls,
                             accessToken = token,
                             userName = userName,
                             clientId = clientId,
@@ -816,41 +819,72 @@ private fun PlexLinkDialog(onDismiss: () -> Unit, onSave: (MediaServerAccount) -
     )
 }
 
-/** Jellyfin/Emby: server URL + username + password, validated against /Users/AuthenticateByName. */
+/** Jellyfin/Emby: LAN UDP auto-discovery + passwordless Quick Connect OR username/password login. */
 @Composable
 private fun JellyfinAccountDialog(onDismiss: () -> Unit, onSave: (MediaServerAccount) -> Unit) {
     val scope = rememberCoroutineScope()
     val clientId = remember { UUID.randomUUID().toString() }
     var url by remember { mutableStateOf("http://") }
+    var mode by remember { mutableStateOf("quickconnect") } // quickconnect | password
     var user by remember { mutableStateOf("") }
     var pass by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var discovering by remember { mutableStateOf(false) }
+    var discovered by remember { mutableStateOf<List<JellyfinClient.DiscoveredServer>>(emptyList()) }
+    var qcSession by remember { mutableStateOf<JellyfinClient.QuickConnectSession?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    fun connect() {
+    fun finish(auth: JellyfinClient.Auth) {
+        onSave(
+            MediaServerAccount(
+                id = UUID.randomUUID().toString().take(8),
+                kind = MediaServerKind.JELLYFIN,
+                name = listOf(auth.serverName, auth.userName).filter { it.isNotBlank() }.joinToString(" · "),
+                serverUrl = url.trim().trimEnd('/'),
+                accessToken = auth.token,
+                userId = auth.userId,
+                userName = auth.userName,
+                clientId = clientId,
+            ),
+        )
+    }
+
+    LaunchedEffect(Unit) {
+        discovering = true
+        discovered = JellyfinClient.discoverLanServers()
+        if (url == "http://" && discovered.isNotEmpty()) url = discovered.first().address
+        discovering = false
+    }
+
+    LaunchedEffect(qcSession) {
+        val session = qcSession ?: return@LaunchedEffect
+        while (true) {
+            delay(3_000)
+            val auth = runCatching { JellyfinClient.pollQuickConnect(url, clientId, session.secret) }.getOrNull()
+            if (auth != null) {
+                finish(auth)
+                break
+            }
+        }
+    }
+
+    fun connectPassword() {
         busy = true
         error = null
         scope.launch {
             runCatching { JellyfinClient.authenticate(url, clientId, user, pass) }
-                .onSuccess { auth ->
-                    busy = false
-                    onSave(
-                        MediaServerAccount(
-                            id = UUID.randomUUID().toString().take(8),
-                            kind = MediaServerKind.JELLYFIN,
-                            name = "${auth.serverName} · ${auth.userName}",
-                            serverUrl = url.trim().trimEnd('/'),
-                            accessToken = auth.token,
-                            userId = auth.userId,
-                            userName = auth.userName,
-                            clientId = clientId,
-                        ),
-                    )
-                }
-                .onFailure {
-                    busy = false
-                    error = it.message ?: "Connexion impossible"
-                }
+                .onSuccess { auth -> busy = false; finish(auth) }
+                .onFailure { busy = false; error = it.message ?: "Connexion impossible" }
+        }
+    }
+
+    fun startQuickConnect() {
+        busy = true
+        error = null
+        scope.launch {
+            runCatching { JellyfinClient.quickConnectInitiate(url, clientId) }
+                .onSuccess { session -> busy = false; qcSession = session }
+                .onFailure { busy = false; error = it.message ?: "Quick Connect indisponible" }
         }
     }
 
@@ -858,16 +892,74 @@ private fun JellyfinAccountDialog(onDismiss: () -> Unit, onSave: (MediaServerAcc
         onDismissRequest = onDismiss,
         title = { Text("Connecter Jellyfin / Emby") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(url, { url = it }, singleLine = true, label = { Text("Adresse du serveur (http://192.168.x.x:8096)") }, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(user, { user = it }, singleLine = true, label = { Text("Identifiant") }, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(pass, { pass = it }, singleLine = true, label = { Text("Mot de passe") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-                error?.let { Text(it, color = CsColors.Primary, fontSize = 13.sp) }
+            Column(Modifier.width(460.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        url, { url = it; qcSession = null }, singleLine = true,
+                        label = { Text("Adresse du serveur (http://192.168.x.x:8096)") },
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedButton(enabled = !discovering, onClick = {
+                        scope.launch {
+                            discovering = true
+                            discovered = JellyfinClient.discoverLanServers()
+                            if (discovered.isNotEmpty()) url = discovered.first().address
+                            discovering = false
+                        }
+                    }) { Text(if (discovering) "Scan…" else "Détecter") }
+                }
+                if (discovered.isNotEmpty()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        discovered.forEach { srv ->
+                            FilterChip(
+                                selected = url.trimEnd('/') == srv.address,
+                                onClick = { url = srv.address; qcSession = null },
+                                label = { Text("${srv.name} (${srv.address.removePrefix("http://").removePrefix("https://")})", fontSize = 11.sp) },
+                            )
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(mode == "quickconnect", { mode = "quickconnect"; error = null }, { Text("Quick Connect (code)") })
+                    FilterChip(mode == "password", { mode = "password"; qcSession = null; error = null }, { Text("Identifiant / Mot de passe") })
+                }
+                if (mode == "quickconnect") {
+                    val session = qcSession
+                    if (session == null) {
+                        Text(
+                            "Connectez-vous sans saisir de mot de passe : générez un code à 6 chiffres et validez-le dans votre interface Jellyfin (Paramètres → Connexion rapide).",
+                            color = CsColors.TextMuted, fontSize = 13.sp,
+                        )
+                    } else {
+                        Text("Saisissez ce code dans Jellyfin (Connexion rapide) :", fontSize = 13.sp, color = CsColors.TextMuted)
+                        Text(
+                            session.code, fontSize = 36.sp, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Text("  En attente de validation Quick Connect…", color = CsColors.TextMuted, fontSize = 13.sp)
+                        }
+                    }
+                } else {
+                    OutlinedTextField(user, { user = it }, singleLine = true, label = { Text("Identifiant") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(pass, { pass = it }, singleLine = true, label = { Text("Mot de passe") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                }
+                error?.let { Text(it, color = CsColors.Error, fontSize = 13.sp) }
             }
         },
         confirmButton = {
-            TextButton(onClick = ::connect, enabled = !busy && url.length > 7 && user.isNotBlank()) {
-                Text(if (busy) "Connexion…" else "Connecter")
+            if (mode == "quickconnect") {
+                if (qcSession == null) {
+                    TextButton(onClick = ::startQuickConnect, enabled = !busy && url.length > 7) {
+                        Text(if (busy) "Demande…" else "Générer le code")
+                    }
+                }
+            } else {
+                TextButton(onClick = ::connectPassword, enabled = !busy && url.length > 7 && user.isNotBlank()) {
+                    Text(if (busy) "Connexion…" else "Connecter")
+                }
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Annuler") } },

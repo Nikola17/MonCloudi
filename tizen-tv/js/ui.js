@@ -45,8 +45,19 @@
       name: item.name, url: item.url, posterUrl: item.posterUrl || null, backdropUrl: item.backdropUrl || null,
       year: item.year || null, rating: item.rating || null, genres: item.genres || [], description: item.description || '',
       directStreamUrl: item.directStreamUrl || null, accountId: item.accountId || null, seriesId: item.seriesId || null,
-      fallbackUrl: item.fallbackUrl || null, group: item.group || '', epgId: item.epgId || '', logo: item.logo || null
+      fallbackUrl: item.fallbackUrl || null, group: item.group || '', epgId: item.epgId || '', logo: item.logo || null,
+      mediaKind: item.mediaKind || null, bridgeProvider: item.bridgeProvider || null
     }));
+  }
+
+  function ambientGlowHtml(seed) {
+    var Store = root.MonCloudiCore.Store;
+    if (!Store.settings.ambientGlow || !seed) return '';
+    var h = 0;
+    var str = String(seed);
+    for (var i = 0; i < str.length; i++) h = ((h * 31) + str.charCodeAt(i)) % 360;
+    if (h < 0) h += 360;
+    return '<div class="ambient-glow" style="background:radial-gradient(ellipse at 35% 25%, hsla(' + h + ', 65%, 52%, 0.42), transparent 72%);"></div>';
   }
 
   function renderContinueCard(h, progress) {
@@ -118,16 +129,30 @@
   }
 
   function homeVisibleRows(App) {
+    var V4 = root.MonCloudiV4;
     var rows = App.homeSections || [];
     var filterTab = App.homeFilter || 'all';
-    return rows.filter(function (r) {
+    var hub = (App.activeHubId && V4) ? V4.HUBS.filter(function (h) { return h.id === App.activeHubId; })[0] : null;
+    var moodId = App.activeMoodId || null;
+
+    var tabRows = rows.filter(function (r) {
       if (filterTab === 'all') return true;
-      if (filterTab === 'movie') return r.type === 'movie';
-      if (filterTab === 'series') return r.type === 'series';
+      if (filterTab === 'movie') return r.type === 'movie' || r.type === 'all';
+      if (filterTab === 'series') return r.type === 'series' || r.type === 'all';
       if (filterTab === 'anime') return r.type === 'anime';
       if (filterTab === 'live') return r.type === 'live' || r.type === 'tv';
       return true;
     });
+
+    if (!hub && !moodId) return tabRows;
+    return tabRows.map(function (r) {
+      var items = (r.items || []).filter(function (it) {
+        if (hub && hub.keyword && V4 && !V4.hubMatches(hub, it.name, r.title)) return false;
+        if (moodId && V4 && !V4.moodMatches(moodId, it)) return false;
+        return true;
+      });
+      return items.length ? Object.assign({}, r, { items: items }) : null;
+    }).filter(Boolean);
   }
 
   // Section hero seule : utilisée par renderHome ET par App.refreshHero (rotation du timer
@@ -139,8 +164,8 @@
     var hasIptv = (Store.settings.iptvAccounts || []).some(function (a) { return a.enabled !== false; });
     var visibleRows = homeVisibleRows(App);
 
-    // Pick up to 6 hero items (10 in Cinema Mode) matching PC HomeScreen.kt
-    var heroPool = App.getHeroPool(visibleRows);
+    // Keep Hero visible even if a strict hub/mood filter empties the rows (fallback to full rows pool)
+    var heroPool = App.getHeroPool(visibleRows.length ? visibleRows : rows);
     var heroIdx = heroPool.length ? (((App.heroIndex % heroPool.length) + heroPool.length) % heroPool.length) : 0;
     var heroItem = heroPool[heroIdx] || null;
     var heroMeta = (heroItem && App.heroMetaMap && App.heroMetaMap[heroItem.url]) ? App.heroMetaMap[heroItem.url] : null;
@@ -186,6 +211,7 @@
       }).join('');
 
       heroHtml = '<section class="hero' + (App.cinemaMode ? ' cinema-full' : '') + '">' +
+        ambientGlowHtml(heroItem.name) +
         (bgImg ? '<img class="hero-bg" src="' + esc(bgImg) + '" alt=""/>' : '') +
         '<div class="hero-grad-left"></div><div class="hero-grad-bottom"></div>' +
         topBarHtml +
@@ -251,16 +277,66 @@
 
     if (App.cinemaMode) return heroHtml;
 
-    // Exact PC SourceSwitcherBar (FilterChips: "Name · Stremio" / "Name · IPTV")
+    // Optional PC SourceSwitcherBar (hidden by default for clean Netflix/HBO Home; configurable in Layout)
     var switcherHtml = '';
-    if (providers.length > 1) {
+    if (Store.settings.showSourceSwitcher && providers.length > 1) {
       switcherHtml = '<div class="source-bar">' +
         providers.map(function (pr) {
-          var kindLabel = pr.kind === 'iptv' ? 'IPTV' : 'Stremio';
-          var label = pr.kind === 'iptv' ? pr.name : (pr.name + ' · ' + kindLabel);
+          var kindLabel = pr.kind === 'iptv' ? 'IPTV' : (pr.kind === 'plex' ? 'Plex' : (pr.kind === 'jellyfin' ? 'Jellyfin' : (pr.kind === 'bridge' ? 'Pont PC' : 'Stremio')));
+          var label = (pr.kind === 'iptv' || pr.kind === 'plex' || pr.kind === 'jellyfin') ? pr.name : (pr.name + ' · ' + kindLabel);
           return '<button class="focusable source-chip' + (pr.key === selected.key ? ' active' : '') + '" data-switch-provider="' + esc(pr.key) + '">' + esc(label) + '</button>';
         }).join('') +
       '</div>';
+    }
+
+    // Disney+ "Univers & Studios" Hubs + Netflix Moods + Surprise Me
+    var V4 = root.MonCloudiV4;
+    var hubsHtml = '';
+    var moodsHtml = '';
+    if (V4 && rows.length > 0) {
+      hubsHtml = '<div class="hubs-bar">' +
+        V4.HUBS.map(function (h) {
+          return '<button class="focusable hub-tile' + (App.activeHubId === h.id ? ' active' : '') + '" data-hub-id="' + esc(h.id) + '">' +
+            '<div class="hub-tile-title">' + esc(h.label) + '</div>' +
+            '<div class="hub-tile-sub">' + esc(h.subtitle) + '</div>' +
+          '</button>';
+        }).join('') +
+      '</div>';
+      moodsHtml = '<div class="moods-bar">' +
+        V4.MOODS.map(function (m) {
+          return '<button class="focusable pill' + (App.activeMoodId === m.id ? ' active' : '') + '" data-mood-id="' + esc(m.id) + '">' + esc(m.label) + '</button>';
+        }).join('') +
+        '<button class="focusable pill" data-action="surprise-me">🎲 Surprenez-moi</button>' +
+      '</div>';
+    }
+
+    // Canal+ "En ce moment à la TV" rich EPG row
+    var tonightHtml = '';
+    if (filterTab === 'all' && !App.activeHubId && !App.activeMoodId && App.tonightCards && App.tonightCards.length > 0) {
+      tonightHtml = '<section class="media-row">' +
+        '<div class="media-row-header">' +
+          '<h2 class="media-row-title">En ce moment à la TV</h2>' +
+          '<button class="focusable see-all-btn" data-action="open-tvguide">Guide TV  ›</button>' +
+        '</div>' +
+        '<div class="media-strip">' +
+          App.tonightCards.map(function (tc) {
+            return '<button class="focusable tonight-card" data-open-item="' + payloadForItem(tc.channel) + '">' +
+              '<div class="tonight-top">' +
+                (tc.channel.logo ? '<img class="tonight-logo" src="' + esc(tc.channel.logo) + '" onerror="this.style.display=\'none\'"/>' : '') +
+                '<div style="flex:1;min-width:0;">' +
+                  '<div class="tonight-ch">' + esc(tc.channel.name) + '</div>' +
+                  '<div class="tonight-time">' + esc(tc.timeLabel) + '</div>' +
+                '</div>' +
+                '<span class="tonight-live-badge">LIVE</span>' +
+              '</div>' +
+              '<div>' +
+                '<div class="tonight-prog">' + esc(tc.programTitle) + '</div>' +
+                '<div class="tonight-prog-track"><div class="tonight-prog-fill" style="width:' + Math.round(tc.progress * 100) + '%;"></div></div>' +
+              '</div>' +
+            '</button>';
+          }).join('') +
+        '</div>' +
+      '</section>';
     }
 
     // Exact PC Continue Watching Row
@@ -306,6 +382,14 @@
     var bodyHtml = '';
     if (App.homeLoading && visibleRows.length === 0) {
       bodyHtml = '<div class="message-box"><div class="spinner"></div><p style="margin-top:16px;">Chargement du catalogue…</p></div>';
+    } else if (visibleRows.length === 0 && (App.activeHubId || App.activeMoodId)) {
+      var activeHubObj = (V4 && App.activeHubId) ? V4.HUBS.filter(function (h) { return h.id === App.activeHubId; })[0] : null;
+      bodyHtml = '<div class="message-box"><h2>Aucun titre ne correspond à ce filtre dans ce catalogue</h2>' +
+        '<p>Essayez de réinitialiser le filtre ou de lancer une recherche globale sur tous vos addons et serveurs.</p>' +
+        '<div class="row-gap">' +
+          '<button class="focusable btn-primary btn-sm" data-action="reset-home-filters">Réinitialiser les filtres</button>' +
+          (activeHubObj && activeHubObj.keyword ? '<button class="focusable btn-tonal btn-sm" data-search-query="' + esc(activeHubObj.label) + '">Rechercher « ' + esc(activeHubObj.label) + ' » partout</button>' : '') +
+        '</div></div>';
     } else if (visibleRows.length === 0) {
       bodyHtml = '<div class="message-box"><h2>' + esc(tr('Aucun contenu.')) + '</h2><p>Cette source ne renvoie aucun catalogue pour ce filtre. Essayez une autre source ou synchronisez vos addons.</p></div>';
     } else {
@@ -328,7 +412,7 @@
       '<button class="focusable home-fab home-fab-lg" data-action="pick-provider" title="' + esc(tr('Choisir le fournisseur')) + '">' + ICONS.filterList + '</button>' +
     '</div>';
 
-    return heroHtml + switcherHtml + cwHtml + top10Html + bodyHtml + '<div style="height:80px;"></div>' + fabsHtml;
+    return heroHtml + switcherHtml + hubsHtml + moodsHtml + cwHtml + tonightHtml + top10Html + bodyHtml + '<div style="height:80px;"></div>' + fabsHtml;
   }
 
   function renderCategory(App, route) {
@@ -447,7 +531,56 @@
       '</div></section>';
     }
 
+    // HBO Max style Details Tabs (Aperçu, Épisodes, Similaires, Distribution, Sources)
+    var V4 = root.MonCloudiV4;
+    var activeTab = route.activeTab || (seasons.length > 0 ? 'episodes' : 'overview');
+    var prefetched = route.prefetchedSources || [];
+    var dTabs = [{ id: 'overview', label: 'Aperçu' }];
+    if (seasons.length > 0) dTabs.push({ id: 'episodes', label: 'Épisodes (' + videos.length + ')' });
+    if (meta && Array.isArray(meta.similarItems) && meta.similarItems.length > 0) dTabs.push({ id: 'similar', label: 'Similaires' });
+    if (Store.settings.showCast && castProfiles.length > 0) dTabs.push({ id: 'cast', label: 'Distribution' });
+    dTabs.push({ id: 'sources', label: 'Sources' + (prefetched.length ? (' (' + prefetched.length + ')') : '') });
+
+    var tabsBarHtml = '<div class="details-tabs">' +
+      dTabs.map(function (t) {
+        return '<button class="focusable pill' + (activeTab === t.id ? ' active' : '') + '" data-details-tab="' + t.id + '">' + esc(t.label) + '</button>';
+      }).join('') +
+    '</div>';
+
+    var tabBodyHtml = '';
+    if (activeTab === 'episodes') {
+      tabBodyHtml = episodesHtml;
+    } else if (activeTab === 'cast') {
+      tabBodyHtml = castHtml;
+    } else if (activeTab === 'similar') {
+      tabBodyHtml = similarHtml;
+    } else if (activeTab === 'sources') {
+      if (route.prefetching) {
+        tabBodyHtml = '<section class="details-section"><div class="message-box" style="padding:28px 0;"><div class="spinner"></div><p style="margin-top:12px;">Agrégation des sources (Plex, Jellyfin, Stremio, Nuvio, Pont PC)…</p></div></section>';
+      } else if (!prefetched.length) {
+        tabBodyHtml = '<section class="details-section"><p class="muted" style="margin-bottom:14px;">Aucune source préchargée pour ce titre.</p><button class="focusable btn-primary btn-sm" data-details-play="pick">Rechercher toutes les sources</button></section>';
+      } else {
+        tabBodyHtml = '<section class="details-section"><h3>Sources disponibles (' + prefetched.length + ')</h3>' +
+          prefetched.map(function (st, idx) {
+            var badges = (st.badges && st.badges.length ? st.badges : (V4 ? V4.SmartPicker.extractTechBadges(st.label || st.name || '') : []));
+            var badgesHtml = badges.map(function (b) { return '<span class="tag-pill ' + b.cls + '">' + esc(b.label) + '</span>'; }).join('');
+            return '<button class="focusable stream-item' + (st.isTorrentOnly ? ' disabled-stream' : '') + '" data-play-prefetched-source="' + idx + '">' +
+              '<div style="flex:1;min-width:0;padding-right:10px;">' +
+                '<div style="font-weight:600;font-size:15px;">' + esc(st.addonName || st.name) + badgesHtml + '</div>' +
+                '<div class="muted" style="font-size:13px;margin-top:3px;">' + esc(st.description || st.label || st.name) + '</div>' +
+              '</div>' +
+              '<span>' + (st.url ? '▶' : '⚠') + '</span>' +
+            '</button>';
+          }).join('') +
+        '</section>';
+      }
+    } else {
+      // Overview shows synopsis + episodes preview / cast / similar
+      tabBodyHtml = episodesHtml + castHtml + similarHtml;
+    }
+
     return '<section class="details-hero">' +
+        ambientGlowHtml(title) +
         (backdrop ? '<img class="details-backdrop" src="' + esc(backdrop) + '" alt=""/>' : '') +
         '<div class="details-backdrop-grad"></div>' +
         '<div class="details-top-nav"><button class="focusable icon-circle-btn" data-action="back">←</button></div>' +
@@ -474,9 +607,8 @@
           '</div>' +
         '</div>' +
       '</section>' +
-      episodesHtml +
-      castHtml +
-      similarHtml;
+      tabsBarHtml +
+      tabBodyHtml;
   }
 
   function renderSearch(App) {
@@ -698,12 +830,16 @@
 
   function renderAddons(App) {
     var Store = root.MonCloudiCore.Store;
+    var V4 = root.MonCloudiV4;
     var s = Store.settings;
     var tab = App.addonsTab || 'all';
     var acc = s.stremioAccount;
     var stremioCount = (s.stremioAddons || []).length;
     var iptvCount = (s.iptvAccounts || []).length;
-    var total = stremioCount + iptvCount;
+    var nuvioRepos = s.nuvioRepos || [];
+    var mediaServers = s.mediaServerAccounts || [];
+    var bridgeProvs = (V4 && V4.CompanionBridge && V4.CompanionBridge.providers) || [];
+    var total = stremioCount + iptvCount + nuvioRepos.length + mediaServers.length + bridgeProvs.length;
 
     var stremioCardHtml = '<div class="stremio-account-card">' +
       '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;">' +
@@ -741,11 +877,93 @@
         '<button class="focusable btn-primary btn-sm" data-action="add-iptv">+ Ajouter un compte IPTV (Xtream / M3U)</button>' +
       '</div>';
     }
+    if (tab === 'nuvio') {
+      body += '<div class="stremio-account-card" style="border-color:rgba(16,185,129,0.45);">' +
+        '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;">' +
+          '<div style="flex:1;min-width:280px;padding-right:16px;">' +
+            '<h3 style="font-family:var(--font-display);font-size:20px;margin-bottom:6px;">Plugins JavaScript Nuvio (moteur V8 natif)</h3>' +
+            '<p class="muted" style="font-size:14px;">Exécutez directement des scrapers JavaScript Nuvio dans le moteur V8 de votre TV Samsung, sans serveur externe.</p>' +
+          '</div>' +
+          '<button class="focusable btn-primary btn-sm" data-action="add-nuvio-repo">+ Ajouter un dépôt Nuvio (manifest.json)</button>' +
+        '</div></div>';
+    }
+    if (tab === 'servers') {
+      body += '<div class="stremio-account-card" style="border-color:rgba(245,197,24,0.45);">' +
+        '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;">' +
+          '<div style="flex:1;min-width:280px;padding-right:16px;">' +
+            '<h3 style="font-family:var(--font-display);font-size:20px;margin-bottom:6px;">Serveurs personnels Plex & Jellyfin / Emby</h3>' +
+            '<p class="muted" style="font-size:14px;">Direct Play 4K prioritaire (+100), reprise synchronisée, Skip Intro natif et bascule automatique HLS.</p>' +
+          '</div>' +
+          '<div class="row-gap">' +
+            '<button class="focusable btn-primary btn-sm" data-action="add-plex-qr">📱 Connecter Plex (QR / PIN)</button>' +
+            '<button class="focusable btn-tonal btn-sm" data-action="add-jellyfin">+ Connecter Jellyfin / Emby</button>' +
+          '</div>' +
+        '</div></div>';
+    }
+    if (tab === 'bridge') {
+      body += '<div class="stremio-account-card" style="border-color:rgba(236,72,153,0.45);">' +
+        '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;">' +
+          '<div style="flex:1;min-width:280px;padding-right:16px;">' +
+            '<h3 style="font-family:var(--font-display);font-size:20px;margin-bottom:6px;">Pont PC & Synchronisation réseau local (LAN)</h3>' +
+            '<p class="muted" style="font-size:14px;">' +
+              (s.companionHostUrl ? ('Connecté à ' + esc(s.companionHostUrl) + ' · ' + bridgeProvs.length + ' extension(s) PC exposée(s)') : 'Connectez MonCloudi PC pour synchroniser tous vos comptes en 1 clic ET profiter des extensions .cs3 / torrents sur votre TV Samsung.') +
+            '</p>' +
+          '</div>' +
+          '<button class="focusable btn-primary btn-sm" data-action="open-pc-bridge">' + (s.companionHostUrl ? '↻ Re-synchroniser / Modifier le PC' : '🔗 Connecter MonCloudi PC') + '</button>' +
+        '</div></div>';
+      bridgeProvs.forEach(function (bp) {
+        body += '<div class="addon-card"><div class="addon-card-main">' +
+          '<div class="addon-card-title">' + esc(bp.name) + '<span class="tag-pill tag-bridge">Pont PC · ' + esc(bp.lang || 'fr') + '</span></div>' +
+          '<div class="addon-card-sub">Catalogues, recherche et flux proxifiés depuis votre PC</div>' +
+        '</div></div>';
+      });
+    }
     if (tab === 'all') {
       body += '<div style="margin-bottom:18px;" class="row-gap">' +
         '<button class="focusable btn-tonal btn-sm" data-action="add-stremio-manual">+ Addon Stremio</button>' +
-        '<button class="focusable btn-tonal btn-sm" data-action="add-iptv">+ Compte IPTV</button>' +
+        '<button class="focusable btn-tonal btn-sm" data-action="add-iptv">+ IPTV</button>' +
+        '<button class="focusable btn-tonal btn-sm" data-action="add-nuvio-repo">+ Nuvio JS</button>' +
+        '<button class="focusable btn-tonal btn-sm" data-action="add-plex-qr">+ Plex</button>' +
+        '<button class="focusable btn-tonal btn-sm" data-action="add-jellyfin">+ Jellyfin</button>' +
+        '<button class="focusable btn-tonal btn-sm" data-action="open-pc-bridge">🔗 Pont PC</button>' +
       '</div>';
+    }
+
+    if ((tab === 'all' || tab === 'servers') && mediaServers.length > 0) {
+      mediaServers.forEach(function (ms) {
+        var isPlex = ms.kind === 'PLEX';
+        body += '<div class="addon-card">' +
+          '<div class="addon-card-main">' +
+            '<div class="addon-card-title">' + esc(ms.name) +
+              '<span class="tag-pill ' + (isPlex ? 'tag-plex' : 'tag-jf') + '">' + (isPlex ? 'Plex' : 'Jellyfin') + '</span>' +
+              '<span class="tag-pill ' + (ms.enabled !== false ? 'tag-ok' : 'tag-warn') + '">' + (ms.enabled !== false ? 'Actif' : 'Désactivé') + '</span></div>' +
+            '<div class="addon-card-sub">' + esc(ms.serverUrl) + (ms.userName ? (' · ' + esc(ms.userName)) : '') + '</div>' +
+          '</div>' +
+          '<div class="row-gap">' +
+            '<button class="focusable btn-tonal btn-sm" data-ms-toggle="' + esc(ms.id) + '">' + (ms.enabled !== false ? 'Désactiver' : 'Activer') + '</button>' +
+            '<button class="focusable btn-danger btn-sm" data-ms-del="' + esc(ms.id) + '">Supprimer</button>' +
+          '</div>' +
+        '</div>';
+      });
+    }
+
+    if ((tab === 'all' || tab === 'nuvio') && nuvioRepos.length > 0) {
+      nuvioRepos.forEach(function (nr, idx) {
+        var norm = V4 ? V4.NuvioHub.normalize(nr.url) : nr.url;
+        var loadedCount = (V4 && V4.NuvioHub.cache[norm]) ? V4.NuvioHub.cache[norm].length : 0;
+        body += '<div class="addon-card">' +
+          '<div class="addon-card-main">' +
+            '<div class="addon-card-title">' + esc(nr.name || nr.url) +
+              '<span class="tag-pill tag-nuvio">Nuvio JS · ' + loadedCount + ' plugin(s)</span>' +
+              '<span class="tag-pill ' + (nr.enabled !== false ? 'tag-ok' : 'tag-warn') + '">' + (nr.enabled !== false ? 'Actif' : 'Désactivé') + '</span></div>' +
+            '<div class="addon-card-sub">' + esc(nr.url) + '</div>' +
+          '</div>' +
+          '<div class="row-gap">' +
+            '<button class="focusable btn-tonal btn-sm" data-nuvio-toggle="' + idx + '">' + (nr.enabled !== false ? 'Désactiver' : 'Activer') + '</button>' +
+            '<button class="focusable btn-danger btn-sm" data-nuvio-del="' + idx + '">Supprimer</button>' +
+          '</div>' +
+        '</div>';
+      });
     }
 
     if ((tab === 'all' || tab === 'iptv') && iptvCount > 0) {
@@ -783,8 +1001,8 @@
       });
     }
 
-    if (total === 0) {
-      body += '<div class="message-box" style="padding-top:24px;"><h2>Aucun addon installé</h2><p>Connectez votre compte Stremio ci-dessus ou ajoutez un addon Stremio / compte IPTV. Note : sur Samsung TizenOS, seuls les addons Stremio (HTTP/Debrid) et l’IPTV sont pris en charge nativement (les extensions Android .cs3 nécessitent PC ou Android TV).</p></div>';
+    if (total === 0 && tab === 'all') {
+      body += '<div class="message-box" style="padding-top:24px;"><h2>Aucun addon installé</h2><p>Connectez Stremio, Plex, Jellyfin, un dépôt Nuvio JS, un compte IPTV ou votre PC MonCloudi via le Pont PC.</p></div>';
     }
 
     return '<div class="screen-header">' +
@@ -792,9 +1010,12 @@
         '<button class="focusable btn-primary btn-sm" data-action="sync-all-addons">↻ Tout synchroniser</button>' +
       '</div>' +
       '<div style="padding:0 36px 12px 36px;">' +
-        '<button class="focusable pill' + (tab === 'all' ? ' active' : '') + '" data-addons-tab="all">Tous mes addons (' + total + ')</button>' +
+        '<button class="focusable pill' + (tab === 'all' ? ' active' : '') + '" data-addons-tab="all">Tous (' + total + ')</button>' +
         '<button class="focusable pill' + (tab === 'stremio' ? ' active' : '') + '" data-addons-tab="stremio">Stremio (' + stremioCount + ')</button>' +
+        '<button class="focusable pill' + (tab === 'nuvio' ? ' active' : '') + '" data-addons-tab="nuvio">Nuvio JS (' + nuvioRepos.length + ')</button>' +
+        '<button class="focusable pill' + (tab === 'servers' ? ' active' : '') + '" data-addons-tab="servers">Plex / Jellyfin (' + mediaServers.length + ')</button>' +
         '<button class="focusable pill' + (tab === 'iptv' ? ' active' : '') + '" data-addons-tab="iptv">IPTV (' + iptvCount + ')</button>' +
+        '<button class="focusable pill' + (tab === 'bridge' ? ' active' : '') + '" data-addons-tab="bridge">Pont PC (' + bridgeProvs.length + ')</button>' +
       '</div>' +
       '<div class="addons-wrap">' + body + '</div>';
   }
@@ -850,16 +1071,29 @@
       '<div class="settings-card"><h4>Historique de recherche</h4><p>Mémorise vos dernières recherches localement sur cette TV.</p>' +
         '<button class="focusable btn-tonal btn-sm" data-toggle-key="searchHistoryEnabled">' + (s.searchHistoryEnabled ? 'Activé' : 'Désactivé') + '</button></div>';
     } else if (page === 'player') {
+      var sp = s.sourcePreferences || {};
       content = '<div class="settings-card"><h4>Qualité préférée</h4><div>' +
         [{ v: '', l: 'Meilleure' }, { v: '2160', l: '4K' }, { v: '1080', l: '1080p' }, { v: '720', l: '720p' }].map(function (q) {
           var cur = s.preferredQuality ? String(s.preferredQuality) : '';
           return '<button class="focusable pill' + (cur === q.v ? ' active' : '') + '" data-set-quality="' + q.v + '">' + q.l + '</button>';
         }).join('') +
       '</div></div>' +
-      '<div class="settings-card"><h4>Lecture automatique</h4><div class="row-gap">' +
+      '<div class="settings-card"><h4>Lecture automatique & Lecteur Pro</h4><div class="row-gap">' +
         '<button class="focusable btn-tonal btn-sm" data-toggle-key="autoPlayBestSource">Meilleure source auto : ' + (s.autoPlayBestSource ? 'Oui' : 'Non') + '</button>' +
         '<button class="focusable btn-tonal btn-sm" data-toggle-key="autoPlayNextEpisode">Épisode suivant auto : ' + (s.autoPlayNextEpisode ? 'Oui' : 'Non') + '</button>' +
         '<button class="focusable btn-tonal btn-sm" data-toggle-key="resumePlayback">Reprendre la lecture : ' + (s.resumePlayback ? 'Oui' : 'Non') + '</button>' +
+        '<button class="focusable btn-tonal btn-sm" data-toggle-key="nightAudioMode">Mode Nuit (audio) : ' + (s.nightAudioMode ? 'Activé' : 'Désactivé') + '</button>' +
+        '<button class="focusable btn-tonal btn-sm" data-toggle-key="statsForNerds">Stats for Nerds : ' + (s.statsForNerds ? 'Affichées' : 'Masquées') + '</button>' +
+      '</div></div>' +
+      '<div class="settings-card"><h4>Smart Source Picker (Super-Agrégateur)</h4><div class="row-gap">' +
+        '<button class="focusable btn-tonal btn-sm" data-toggle-sp="preferLocalServers">Serveurs locaux prioritaires : ' + (sp.preferLocalServers !== false ? 'Oui' : 'Non') + '</button>' +
+        '<button class="focusable btn-tonal btn-sm" data-toggle-sp="excludeCamTs">Exclure CAM / TS : ' + (sp.excludeCamTs !== false ? 'Oui' : 'Non') + '</button>' +
+        '<button class="focusable btn-tonal btn-sm" data-toggle-sp="prefetchOnDetailsOpen">Précharger les sources : ' + (sp.prefetchOnDetailsOpen !== false ? 'Oui' : 'Non') + '</button>' +
+      '</div><div style="margin-top:10px;"><span class="muted" style="font-size:12.5px;margin-right:10px;">Taille max :</span>' +
+        [0, 5, 10, 20, 40].map(function (gb) {
+          var active = Number(sp.maxFileSizeGb || 0) === gb;
+          return '<button class="focusable pill' + (active ? ' active' : '') + '" data-sp-maxsize="' + gb + '">' + (gb === 0 ? 'Illimitée' : (gb + ' Go')) + '</button>';
+        }).join('') +
       '</div></div>';
     } else if (page === 'subtitles') {
       content = '<div class="settings-card"><h4>Taille des sous-titres</h4><div>' +
@@ -890,6 +1124,8 @@
       '</div></div>' +
       '<div class="settings-card"><h4>Options d’affichage</h4><div class="row-gap">' +
         '<button class="focusable btn-tonal btn-sm" data-toggle-key="showHero">Bannière Hero : ' + (s.showHero ? 'Oui' : 'Non') + '</button>' +
+        '<button class="focusable btn-tonal btn-sm" data-toggle-key="ambientGlow">Ambient Glow : ' + (s.ambientGlow !== false ? 'Oui' : 'Non') + '</button>' +
+        '<button class="focusable btn-tonal btn-sm" data-toggle-key="showSourceSwitcher">Barre de sources : ' + (s.showSourceSwitcher ? 'Oui' : 'Non') + '</button>' +
         '<button class="focusable btn-tonal btn-sm" data-toggle-key="showCast">Distribution : ' + (s.showCast ? 'Oui' : 'Non') + '</button>' +
         '<button class="focusable btn-tonal btn-sm" data-toggle-key="showClock">Horloge : ' + (s.showClock ? 'Oui' : 'Non') + '</button>' +
       '</div></div>';

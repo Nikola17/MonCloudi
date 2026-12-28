@@ -42,6 +42,8 @@ object NuvioEngine {
     )
 
     private const val PRELUDE = """
+        var module = { exports: {} };
+        var exports = module.exports;
         var console = {
             log: function() { __log(Array.prototype.join.call(arguments, ' ')); },
             warn: function() { __log(Array.prototype.join.call(arguments, ' ')); },
@@ -49,13 +51,80 @@ object NuvioEngine {
         };
         function atob(s) { return __atob(String(s)); }
         function btoa(s) { return __btoa(String(s)); }
+        function setTimeout(fn) { if (typeof fn === 'function') fn(); return 0; }
+        function clearTimeout() {}
+        function URLSearchParams(init) {
+            this._pairs = [];
+            if (typeof init === 'string') {
+                var q = init.charAt(0) === '?' ? init.slice(1) : init;
+                if (q) q.split('&').forEach(function(p) {
+                    var idx = p.indexOf('=');
+                    var k = decodeURIComponent((idx >= 0 ? p.slice(0, idx) : p).replace(/\+/g, ' '));
+                    var v = idx >= 0 ? decodeURIComponent(p.slice(idx + 1).replace(/\+/g, ' ')) : '';
+                    this._pairs.push([k, v]);
+                }, this);
+            } else if (init && typeof init === 'object') {
+                Object.keys(init).forEach(function(k) { this._pairs.push([k, String(init[k])]); }, this);
+            }
+        }
+        URLSearchParams.prototype.append = function(k, v) { this._pairs.push([String(k), String(v)]); };
+        URLSearchParams.prototype.set = function(k, v) {
+            this.delete(k); this._pairs.push([String(k), String(v)]);
+        };
+        URLSearchParams.prototype.get = function(k) {
+            for (var i = 0; i < this._pairs.length; i++) if (this._pairs[i][0] === k) return this._pairs[i][1];
+            return null;
+        };
+        URLSearchParams.prototype.has = function(k) { return this.get(k) !== null; };
+        URLSearchParams.prototype.delete = function(k) { this._pairs = this._pairs.filter(function(p) { return p[0] !== k; }); };
+        URLSearchParams.prototype.toString = function() {
+            return this._pairs.map(function(p) { return encodeURIComponent(p[0]) + '=' + encodeURIComponent(p[1]); }).join('&');
+        };
+        function URL(input, base) {
+            var full = String(input);
+            if (base && !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(full)) {
+                var b = String(base);
+                var originMatch = b.match(/^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\/]+)/);
+                var origin = originMatch ? originMatch[1] : '';
+                if (full.charAt(0) === '/') full = origin + full;
+                else full = b.replace(/[^\/]*$/, '') + full;
+            }
+            var m = full.match(/^([a-zA-Z][a-zA-Z0-9+.-]*:)\/\/([^\/?#]*)([^?#]*)(\?[^#]*)?(#.*)?$/);
+            if (!m) throw new TypeError('Invalid URL: ' + full);
+            this.protocol = m[1];
+            this.host = m[2];
+            this.hostname = m[2].replace(/:\d+$/, '');
+            this.port = (m[2].match(/:(\d+)$/) || ['', ''])[1];
+            this.origin = this.protocol + '//' + this.host;
+            this.pathname = m[3] || '/';
+            this.search = m[4] || '';
+            this.hash = m[5] || '';
+            this.searchParams = new URLSearchParams(this.search);
+            var self = this;
+            Object.defineProperty(this, 'href', {
+                get: function() {
+                    var q = self.searchParams.toString();
+                    return self.origin + self.pathname + (q ? '?' + q : '') + self.hash;
+                }
+            });
+        }
+        URL.prototype.toString = function() { return this.href; };
         async function fetch(url, opts) {
             opts = opts || {};
+            var headersObj = {};
+            if (opts.headers) {
+                if (typeof opts.headers.forEach === 'function') {
+                    opts.headers.forEach(function(v, k) { headersObj[k] = String(v); });
+                } else {
+                    Object.keys(opts.headers).forEach(function(k) { headersObj[k] = String(opts.headers[k]); });
+                }
+            }
             var res = JSON.parse(__fetchSync(String(url), String(opts.method || 'GET'),
-                JSON.stringify(opts.headers || {}), opts.body !== undefined && opts.body !== null ? String(opts.body) : ''));
+                JSON.stringify(headersObj), opts.body !== undefined && opts.body !== null ? String(opts.body) : ''));
             return {
                 ok: res.status >= 200 && res.status < 300,
                 status: res.status,
+                url: String(url),
                 headers: { get: function(n) { return res.headers[String(n).toLowerCase()] || null; } },
                 text: async function() { return res.body; },
                 json: async function() { return JSON.parse(res.body); }
@@ -139,6 +208,21 @@ object NuvioEngine {
         }
     }
 
+    /** Parses numeric (1080) or string ("4K", "2160p", "1080p", "720p", "480p") quality hints. */
+    internal fun parseQuality(node: com.fasterxml.jackson.databind.JsonNode?, fallbackText: String = ""): Int? {
+        if (node != null && node.isNumber) return node.asInt().takeIf { it > 0 }
+        val text = "${node?.asText().orEmpty()} $fallbackText".lowercase()
+        return when {
+            "2160" in text || "4k" in text || "uhd" in text -> 2160
+            "1440" in text || "2k" in text -> 1440
+            "1080" in text || "fhd" in text -> 1080
+            "720" in text -> 720
+            "480" in text || "sd" in text -> 480
+            "360" in text -> 360
+            else -> Regex("(\\d{3,4})p").find(text)?.groupValues?.get(1)?.toIntOrNull()
+        }
+    }
+
     /** The actual plugin run, on the calling thread (see [getStreams] for the timeout wrapper). */
     private fun runPlugin(
         script: String,
@@ -150,14 +234,21 @@ object NuvioEngine {
     ): List<NuvioStream> = withContext(fetch) { context ->
         context.eval("js", script)
         val bindings = context.getBindings("js")
-        if (!bindings.hasMember("getStreams")) error("Le plugin Nuvio ne définit pas de fonction getStreams().")
-        // Capture the result as JSON: plain return value or resolved Promise (microtasks drain
-        // within this same eval because the fetch bridge is synchronous).
+        // Resolve getStreams from global scope OR CommonJS module.exports / exports (used by real Nuvio scrapers).
         context.eval("js", """
+            var __nuvioFn = (typeof getStreams === 'function') ? getStreams
+                : (module && module.exports && typeof module.exports.getStreams === 'function') ? module.exports.getStreams
+                : (module && typeof module.exports === 'function') ? module.exports
+                : (exports && typeof exports.getStreams === 'function') ? exports.getStreams
+                : null;
             var __nuvioResult = null; var __nuvioError = null;
             (function() {
+                if (!__nuvioFn) {
+                    __nuvioError = '__MISSING_GETSTREAMS__';
+                    return;
+                }
                 try {
-                    var r = getStreams(${mapper.writeValueAsString(tmdbId)}, ${mapper.writeValueAsString(mediaType)},
+                    var r = __nuvioFn(${mapper.writeValueAsString(tmdbId)}, ${mapper.writeValueAsString(mediaType)},
                         ${season ?: "null"}, ${episode ?: "null"});
                     if (r && typeof r.then === 'function') {
                         r.then(function(v) { __nuvioResult = JSON.stringify(v === undefined ? null : v); },
@@ -169,19 +260,31 @@ object NuvioEngine {
             })();
         """.trimIndent())
         val error = bindings.getMember("__nuvioError")
-        if (error != null && !error.isNull) error("Plugin Nuvio en erreur : ${error.asString().take(300)}")
+        if (error != null && !error.isNull) {
+            val msg = error.asString()
+            if (msg == "__MISSING_GETSTREAMS__") error("Le plugin Nuvio ne définit pas de fonction getStreams().")
+            error("Plugin Nuvio en erreur : ${msg.take(300)}")
+        }
         val result = bindings.getMember("__nuvioResult")
         if (result == null || result.isNull) error("Le plugin Nuvio n'a retourné aucun stream.")
         val json = result.asString()
-        val node = mapper.readTree(json)
-        if (!node.isArray) error("Le plugin Nuvio n'a pas retourné une liste de streams.")
-        node.mapNotNull { item ->
+        val root = mapper.readTree(json)
+        val arrayNode = when {
+            root.isArray -> root
+            root.isObject && root.get("streams")?.isArray == true -> root.get("streams")
+            else -> error("Le plugin Nuvio n'a pas retourné une liste de streams.")
+        }
+        arrayNode.mapNotNull { item ->
             val url = item.get("url")?.asText()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val rawName = item.get("name")?.asText()?.trim().orEmpty()
+            val rawTitle = (item.get("title")?.asText() ?: item.get("description")?.asText())?.replace('\n', ' ')?.trim().orEmpty()
+            val combinedName = listOf(rawName, rawTitle).filter { it.isNotBlank() }.distinct().joinToString(" · ").ifBlank { "Nuvio" }
+            val headersNode = item.get("headers") ?: item.get("behaviorHints")?.get("proxyHeaders")?.get("request")
             NuvioStream(
-                name = item.get("name")?.asText()?.takeIf { it.isNotBlank() } ?: "Nuvio",
+                name = combinedName,
                 url = url,
-                quality = item.get("quality")?.takeIf { it.isNumber }?.asInt(),
-                headers = item.get("headers")?.takeIf { it.isObject }?.let { h ->
+                quality = parseQuality(item.get("quality"), combinedName),
+                headers = headersNode?.takeIf { it.isObject }?.let { h ->
                     h.fields().asSequence().associate { (k, v) -> k to v.asText() }
                 }.orEmpty(),
             )

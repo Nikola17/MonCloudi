@@ -1,6 +1,7 @@
 package com.moncloudi.tv.player
 
 import android.graphics.Typeface
+import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.view.KeyEvent
 import android.view.ViewGroup
@@ -88,6 +89,8 @@ import androidx.media3.ui.PlayerView
 import com.moncloudi.tv.core.PlaySession
 import com.moncloudi.tv.core.TvLogger
 import com.moncloudi.tv.core.TvStore
+import com.moncloudi.tv.plugins.TvPluginManager
+import com.moncloudi.tv.providers.TvMediaServerSync
 import com.moncloudi.tv.ui.CsColors
 import com.moncloudi.tv.ui.Text
 import com.moncloudi.tv.ui.TvButton
@@ -144,6 +147,10 @@ fun TvPlayerScreen(
     var speed by remember(session) { mutableFloatStateOf(if (session.isLive) 1.0f else settings.playbackSpeed) }
     var resizeIndex by remember { mutableIntStateOf(0) }
     var nextCountdownDismissed by remember(session) { mutableStateOf(false) }
+    var nightMode by remember { mutableStateOf(settings.nightAudioMode) }
+    var showStats by remember { mutableStateOf(settings.statsForNerds) }
+    var enhancer by remember { mutableStateOf<LoudnessEnhancer?>(null) }
+    val providerRef = remember(session.apiName) { TvPluginManager.providers.firstOrNull { it.name == session.apiName } }
 
     val rootFocus = remember { FocusRequester() }
     val playBtnFocus = remember { FocusRequester() }
@@ -162,12 +169,28 @@ fun TvPlayerScreen(
         ExoPlayer.Builder(context).build().apply {
             playWhenReady = true
             playbackParameters = PlaybackParameters(if (session.isLive) 1.0f else settings.playbackSpeed)
+            videoChangeFrameRateStrategy = if (settings.autoFrameRate) {
+                C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS
+            } else {
+                C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF
+            }
             val audioLangs = settings.audioLanguages.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toTypedArray()
             val subLangs = settings.subtitleLanguages.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toTypedArray()
             trackSelectionParameters = trackSelectionParameters.buildUpon()
                 .setPreferredAudioLanguages(*audioLangs)
                 .setPreferredTextLanguages(*subLangs)
                 .build()
+        }
+    }
+
+    LaunchedEffect(nightMode, player.audioSessionId) {
+        runCatching {
+            val sid = player.audioSessionId
+            if (sid != C.AUDIO_SESSION_ID_UNSET && sid != 0) {
+                val le = enhancer ?: LoudnessEnhancer(sid).also { enhancer = it }
+                le.setTargetGain(if (nightMode) 700 else 0)
+                le.enabled = nightMode
+            }
         }
     }
 
@@ -267,13 +290,12 @@ fun TvPlayerScreen(
         }
         player.addListener(listener)
         onDispose {
+            runCatching { enhancer?.release(); enhancer = null }
             if (!session.isLive && player.duration > 10_000L && player.currentPosition > 5_000L) {
-                TvStore.updateProgress(
-                    session.apiName,
-                    session.episodeData,
-                    player.currentPosition / 1000.0,
-                    player.duration / 1000.0,
-                )
+                val pSec = player.currentPosition / 1000.0
+                val dSec = player.duration / 1000.0
+                TvStore.updateProgress(session.apiName, session.episodeData, pSec, dSec)
+                TvMediaServerSync.report(providerRef, session.episodeData, pSec, dSec, "stopped")
             }
             TvStore.flushWrites() // écriture immédiate (sur IO) de la progression à la fermeture
             player.removeListener(listener)
@@ -281,7 +303,7 @@ fun TvPlayerScreen(
         }
     }
 
-    // Periodic position & progress saver
+    // Periodic position & progress saver (+ Plex/Jellyfin reporting)
     LaunchedEffect(player) {
         var tick = 0
         while (true) {
@@ -292,6 +314,7 @@ fun TvPlayerScreen(
             tick++
             if (!session.isLive && tick % 8 == 0 && durMs > 10_000L && posMs > 5_000L) {
                 TvStore.updateProgress(session.apiName, session.episodeData, posMs / 1000.0, durMs / 1000.0)
+                TvMediaServerSync.report(providerRef, session.episodeData, posMs / 1000.0, durMs / 1000.0, if (isPlaying) "playing" else "paused")
             }
         }
     }
@@ -446,6 +469,45 @@ fun TvPlayerScreen(
                     .padding(horizontal = 18.dp, vertical = 10.dp),
             ) {
                 Text(notice, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            }
+        }
+
+        // Stats for Nerds overlay (resolution, FPS, codecs, bitrate, buffer)
+        if (showStats) {
+            val vf = player.videoFormat
+            val af = player.audioFormat
+            val bufSec = ((player.bufferedPosition - posMs).coerceAtLeast(0L)) / 1000.0
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 84.dp, end = 28.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color.Black.copy(alpha = 0.78f))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                androidx.compose.material3.Text("Stats for Nerds", color = CsColors.Primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                androidx.compose.material3.Text("Vidéo : ${vf?.width ?: "?"}×${vf?.height ?: "?"} · ${vf?.frameRate?.takeIf { it > 0 }?.let { "%.2f fps".format(it) } ?: "—"} · ${vf?.sampleMimeType ?: "—"}", color = Color.White, fontSize = 11.sp)
+                androidx.compose.material3.Text("Audio : ${af?.sampleMimeType ?: "—"} · ${af?.channelCount?.takeIf { it > 0 } ?: "?"}ch · ${if (nightMode) "Mode Nuit ON" else "Standard"}", color = Color.White, fontSize = 11.sp)
+                androidx.compose.material3.Text("Débit : ${vf?.bitrate?.takeIf { it > 0 }?.let { "%.1f Mbit/s".format(it / 1_000_000.0) } ?: "—"} · Buffer : %.1f s".format(bufSec), color = CsColors.TextMuted, fontSize = 11.sp)
+            }
+        }
+
+        // Universal Skip Intro / Credits Netflix-style button (Plex & Jellyfin markers)
+        val activeSkip = remember(posMs, session.skipSegments) {
+            val sec = posMs / 1000.0
+            session.skipSegments.firstOrNull { sec in it.start..(it.stop - 0.5) }
+        }
+        if (activeSkip != null && activePanel == TrackPanel.NONE) {
+            Box(Modifier.align(Alignment.BottomEnd).padding(end = 36.dp, bottom = 144.dp)) {
+                val lbl = when (activeSkip.kind) {
+                    "ed" -> "Passer le générique"
+                    "recap" -> "Passer le récap"
+                    else -> "Passer l'intro"
+                }
+                TvButton(lbl, whiteHero = true, onClick = {
+                    player.seekTo((activeSkip.stop * 1000.0).toLong())
+                })
             }
         }
 
@@ -633,6 +695,14 @@ fun TvPlayerScreen(
                                 Spacer(Modifier.width(4.dp))
                             }
                         }
+                        TvButton(if (nightMode) "Nuit ON" else "Mode Nuit", primary = nightMode, onClick = {
+                            nightMode = !nightMode
+                            TvStore.updateSettings { it.copy(nightAudioMode = nightMode) }
+                        }, padding = PaddingValues(horizontal = 12.dp, vertical = 9.dp))
+                        TvButton(if (showStats) "Stats ON" else "Stats", primary = showStats, onClick = {
+                            showStats = !showStats
+                            TvStore.updateSettings { it.copy(statsForNerds = showStats) }
+                        }, padding = PaddingValues(horizontal = 12.dp, vertical = 9.dp))
                         TvButton(resizeModes[resizeIndex].second, onClick = { resizeIndex = (resizeIndex + 1) % resizeModes.size }, padding = PaddingValues(horizontal = 12.dp, vertical = 9.dp)) { fg ->
                             Icon(Icons.Default.AspectRatio, null, tint = fg, modifier = Modifier.size(17.dp))
                             Spacer(Modifier.width(4.dp))

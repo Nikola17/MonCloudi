@@ -4,12 +4,14 @@ import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.app
 import com.moncloudi.core.Logger
 import com.moncloudi.core.MediaServerAccount
+import com.moncloudi.core.mapper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.net.URLEncoder
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -61,10 +63,13 @@ object MediaServerSync {
         "Content-Type" to "application/json",
     )
 
-    /** Plex timeline: GET /:/timeline?ratingKey=…&state=…&time=…&duration=… (ms). */
+    /** Plex timeline: GET /:/timeline?ratingKey=…&key=/library/metadata/…&state=…&time=…&duration=… (ms). */
     private suspend fun reportPlex(account: MediaServerAccount, ratingKey: String, pos: Double?, dur: Double?, state: String) {
+        val encKey = URLEncoder.encode("/library/metadata/$ratingKey", Charsets.UTF_8)
         val url = buildString {
-            append(account.serverUrl.trimEnd('/')).append("/:/timeline?ratingKey=").append(ratingKey)
+            append(account.serverUrl.trimEnd('/')).append("/:/timeline?ratingKey=").append(URLEncoder.encode(ratingKey, Charsets.UTF_8))
+            append("&key=").append(encKey)
+            append("&identifier=com.plexapp.plugins.library")
             append("&state=").append(state)
             if (pos != null) append("&time=").append((pos * 1000).toLong())
             if (dur != null) append("&duration=").append((dur * 1000).toLong())
@@ -76,20 +81,33 @@ object MediaServerSync {
     private suspend fun reportJellyfin(account: MediaServerAccount, itemId: String, pos: Double?, dur: Double?, state: String) {
         val server = account.serverUrl.trimEnd('/')
         val headers = jellyfinHeaders(account)
+        val jsonType = "application/json".toMediaType()
         val ticks = ((pos ?: 0.0) * 10_000_000).toLong()
         if (state == "stopped") {
-            val sessionId = jellyfinSessions.remove(itemId)
-            val body = """{"ItemId":"$itemId","PlaySessionId":"${sessionId ?: UUID.randomUUID()}","PositionTicks":$ticks,"IsPaused":false}"""
-            runCatching { app.post("$server/Sessions/Playing/Stopped", requestBody = body.toRequestBody("application/json".toMediaType()), headers = headers, timeout = 10) }
+            val sessionId = jellyfinSessions.remove(itemId) ?: UUID.randomUUID().toString()
+            val body = mapper.writeValueAsString(
+                mapOf("ItemId" to itemId, "PlaySessionId" to sessionId, "PositionTicks" to ticks, "IsPaused" to false),
+            )
+            runCatching { app.post("$server/Sessions/Playing/Stopped", requestBody = body.toRequestBody(jsonType), headers = headers, timeout = 10) }
             return
         }
         val sessionId = jellyfinSessions.getOrPut(itemId) {
             val id = UUID.randomUUID().toString()
-            val start = """{"ItemId":"$itemId","PlaySessionId":"$id","Client":"MonCloudi","DeviceName":"PC","PlayMethod":"DirectPlay"}"""
-            runCatching { app.post("$server/Sessions/Playing", requestBody = start.toRequestBody("application/json".toMediaType()), headers = headers, timeout = 10) }
+            val start = mapper.writeValueAsString(
+                mapOf("ItemId" to itemId, "PlaySessionId" to id, "Client" to "MonCloudi", "DeviceName" to "PC", "PlayMethod" to "DirectPlay"),
+            )
+            runCatching { app.post("$server/Sessions/Playing", requestBody = start.toRequestBody(jsonType), headers = headers, timeout = 10) }
             id
         }
-        val body = """{"ItemId":"$itemId","PlaySessionId":"$sessionId","PositionTicks":$ticks,"IsPaused":${state == "paused"},"PlayMethod":"DirectPlay"}"""
-        app.post("$server/Sessions/Playing/Progress", requestBody = body.toRequestBody("application/json".toMediaType()), headers = headers, timeout = 10)
+        val body = mapper.writeValueAsString(
+            mapOf(
+                "ItemId" to itemId,
+                "PlaySessionId" to sessionId,
+                "PositionTicks" to ticks,
+                "IsPaused" to (state == "paused"),
+                "PlayMethod" to "DirectPlay",
+            ),
+        )
+        app.post("$server/Sessions/Playing/Progress", requestBody = body.toRequestBody(jsonType), headers = headers, timeout = 10)
     }
 }

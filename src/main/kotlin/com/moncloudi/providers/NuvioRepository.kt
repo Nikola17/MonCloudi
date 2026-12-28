@@ -23,9 +23,16 @@ class NuvioPlugin(
     /** Unique key in the settings ("repoUrl|pluginId"). */
     val key: String get() = "$repoUrl|$id"
 
-    /** Whether this plugin handles the given media type ("movie" / "series"); empty types = all. */
-    fun supports(mediaType: String): Boolean =
-        types.isEmpty() || mediaType in types || (mediaType == "series" && "tv" in types) || (mediaType == "movie" && "film" in types)
+    /** Whether this plugin handles the given media type ("movie" / "tv" / "series"); empty types = all. */
+    fun supports(mediaType: String): Boolean {
+        val norm = mediaType.lowercase()
+        val lowered = types.map { it.lowercase() }
+        return lowered.isEmpty() ||
+            norm in lowered ||
+            (norm == "series" && "tv" in lowered) ||
+            (norm == "tv" && "series" in lowered) ||
+            (norm == "movie" && "film" in lowered)
+    }
 }
 
 /**

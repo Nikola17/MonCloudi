@@ -67,6 +67,7 @@ object ExternalPlayer {
                 command += if (live) liveArgs() else vodArgs()
                 if (settings.nightAudioMode) command += "--af=$NIGHT_AUDIO_FILTER"
                 if (settings.autoFrameRate) currentRefreshRate()?.let { command += "--display-fps=$it" }
+                ShaderPresets.cliValue(settings.videoShaderPreset)?.let { command += "--glsl-shaders=$it" }
                 settings.subtitleLanguages.takeIf { it.isNotBlank() }?.let { command += "--slang=$it" }
                 settings.audioLanguages.takeIf { it.isNotBlank() }?.let { command += "--alang=$it" }
                 command += subtitleArgs()

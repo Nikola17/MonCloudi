@@ -58,6 +58,8 @@ data class SourcePreferences(
     val preferredLanguages: List<String> = listOf("VF", "VFF", "MULTI", "VOSTFR"),
     /** CAM / TS / HDTS / telesync sources score -100 (never picked while a clean source exists). */
     val excludeCamTs: Boolean = true,
+    /** Maximum file size in GB (0.0 = unlimited); larger files are penalized in SmartPicker. */
+    val maxFileSizeGb: Double = 0.0,
     /** Resolve the sources in the background as soon as a details page opens (10 min cache). */
     val prefetchOnDetailsOpen: Boolean = true,
 )
@@ -72,6 +74,8 @@ data class MediaServerAccount(
     val name: String = "",
     /** Preferred server URL: the chosen Plex connection URI, or the Jellyfin http://host:port. */
     val serverUrl: String = "",
+    /** Alternate connection URLs (remote HTTPS, relay, secondary LAN IP) tried automatically if [serverUrl] fails. */
+    val alternateUrls: List<String> = emptyList(),
     /** X-Plex-Token or Jellyfin access token. Never logged: CrashReport redacts it. */
     val accessToken: String = "",
     /** Jellyfin user id (Plex: informative plex.tv user id). */
@@ -221,6 +225,8 @@ data class Settings(
     val statsForNerds: Boolean = false,
     /** Match the display refresh rate to the video frame rate (AFR). */
     val autoFrameRate: Boolean = false,
+    /** Optional mpv GLSL shader preset ("none", "anime4k-fast", "anime4k-hq", "cas-sharp"). */
+    val videoShaderPreset: String = "none",
     /** Magnet / torrent sources played through the bundled torrent engine. */
     val torrentsEnabled: Boolean = true,
     /** Subtitles looked up online (OpenSubtitles) and added to the player's list. */
@@ -266,6 +272,8 @@ data class Settings(
     val showHero: Boolean = true,
     /** Ambient Glow: soft colored halos behind the home banner and the details header. */
     val ambientGlow: Boolean = true,
+    /** Optional quick source switcher bar under the home banner (off by default for a cleaner home). */
+    val showSourceSwitcher: Boolean = false,
     val randomButton: Boolean = false,
     val showClock: Boolean = false,
     val confirmExit: Boolean = false,

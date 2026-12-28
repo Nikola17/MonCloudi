@@ -2,7 +2,7 @@
 (function (root) {
   'use strict';
 
-  var APP_VERSION = '4.5.0';
+  var APP_VERSION = '4.6.0';
   var STORAGE_SETTINGS_KEY = 'moncloudi_tizen_settings_v1';
   var STORAGE_LIB_PREFIX = 'moncloudi_tizen_lib_v1_';
 
@@ -67,15 +67,29 @@
       stremioAddons: [],
       stremioAccount: null,
       iptvAccounts: [],
+      mediaServerAccounts: [],
+      nuvioRepos: [],
+      disabledNuvioPlugins: [],
+      companionHostUrl: '',
+      companionToken: '',
       homeProvider: null,
       language: 'fr',
       searchHistoryEnabled: true,
       checkAppUpdates: true,
       preferredQuality: null,
+      sourcePreferences: {
+        preferLocalServers: true,
+        preferredLanguages: ['VF', 'VFF', 'MULTI', 'VOSTFR'],
+        excludeCamTs: true,
+        maxFileSizeGb: 0,
+        prefetchOnDetailsOpen: true
+      },
       autoPlayBestSource: true,
       autoPlayNextEpisode: true,
       resumePlayback: true,
       playbackSpeed: 1.0,
+      nightAudioMode: false,
+      statsForNerds: false,
       audioLanguages: 'fr,fre,fra,french',
       subtitleLanguages: 'fr,fre,fra,french',
       subtitleSize: 55,
@@ -88,6 +102,8 @@
       primaryColor: '#3D50FA',
       showHero: true,
       showCast: true,
+      ambientGlow: true,
+      showSourceSwitcher: false,
       showClock: false,
       tmdbApiKey: '',
       parentalPin: null,
@@ -492,6 +508,48 @@
 
     clearSearchHistory: function () {
       this.library.searchHistory = [];
+      this.saveLibrary();
+    },
+
+    mergeLibraryFromRemote: function (remoteLib) {
+      if (!remoteLib || typeof remoteLib !== 'object') return;
+      var favSeen = {};
+      this.library.favorites = (this.library.favorites || []).concat(remoteLib.favorites || []).filter(function (f) {
+        if (!f || !f.url) return false;
+        var k = itemKey(f.apiName, f.url);
+        if (favSeen[k]) return false;
+        favSeen[k] = true;
+        return true;
+      });
+      var histSeen = {};
+      var remoteHist = (remoteLib.history || []).map(function (h) {
+        return { item: h.item, episodeData: h.episodeData, episodeLabel: h.episodeLabel, watchedAt: h.timestamp || h.watchedAt || Date.now() };
+      });
+      this.library.history = (this.library.history || []).concat(remoteHist)
+        .sort(function (a, b) { return (b.watchedAt || 0) - (a.watchedAt || 0); })
+        .filter(function (h) {
+          if (!h || !h.item || !h.item.url) return false;
+          var k = itemKey(h.item.apiName, h.item.url);
+          if (histSeen[k]) return false;
+          histSeen[k] = true;
+          return true;
+        }).slice(0, 80);
+      if (Array.isArray(remoteLib.watched)) {
+        for (var i = 0; i < remoteLib.watched.length; i++) this.library.watched[remoteLib.watched[i]] = true;
+      }
+      if (remoteLib.progress && typeof remoteLib.progress === 'object') {
+        var keys = Object.keys(remoteLib.progress);
+        for (var j = 0; j < keys.length; j++) {
+          var rk = keys[j];
+          var rp = remoteLib.progress[rk];
+          var cur = this.library.progress[rk];
+          if (!cur || (rp.updatedAt || 0) > (cur.updatedAt || 0)) {
+            var pos = rp.position != null ? rp.position : (rp.positionSec || 0);
+            var dur = rp.duration != null ? rp.duration : (rp.durationSec || 0);
+            this.library.progress[rk] = { positionSec: pos, durationSec: dur, fraction: dur > 0 ? Math.min(1, pos / dur) : 0, updatedAt: rp.updatedAt || Date.now() };
+          }
+        }
+      }
       this.saveLibrary();
     },
 

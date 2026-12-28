@@ -15,6 +15,8 @@ const Core = require('../js/core.js');
 const Stremio = require('../js/stremio.js');
 const Iptv = require('../js/iptv.js');
 const PlayerMod = require('../js/player.js');
+const MediaServers = require('../js/media-servers.js');
+const V4 = require('../js/nuvio-bridge.js');
 
 test('has 1:1 Desktop PC parity constants (32 avatars, 6 themes, 10 accents, 7 languages)', () => {
   assert.equal(Avatars.all.length, 32);
@@ -113,4 +115,70 @@ test('validates Samsung Tizen config.xml manifest and semver comparison', () => 
   assert.ok(cfg.includes('<access origin="*" subdomains="true"/>'));
   assert.equal(Core.isNewerVersion('3.9.0', '3.8.0'), true);
   assert.equal(Core.isNewerVersion('3.9.0', '3.9.0'), false);
+});
+
+test('maps Plex and Jellyfin Continue Watching episodes to parent shows and parses Plex markers', () => {
+  const plexAcc = { id: 'p1', name: 'Maison', serverUrl: 'http://192.168.1.10:32400', accessToken: 'tok' };
+  const plexEp = MediaServers.plexToItem(plexAcc, {
+    type: 'episode', ratingKey: '999', grandparentRatingKey: '100', grandparentTitle: 'Andor', title: 'Ep 1', thumb: '/t.jpg'
+  }, true);
+  assert.equal(plexEp.type, 'series');
+  assert.equal(plexEp.id, '100');
+  assert.equal(plexEp.name, 'Andor');
+  assert.equal(MediaServers.plexToItem(plexAcc, { type: 'episode', ratingKey: '999', grandparentRatingKey: '100' }, false), null);
+
+  const markers = MediaServers.parsePlexMarkers({
+    Marker: [
+      { type: 'credits', startTimeOffset: 2400000, endTimeOffset: 2520000 },
+      { type: 'intro', startTimeOffset: 30000, endTimeOffset: 95000 }
+    ]
+  });
+  assert.equal(markers.length, 2);
+  assert.equal(markers[0].kind, 'op');
+  assert.equal(markers[0].start, 30);
+  assert.equal(markers[1].kind, 'ed');
+
+  const jfAcc = { id: 'j1', name: 'NAS', serverUrl: 'http://192.168.1.20:8096', accessToken: 'tok' };
+  const jfEp = MediaServers.jfToItem(jfAcc, {
+    Type: 'Episode', Id: 'ep1', SeriesId: 'ser1', SeriesName: 'Silo', Name: 'Pilot', ImageTags: { Primary: 'abc' }
+  }, true);
+  assert.equal(jfEp.type, 'series');
+  assert.equal(jfEp.id, 'ser1');
+  assert.equal(jfEp.name, 'Silo');
+});
+
+test('runs Nuvio CommonJS async scrapers natively in V8 and scores streams via SmartPicker', async () => {
+  const script = `
+    module.exports.getStreams = async function(tmdbId, mediaType, season, episode) {
+      return {
+        streams: [
+          { name: 'Alpha', title: '4K Dolby Vision VF 8.5 Go', quality: '4K', url: 'https://cdn.example.com/a.m3u8' },
+          { name: 'Beta', description: 'HDCAM VF', quality: 720, url: 'https://cdn.example.com/b.mp4' }
+        ]
+      };
+    };
+  `;
+  const links = await V4.NuvioHub.runScript(script, '12345', 'movie', null, null);
+  assert.equal(links.length, 2);
+  assert.equal(links[0].quality, 2160);
+  assert.ok(links[0].badges.some((b) => b.label === '4K UHD'));
+  assert.ok(links[0].badges.some((b) => b.label === 'DOLBY VISION'));
+
+  const plexLocal = { addonName: 'Plex · Direct Play', label: 'Plex · Direct Play · 1080p · VF · 4 Go', url: 'http://lan/m.mkv', quality: 1080, isLocalServer: true };
+  const huge = { addonName: 'Stremio', label: 'Stremio · 2160p · VF · 45 GB', url: 'https://cdn/huge.mkv', quality: 2160 };
+  const prefs = { preferLocalServers: true, preferredLanguages: ['VF', 'MULTI'], excludeCamTs: true, maxFileSizeGb: 15 };
+  const sorted = V4.SmartPicker.sort([links[1], huge, links[0], plexLocal], prefs, null);
+  assert.equal(sorted[0].url, plexLocal.url);
+  assert.equal(sorted[1].url, links[0].url);
+  assert.equal(sorted[sorted.length - 1].url, links[1].url);
+});
+
+test('matches Disney+ Hub studio aliases and Netflix Mood pills on TizenOS', () => {
+  const pixar = V4.HUBS.find((h) => h.id === 'pixar');
+  assert.equal(V4.hubMatches(pixar, 'Vice-Versa 2', 'Films'), true);
+  assert.equal(V4.hubMatches(pixar, 'Dune', 'Films'), false);
+  assert.equal(V4.moodMatches('masterpiece', { name: 'Interstellar', rating: 8.7, year: 2014 }), true);
+  assert.equal(V4.moodMatches('vf', { name: 'Film Demo [VFF]' }), true);
+  assert.equal(V4.moodMatches('vf', { name: 'Film Demo [VOSTFR]' }), false);
+  assert.equal(V4.moodMatches('vostfr', { name: 'Anime [VOSTFR]' }), true);
 });

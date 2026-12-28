@@ -350,6 +350,33 @@ object TvStore {
         saveLibrary(library.copy(preferredSources = library.preferredSources + ("$apiName|$url" to sourceName)))
     }
 
+    @Synchronized
+    fun mergeLibraryFromRemote(
+        remoteFavorites: List<SavedItem>,
+        remoteHistory: List<HistoryEntry>,
+        remoteWatched: Set<String>,
+        remoteProgress: Map<String, WatchProgress>,
+    ) {
+        val favs = (library.favorites + remoteFavorites).distinctBy { "${it.apiName}|${it.url}" }
+        val hist = (library.history + remoteHistory)
+            .sortedByDescending { it.watchedAt }
+            .distinctBy { "${it.item.apiName}|${it.item.url}" }
+            .take(80)
+        val mergedProg = library.progress.toMutableMap()
+        remoteProgress.forEach { (k, v) ->
+            val cur = mergedProg[k]
+            if (cur == null || v.updatedAt > cur.updatedAt) mergedProg[k] = v
+        }
+        saveLibrary(
+            library.copy(
+                favorites = favs,
+                history = hist,
+                watched = library.watched + remoteWatched,
+                progress = mergedProg,
+            ),
+        )
+    }
+
     // ---- Backup & Cache ----
     data class BackupBundle(val settings: TvSettings = TvSettings(), val library: LibraryData = LibraryData())
 
