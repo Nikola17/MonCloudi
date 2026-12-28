@@ -128,16 +128,8 @@ fun TvHomeScreen(
 
     val tabs = TvHomeTab.entries.filter { t -> t.types == null || ordered.any { matches(it.second, t) } }
     val activeTab = TvHomeState.homeTab.takeIf { it in tabs } ?: TvHomeTab.All
-    var activeHub by remember { mutableStateOf<TvHubs.Hub?>(null) }
-    var activeMood by remember { mutableStateOf<String?>(null) }
     val tabOrdered = ordered.filter { matches(it.second, activeTab) }
-    val visible = tabOrdered.map { (idx, sec) ->
-        val filtered = sec.list.filter { item ->
-            TvMoods.matches(activeMood, item.name, item.yearOrNull(), item.score?.toDouble(10)?.takeIf { it > 0 }) &&
-                (activeHub == null || activeHub!!.matchesItem(item.name, sec.name))
-        }
-        idx to HomePageList(sec.name, filtered, sec.isHorizontalImages)
-    }.filter { it.second.list.isNotEmpty() }
+    val visible = tabOrdered
     val hasIptv = TvPluginManager.providers.any { it is IptvProvider }
 
     val continueWatching = TvStore.library.history.filter { entry ->
@@ -145,28 +137,12 @@ fun TvHomeScreen(
         entry.item.type != TvType.Live && (!TvStore.isWatched(entry.item.apiName, data) || entry.episodeLabel != null)
     }.take(16)
 
-    // Keep Hero visible even if a studio/mood filter matches zero local items.
     val featured = (visible.firstOrNull { !it.second.isHorizontalImages } ?: tabOrdered.firstOrNull { !it.second.isHorizontalImages })
         ?.second?.list?.take(6).orEmpty()
-    val top10Items = visible.firstOrNull { !it.second.isHorizontalImages && it.second.list.size >= 5 }?.second?.list?.take(10).orEmpty()
 
     val switchSource: (MainAPI) -> Unit = { api ->
         TvStore.updateSettings { it.copy(homeProvider = api.name) }
         TvHomeState.homeTab = TvHomeTab.All
-    }
-    val onHubSelect: (TvHubs.Hub?) -> Unit = { chosen ->
-        activeHub = chosen
-        when (chosen?.providerKind) {
-            "server" -> {
-                val target = providers.firstOrNull { it is com.moncloudi.tv.providers.TvPlexProvider || it is com.moncloudi.tv.providers.TvJellyfinProvider }
-                if (target != null) switchSource(target) else onToast("Aucun serveur Plex ou Jellyfin connecté (Addons → Serveurs)")
-            }
-            "iptv" -> {
-                val target = providers.firstOrNull { it is IptvProvider }
-                if (target != null) switchSource(target) else onToast("Aucun compte IPTV connecté")
-            }
-        }
-        chosen?.tab?.let { TvHomeState.homeTab = it }
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -232,33 +208,6 @@ fun TvHomeScreen(
                     }
                 }
 
-                // 2b. Disney+ Hubs bar & Netflix Moods + Surprenez-moi
-                item(key = "hubs") { TvHubsBar(activeHub?.id, onHubSelect) }
-                item(key = "moods") {
-                    TvMoodPillsBar(
-                        selectedId = activeMood,
-                        onSelect = { activeMood = it },
-                        onSurpriseMe = {
-                            val pick = tabOrdered.flatMap { it.second.list }.randomOrNull()
-                            if (pick != null) onOpenDetails(pick.apiName, pick.url, pick.name, pick.posterUrl)
-                        },
-                    )
-                }
-
-                if ((activeHub?.keyword != null || activeMood != null) && visible.isEmpty()) {
-                    item(key = "empty-filter") {
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = HomeInset, vertical = 14.dp)
-                                .clip(RoundedCornerShape(12.dp)).background(CsColors.Surface).padding(16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Text("Aucun titre sur cet accueil ne correspond au filtre actif.", color = CsColors.TextMuted, modifier = Modifier.weight(1f))
-                            TvButton("Réinitialiser", primary = true, onClick = { activeHub = null; activeMood = null })
-                        }
-                    }
-                }
-
                 // 3. Continuer à regarder (16:9 cards with real backdrops + remaining minutes + progress bar)
                 if (activeTab == TvHomeTab.All && continueWatching.isNotEmpty()) {
                     item(key = "continue-watching") {
@@ -281,18 +230,7 @@ fun TvHomeScreen(
                     }
                 }
 
-                // 4. Netflix-style Top 10 row (big numbers behind posters, identical to PC Top10Row)
-                if (activeTab != TvHomeTab.Live && top10Items.size >= 5) {
-                    item(key = "top10") {
-                        Top10Row(
-                            title = "Top 10 · ${selected.name}",
-                            items = top10Items,
-                            onOpen = { item -> onOpenDetails(item.apiName, item.url, item.name, item.posterUrl) },
-                        )
-                    }
-                }
-
-                // 5. All provider mainPage sections with "Tout voir ›" -> paginated CategoryScreen
+                // 4. All provider mainPage sections with "Tout voir ›" -> paginated CategoryScreen
                 items(visible, key = { (idx, sec) -> "$idx/${sec.name}/${sec.list.firstOrNull()?.url}" }) { (idx, section) ->
                     val pageData = selected.mainPage.getOrNull(idx)
                     MediaRow(

@@ -11,6 +11,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.res.painterResource
@@ -279,11 +281,21 @@ fun main(args: Array<String>) {
                         surface.showControlsNow()
                     }
                     surface.active && !surface.panelOpen && !surface.menuOpen && event.key == Key.DirectionLeft -> true.also {
-                        com.moncloudi.player.PlayerController.seekBy(-10.0)
+                        val delta = when {
+                            event.isCtrlPressed -> -300.0
+                            event.isShiftPressed -> -60.0
+                            else -> -10.0
+                        }
+                        com.moncloudi.player.PlayerController.seekBy(delta)
                         surface.showControlsNow()
                     }
                     surface.active && !surface.panelOpen && !surface.menuOpen && event.key == Key.DirectionRight -> true.also {
-                        com.moncloudi.player.PlayerController.seekBy(10.0)
+                        val delta = when {
+                            event.isCtrlPressed -> 300.0
+                            event.isShiftPressed -> 60.0
+                            else -> 10.0
+                        }
+                        com.moncloudi.player.PlayerController.seekBy(delta)
                         surface.showControlsNow()
                     }
                     surface.active && !surface.panelOpen && !surface.menuOpen && event.key == Key.DirectionUp -> true.also {

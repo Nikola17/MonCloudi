@@ -45,7 +45,6 @@
 | डिवाइस | फ़ाइल या तरीका | सीधा लिंक |
 |---|---|---|
 | **📺 Android TV / Google TV / Fire TV** | **Downloader** कोड: **`6457919`** | [TV APK डाउनलोड](https://github.com/Nikola17/MonCloudi/releases/latest/download/MonCloudi-android-tv.apk) |
-| **📺 Samsung Smart TV (TizenOS)** | .wgt पैकेज + Developer Mode | [.wgt डाउनलोड](https://github.com/Nikola17/MonCloudi/releases/latest/download/MonCloudi-samsung-tizen.wgt) · [गाइड](SAMSUNG_TIZEN.md) |
 | **💻 Windows 10 / 11** | `MonCloudi-x.y.z-setup.exe` | [Releases पेज](https://github.com/Nikola17/MonCloudi/releases/latest) |
 | **🍎 macOS** | `MonCloudi-x.y.z-macos-arm64.dmg` / `-x64.dmg` | [Releases पेज](https://github.com/Nikola17/MonCloudi/releases/latest) |
 | **🐧 Linux (64-bit)** | `.deb`, `.rpm`, `.AppImage` | [Releases पेज](https://github.com/Nikola17/MonCloudi/releases/latest) |
@@ -68,17 +67,6 @@
 *(या शॉर्ट लिंक `aftv.news/6457919`)*
 
 4. डाउनलोड पूरा होने पर **Install** → **Open** दबाएँ। *(कोड **`6457919`** हमेशा अपने-आप नया संस्करण डाउनलोड करता है।)*
-
----
-
-
-
-### 📺 Samsung Smart TV (TizenOS 4.0+)
-
-1:1 PC जैसा इंटरफ़ेस, नेटिव **Samsung AVPlay 4K** प्लेयर, **QR कोड Stremio अकाउंट सिंक**, IPTV और EPG टीवी गाइड।
-
-1. Samsung TV पर **Apps** खोलें, रिमोट से **12345** टाइप करें, Developer Mode ऑन करें, PC का IP डालें और TV रीस्टार्ट करें।
-2. **[MonCloudi-samsung-tizen.wgt](https://github.com/Nikola17/MonCloudi/releases/latest/download/MonCloudi-samsung-tizen.wgt)** डाउनलोड करें और Tizen Studio / स्क्रिप्ट से इंस्टॉल करें ([गाइड](SAMSUNG_TIZEN.md))।
 
 ---
 

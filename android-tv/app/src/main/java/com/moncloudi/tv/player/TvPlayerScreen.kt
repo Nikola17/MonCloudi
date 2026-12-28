@@ -402,17 +402,31 @@ fun TvPlayerScreen(
                         } else false
                     }
                     KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                        if (!hudVisible && !session.isLive) {
-                            val step = if (native.repeatCount > 2) 30_000L else 10_000L
-                            player.seekTo((player.currentPosition - step).coerceAtLeast(0L))
+                        if ((!hudVisible || native.keyCode == KeyEvent.KEYCODE_MEDIA_REWIND) && !session.isLive) {
+                            val step = when {
+                                native.repeatCount >= 10 -> 600_000L
+                                native.repeatCount >= 5 -> 300_000L
+                                native.repeatCount >= 2 -> 120_000L
+                                else -> 30_000L
+                            }
+                            val target = (player.currentPosition - step).coerceAtLeast(0L)
+                            player.seekTo(target)
+                            posMs = target
                             hudVisible = true
                             true
                         } else false
                     }
                     KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                        if (!hudVisible && !session.isLive) {
-                            val step = if (native.repeatCount > 2) 30_000L else 10_000L
-                            player.seekTo((player.currentPosition + step).coerceAtMost(durMs.coerceAtLeast(player.currentPosition)))
+                        if ((!hudVisible || native.keyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) && !session.isLive) {
+                            val step = when {
+                                native.repeatCount >= 10 -> 600_000L
+                                native.repeatCount >= 5 -> 300_000L
+                                native.repeatCount >= 2 -> 120_000L
+                                else -> 30_000L
+                            }
+                            val target = (player.currentPosition + step).coerceAtMost(durMs.coerceAtLeast(player.currentPosition))
+                            player.seekTo(target)
+                            posMs = target
                             hudVisible = true
                             true
                         } else false
@@ -660,7 +674,16 @@ fun TvPlayerScreen(
                             }
                         }
                         if (!session.isLive) {
-                            TvButton("-10s", onClick = { player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L)) }, padding = PaddingValues(horizontal = 14.dp, vertical = 9.dp)) { fg ->
+                            TvButton("-5m", onClick = {
+                                val target = (player.currentPosition - 300_000L).coerceAtLeast(0L)
+                                player.seekTo(target)
+                                posMs = target
+                            }, padding = PaddingValues(horizontal = 12.dp, vertical = 9.dp))
+                            TvButton("-10s", onClick = {
+                                val target = (player.currentPosition - 10_000L).coerceAtLeast(0L)
+                                player.seekTo(target)
+                                posMs = target
+                            }, padding = PaddingValues(horizontal = 14.dp, vertical = 9.dp)) { fg ->
                                 Icon(Icons.Default.FastRewind, null, tint = fg, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
                             }
@@ -675,10 +698,19 @@ fun TvPlayerScreen(
                             Spacer(Modifier.width(5.dp))
                         }
                         if (!session.isLive) {
-                            TvButton("+10s", onClick = { player.seekTo((player.currentPosition + 10_000L).coerceAtMost(durMs.coerceAtLeast(player.currentPosition))) }, padding = PaddingValues(horizontal = 14.dp, vertical = 9.dp)) { fg ->
+                            TvButton("+10s", onClick = {
+                                val target = (player.currentPosition + 10_000L).coerceAtMost(durMs.coerceAtLeast(player.currentPosition))
+                                player.seekTo(target)
+                                posMs = target
+                            }, padding = PaddingValues(horizontal = 14.dp, vertical = 9.dp)) { fg ->
                                 Icon(Icons.Default.FastForward, null, tint = fg, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
                             }
+                            TvButton("+5m", onClick = {
+                                val target = (player.currentPosition + 300_000L).coerceAtMost(durMs.coerceAtLeast(player.currentPosition))
+                                player.seekTo(target)
+                                posMs = target
+                            }, padding = PaddingValues(horizontal = 12.dp, vertical = 9.dp))
                         }
                         if (session.isLive && session.onNextChannel != null) {
                             TvButton("Ch. suiv.", onClick = { session.onNextChannel.invoke() }, padding = PaddingValues(horizontal = 14.dp, vertical = 9.dp)) { fg ->

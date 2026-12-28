@@ -73,8 +73,6 @@ import com.moncloudi.core.HistoryEntry
 import com.moncloudi.core.Store
 import com.moncloudi.player.PlayQueue
 import com.moncloudi.plugins.PluginManager
-import com.moncloudi.providers.TopAvailability
-import com.moncloudi.providers.TopRecentRanking
 import com.lagradost.cloudstream3.HomePageList
 import com.lagradost.cloudstream3.LoadResponse
 import com.lagradost.cloudstream3.MainAPI
@@ -114,9 +112,6 @@ object HomeState {
     val failedSections = mutableStateListOf<String>()
     /** Cinema mode: only the banner and its trailers, full window, no menus. */
     var cinema by mutableStateOf(false)
-    /** Top 10 films / series that the addons have (kept across tab switches). */
-    var topMovies by mutableStateOf<List<TopAvailability.Entry>>(emptyList())
-    var topSeries by mutableStateOf<List<TopAvailability.Entry>>(emptyList())
 
     suspend fun load(api: MainAPI) = coroutineScope {
         loadedFor = api.name
@@ -189,24 +184,6 @@ fun HomeScreen() {
         if (HomeState.loadedFor != selected.name) HomeState.load(selected)
     }
 
-    // Real curated Top 10 of recent great releases (recency + popularity + rating), keeping only the
-    // titles that one of the addons has (films still in cinemas are left out by the ranking).
-    val sources = visibleProviders()
-    val sourcesKey = sources.joinToString("|") { it.name }
-    LaunchedEffect(sourcesKey) {
-        coroutineScope {
-            // Shown as soon as a few titles are confirmed, completed dozen after dozen.
-            launch {
-                runCatching { TopAvailability.available(TopRecentRanking.candidates("movie"), sources, preferred = Store.settings.homeProvider) { HomeState.topMovies = it } }
-            }
-            launch {
-                runCatching { TopAvailability.available(TopRecentRanking.candidates("series"), sources, preferred = Store.settings.homeProvider) { HomeState.topSeries = it } }
-            }
-        }
-    }
-    val topRecentMovies = HomeState.topMovies
-    val topRecentSeries = HomeState.topSeries
-
     // Unfinished titles, plus series whose last launched episode was finished (next one to watch).
     val continueWatching = Store.library.history.filter { entry ->
         val data = entry.episodeData ?: return@filter false
@@ -224,63 +201,13 @@ fun HomeScreen() {
         { nav.push(Route.TvGuide) }
     } else null
     val tab = HomeState.tab.takeIf { it in tabs } ?: HomeTab.All
-    // Discovery filters (phase 3): one-click mood pills and "Univers & Studios" hubs.
-    var mood by remember { mutableStateOf<String?>(null) }
-    var hub by remember { mutableStateOf<Hubs.Hub?>(null) }
-    val activeHub = hub
     val tabOrdered = ordered.filter { matches(it.second, tab) }
-    val visible = tabOrdered.map { (index, section) ->
-        val filtered = section.list.filter { item ->
-            Moods.matches(mood, item.name, item.yearOrNull(), item.score?.toDouble(10)?.takeIf { it > 0 }) &&
-                (activeHub == null || activeHub.matchesItem(item.name, section.name))
-        }
-        index to HomePageList(section.name, filtered, section.isHorizontalImages)
-    }.filter { it.second.list.isNotEmpty() }
-    val isLiveOnly = selected.supportedTypes.all { it == TvType.Live }
+    val visible = tabOrdered
 
-    /**
-     * A Top 10 title: its page in the addon being browsed when that addon has it, otherwise the
-     * search in every addon.
-     */
-    fun openTopRecent(entry: TopAvailability.Entry) {
-        entry.matches.firstOrNull { it.apiName == selected.name }?.let {
-            nav.open(it)
-            return
-        }
-        scope.launch {
-            val direct = if (selected in TopAvailability.eligible(listOf(selected), entry.item.type)) {
-                TopAvailability.searchIn(selected, entry.item, user = true)
-            } else null
-            if (direct != null) {
-                nav.open(direct)
-            } else {
-                SearchState.query = entry.item.title
-                SearchState.pendingSearch = true
-                nav.select(Tab.Search)
-            }
-        }
-    }
     val switchSource: (MainAPI) -> Unit = { api ->
         Store.updateSettings { it.copy(homeProvider = api.name) }
         HomeState.tab = HomeTab.All
     }
-    /** A "Univers & Studios" hub: switch provider/tab, or filter rows + offer cross-addon studio search. */
-    val onHub: (Hubs.Hub?) -> Unit = { chosen ->
-        hub = chosen
-        when (chosen?.providerKind) {
-            "server" -> {
-                val target = providers.firstOrNull { it is com.moncloudi.providers.PlexProvider || it is com.moncloudi.providers.JellyfinProvider }
-                if (target != null) switchSource(target) else nav.toast("Aucun serveur Plex ou Jellyfin connecté (Paramètres → Comptes IPTV & Serveurs)")
-            }
-            "iptv" -> {
-                val target = providers.firstOrNull { it is com.moncloudi.providers.IptvProvider }
-                if (target != null) switchSource(target) else nav.toast("Aucun compte IPTV connecté")
-            }
-        }
-        chosen?.tab?.let { HomeState.tab = it }
-    }
-    val showTopMovies = !isLiveOnly && (tab == HomeTab.All || tab == HomeTab.Movies) && topRecentMovies.isNotEmpty()
-    val showTopSeries = !isLiveOnly && (tab == HomeTab.All || tab == HomeTab.Series) && topRecentSeries.isNotEmpty()
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val heroHeight = (maxHeight * 0.76f).coerceIn(460.dp, 780.dp)
@@ -292,8 +219,6 @@ fun HomeScreen() {
             }
             ordered.isEmpty() && HomeState.error != null -> Column(Modifier.verticalScroll(rememberScrollState()).padding(top = 32.dp)) {
                 ContinueWatchingRow(continueWatching)
-                if (showTopMovies) TopRecentRow("Top 10 · Meilleurs films récents", topRecentMovies, ::openTopRecent)
-                if (showTopSeries) TopRecentRow("Top 10 · Meilleures séries récentes", topRecentSeries, ::openTopRecent)
                 RecommendationRows(selected)
                 MessageBox("Impossible de charger ${selected.name}", HomeState.error, Modifier.fillMaxWidth().height(260.dp)) {
                     FilledTonalButton(onClick = { scope.launch { HomeState.load(selected) } }) { Text("Réessayer") }
@@ -333,48 +258,10 @@ fun HomeScreen() {
                         }
                     }
                 }
-                item(key = "hubs") { HubsBar(hub?.id, onHub) }
-                item(key = "moods") { MoodPills(mood) { mood = it } }
-                if ((activeHub?.keyword != null || mood != null) && visible.isEmpty() && tab != HomeTab.Calendar) {
-                    item(key = "empty-filter") {
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = HomeInset, vertical = 14.dp)
-                                .clip(RoundedCornerShape(12.dp)).background(CsColors.Surface).padding(16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Text(
-                                "Aucun titre sur cette page d'accueil ne correspond au filtre actif.",
-                                color = CsColors.TextMuted,
-                                modifier = Modifier.weight(1f),
-                            )
-                            activeHub?.keyword?.let { kw ->
-                                FilledTonalButton(onClick = {
-                                    SearchState.query = activeHub.label
-                                    SearchState.pendingSearch = true
-                                    nav.select(Tab.Search)
-                                }) { Text("Rechercher « ${activeHub.label} » partout") }
-                            }
-                            TextButton(onClick = { hub = null; mood = null }) { Text("Réinitialiser") }
-                        }
-                    }
-                }
                 if (tab == HomeTab.All) {
                     item(key = "new-episodes") { NewEpisodesRow() }
                     item(key = "continue") { ContinueWatchingRow(continueWatching) }
                     item(key = "tonight") { TonightRow(onOpenGuide = guide) }
-                }
-                if (showTopMovies) {
-                    item(key = "top10-recent-movies") {
-                        TopRecentRow("Top 10 · Meilleurs films récents", topRecentMovies, ::openTopRecent)
-                    }
-                }
-                if (showTopSeries) {
-                    item(key = "top10-recent-series") {
-                        TopRecentRow("Top 10 · Meilleures séries récentes", topRecentSeries, ::openTopRecent)
-                    }
-                }
-                if (tab == HomeTab.All) {
                     item(key = "recommendations") { RecommendationRows(selected) }
                 }
                 // Every provider section (including "Derniers Films") stays in a normal row!

@@ -29,8 +29,8 @@ import java.util.concurrent.Executors
 
 /**
  * Companion server: the PC exposes its library sync, its providers (.cs3 extensions, torrents)
- * and watch-party rooms on the local network, so the other screens (another PC, Android TV,
- * Samsung TV) can use them. Reuses the remote-control infrastructure: local network only,
+ * and watch-party rooms on the local network, so other screens (another PC, Android TV,
+ * LAN clients) can use them. Reuses the remote-control infrastructure: local network only,
  * token carried by the pairing QR code, never logged (CrashReport redacts it).
  *
  * Routes (all behind the `X-MonCloudi-Token` header):
@@ -108,7 +108,7 @@ object CompanionServer {
         if (!RemoteControl.isLocal(exchange.remoteAddress.address)) {
             return reply(exchange, 403, "text/plain", "Réseau local uniquement")
         }
-        // CORS preflight: TV browsers / Samsung Tizen WebView send OPTIONS before requests carrying X-MonCloudi-Token.
+        // CORS preflight: LAN web clients send OPTIONS before requests carrying X-MonCloudi-Token.
         if (exchange.requestMethod.equals("OPTIONS", ignoreCase = true)) {
             return reply(exchange, 204, "text/plain", "")
         }
@@ -133,7 +133,7 @@ object CompanionServer {
         }
     }
 
-    /** Full configuration bundle for 1-click LAN sync to Android TV & Samsung TizenOS. */
+    /** Full configuration bundle for 1-click LAN sync to other devices (PC & Android TV). */
     private fun accountsBundle(): Map<String, Any?> {
         val s = Store.settings
         return mapOf(
@@ -260,7 +260,7 @@ object CompanionServer {
     }
 
     /**
-     * Resolved links of a title, ready for TV players (Samsung AVPlay, Android TV ExoPlayer):
+     * Resolved links of a title, ready for TV players (Android TV ExoPlayer / LAN clients):
      * - Torrents are prepared via [TorrentEngine] and exposed over LAN HTTP via [CastProxy].
      * - Header-gated streams (Referer/Cookie/custom UA) or `proxy=1` requests are proxied via [CastProxy].
      */
