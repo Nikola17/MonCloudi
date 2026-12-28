@@ -533,6 +533,9 @@
             var directUrl = st.url || null;
             var isTorrentOnly = !directUrl && !!st.infoHash;
             var label = [st.name, st.title || st.description].filter(Boolean).join(' · ');
+            if (root.MonCloudiV4 && root.MonCloudiV4.SmartPicker && root.MonCloudiV4.SmartPicker.isErrorPlaceholder(label, directUrl)) {
+              return null;
+            }
             var headers = {};
             if (st.behaviorHints && st.behaviorHints.proxyHeaders && st.behaviorHints.proxyHeaders.request) {
               headers = st.behaviorHints.proxyHeaders.request;
@@ -550,7 +553,7 @@
               headers: headers,
               subtitles: Array.isArray(st.subtitles) ? st.subtitles : []
             };
-          });
+          }).filter(Boolean);
         }).catch(function () { return []; });
       });
       return Promise.all(promises).then(function (groups) {

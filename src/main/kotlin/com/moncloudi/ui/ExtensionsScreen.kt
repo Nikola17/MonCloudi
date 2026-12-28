@@ -185,7 +185,11 @@ fun ExtensionsScreen(onBack: (() -> Unit)? = null) {
         settings.repositories.filter { it.url !in repoContents }.forEach { refresh(it) }
     }
 
-    val totalCount = settings.installedPlugins.size + settings.stremioAddons.size + settings.iptvAccounts.size
+    val totalCount = settings.installedPlugins.size +
+        settings.stremioAddons.size +
+        settings.iptvAccounts.size +
+        settings.nuvioRepos.size +
+        settings.mediaServerAccounts.size
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 40.dp)) {
         item {
@@ -199,6 +203,7 @@ fun ExtensionsScreen(onBack: (() -> Unit)? = null) {
                                 stremioCount = com.moncloudi.providers.StremioAccountClient.syncAccount(acc).totalRemote
                             }
                         }
+                        runCatching { com.moncloudi.providers.NuvioRepository.sync(Store.settings.nuvioRepos) }
                         BuiltinProviders.sync()
                         HomeState.loadedFor = null
                         val msg = buildString {
@@ -266,6 +271,11 @@ fun ExtensionsScreen(onBack: (() -> Unit)? = null) {
                                 Spacer(Modifier.width(6.dp))
                                 Text("Compte IPTV")
                             }
+                            FilledTonalButton(onClick = { activeTab = AddonTab.Nuvio }) {
+                                Icon(Icons.Default.Add, null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Plugin Nuvio")
+                            }
                         }
                         Spacer(Modifier.height(18.dp))
                         AddRepositoryField(newRepo, { newRepo = it }, adding, ::addRepository)
@@ -321,6 +331,53 @@ fun ExtensionsScreen(onBack: (() -> Unit)? = null) {
                                         Store.updateSettings { s -> s.copy(stremioAddons = s.stremioAddons - entry) }
                                         scope.launch { BuiltinProviders.sync(); HomeState.loadedFor = null }
                                     }) { Icon(Icons.Default.Delete, "Supprimer") }
+                                },
+                            )
+                        }
+                    }
+                    if (settings.nuvioRepos.isNotEmpty()) {
+                        itemsIndexed(settings.nuvioRepos, key = { index, repo -> "all-nuvio:$index:${repo.url}" }) { _, repo ->
+                            val count = com.moncloudi.providers.NuvioRepository.cached(repo.url)?.size ?: 0
+                            val err = com.moncloudi.providers.NuvioRepository.errorOf(repo.url)
+                            UnifiedAddonCard(
+                                title = repo.name.ifBlank { repo.url },
+                                subtitle = repo.url,
+                                badge = "Nuvio",
+                                badgeColor = Color(0xFFFF9800),
+                                statusText = when {
+                                    !repo.enabled -> "Désactivé"
+                                    err != null -> "Erreur : $err"
+                                    else -> "$count plugin(s) JS actif(s)"
+                                },
+                                statusOk = repo.enabled && err == null,
+                                trailing = {
+                                    Switch(repo.enabled, { v ->
+                                        Store.updateSettings { s ->
+                                            s.copy(nuvioRepos = s.nuvioRepos.map { if (it.url == repo.url) it.copy(enabled = v) else it })
+                                        }
+                                        scope.launch { com.moncloudi.providers.NuvioRepository.sync(Store.settings.nuvioRepos) }
+                                    })
+                                    OutlinedButton(onClick = { activeTab = AddonTab.Nuvio }) { Text("Gérer") }
+                                },
+                            )
+                        }
+                    }
+                    if (settings.mediaServerAccounts.isNotEmpty()) {
+                        items(settings.mediaServerAccounts, key = { "all-srv:${it.id}" }) { srv ->
+                            UnifiedAddonCard(
+                                title = srv.name.ifBlank { srv.serverUrl },
+                                subtitle = "${srv.kind.name} · ${srv.serverUrl}",
+                                badge = srv.kind.name,
+                                badgeColor = Color(0xFFE5A00D),
+                                statusText = if (srv.enabled) "Serveur connecté" else "Désactivé",
+                                statusOk = srv.enabled,
+                                trailing = {
+                                    Switch(srv.enabled, { v ->
+                                        Store.updateSettings { s ->
+                                            s.copy(mediaServerAccounts = s.mediaServerAccounts.map { if (it.id == srv.id) it.copy(enabled = v) else it })
+                                        }
+                                        scope.launch { BuiltinProviders.sync(); HomeState.loadedFor = null }
+                                    })
                                 },
                             )
                         }

@@ -182,3 +182,24 @@ test('matches Disney+ Hub studio aliases and Netflix Mood pills on TizenOS', () 
   assert.equal(V4.moodMatches('vf', { name: 'Film Demo [VOSTFR]' }), false);
   assert.equal(V4.moodMatches('vostfr', { name: 'Anime [VOSTFR]' }), true);
 });
+
+test('filters Stremio error placeholder videos (error.mp4) in SmartPicker on TizenOS', () => {
+  const errClip = {
+    addonName: 'Stream-Fusion',
+    label: '🚩 Stream-Fusion · Aucun résultat trouvé pour ce titre.',
+    url: 'https://streamfusion.stremio-epsilon.ca/static/videos/error.mp4',
+    quality: 1080
+  };
+  const realClip = {
+    addonName: 'RealAddon',
+    label: 'RealAddon · 1080p VF',
+    url: 'https://cdn.example.com/stream.m3u8',
+    quality: 1080
+  };
+  assert.equal(V4.SmartPicker.isErrorPlaceholder(errClip.label, errClip.url), true);
+  assert.equal(V4.SmartPicker.isErrorPlaceholder(realClip.label, realClip.url), false);
+  assert.equal(V4.SmartPicker.score(errClip), -500);
+  const sorted = V4.SmartPicker.sort([errClip, realClip]);
+  assert.equal(sorted.length, 1);
+  assert.equal(sorted[0].url, realClip.url);
+});

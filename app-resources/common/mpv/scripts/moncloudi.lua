@@ -382,7 +382,12 @@ mp.observe_property('eof-reached', 'bool', function(_, eof)
         return
     end
     if opts.has_next and opts.auto_next then
-        trigger_next('fin de la vidéo')
+        -- Never auto-skip episodes when a broken stream or short (<30 s) error placeholder video ends.
+        if state.duration and state.duration >= 30 then
+            trigger_next('fin de la vidéo')
+        else
+            msg('Vidéo trop courte — choisissez une autre source', 5)
+        end
     elseif not opts.has_next then
         mp.command('quit')
     end

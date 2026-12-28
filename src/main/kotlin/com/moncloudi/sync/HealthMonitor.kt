@@ -37,16 +37,19 @@ object HealthMonitor {
                 }
             }
             val t0 = System.currentTimeMillis()
-            val response = runCatching { app.get(probeUrl, headers = headers, timeout = 4, cacheTime = 0) }.getOrNull()
+            val code = runCatching {
+                val response = app.get(probeUrl, headers = headers, timeout = 4, cacheTime = 0)
+                response.code.also { runCatching { response.body.close() } }
+            }.getOrNull()
             val ms = System.currentTimeMillis() - t0
-            val ok = response != null && response.code in 200..299
+            val ok = code != null && code in 200..299
             val detail = when {
-                response == null -> "injoignable — vérifiez l'adresse et que le serveur est allumé"
-                response.code == 401 || response.code == 403 -> "authentification refusée (HTTP ${response.code}) — reconnectez le compte"
-                ok -> "opérationnel · ${ms} ms (HTTP ${response.code})"
-                else -> "erreur serveur HTTP ${response.code} · ${ms} ms"
+                code == null -> "injoignable — vérifiez l'adresse et que le serveur est allumé"
+                code == 401 || code == 403 -> "authentification refusée (HTTP $code) — reconnectez le compte"
+                ok -> "opérationnel · ${ms} ms (HTTP $code)"
+                else -> "erreur serveur HTTP $code · ${ms} ms"
             }
-            items += Item("Serveur · ${account.name}", ok, detail, if (response != null) ms else null)
+            items += Item("Serveur · ${account.name}", ok, detail, if (code != null) ms else null)
         }
         for (provider in iptvProviders) {
             val channels = runCatching { provider.channels().size }.getOrDefault(0)

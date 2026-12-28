@@ -49,6 +49,11 @@ object OnDemand {
     var progress by mutableStateOf<String?>(null)
         private set
 
+    private fun updateProgress(value: String?) {
+        if (javax.swing.SwingUtilities.isEventDispatchThread()) progress = value
+        else javax.swing.SwingUtilities.invokeLater { progress = value }
+    }
+
     private val mutex = Mutex()
 
     private fun asset(tool: Tool): Asset? = when (tool) {
@@ -85,7 +90,7 @@ object OnDemand {
             try {
                 download(tool, asset)
             } finally {
-                progress = null
+                updateProgress(null)
             }
         }
     }
@@ -116,7 +121,7 @@ object OnDemand {
                         val percent = if (total > 0) (done * 100 / total).toInt() else -1
                         if (percent != shown) {
                             shown = percent
-                            progress = "Téléchargement du ${tool.label}" + if (percent >= 0) " · $percent %" else "…"
+                            updateProgress("Téléchargement du ${tool.label}" + if (percent >= 0) " · $percent %" else "…")
                         }
                     }
                 }

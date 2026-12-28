@@ -84,4 +84,20 @@ class TvV4ParityTest {
         assertFalse(TvMoods.matches("vf", "Film Demo [VOSTFR]", 2025, 7.0))
         assertTrue(TvMoods.matches("vostfr", "Anime Demo [VOSTFR]", 2025, 7.0))
     }
+
+    @Test
+    fun smartPickerFiltersStremioErrorPlaceholderVideos() {
+        val errClip = PlayableLink(
+            "🚩 Stream-Fusion · Aucun résultat trouvé pour ce titre.",
+            "https://streamfusion.stremio-epsilon.ca/static/videos/error.mp4",
+            1080,
+        )
+        val realClip = PlayableLink("Stremio · 1080p VF", "https://cdn.example.com/movie.m3u8", 1080)
+        assertTrue(TvSmartPicker.isErrorPlaceholder(errClip))
+        assertFalse(TvSmartPicker.isErrorPlaceholder(realClip))
+        assertEquals(-500, TvSmartPicker.score(errClip, SourcePreferences(), null))
+        val sorted = TvSmartPicker.sort(listOf(errClip, realClip))
+        assertEquals(1, sorted.size)
+        assertEquals(realClip.url, sorted[0].url)
+    }
 }

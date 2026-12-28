@@ -57,7 +57,10 @@ object ExtensionHealth {
         if (running) return results.toMap()
         running = true
         try {
-            val online = runCatching { app.get("https://www.gstatic.com/generate_204", timeout = 10).code in 200..399 }.getOrDefault(false)
+            val online = runCatching {
+                val resp = app.get("https://www.gstatic.com/generate_204", timeout = 10)
+                (resp.code in 200..399).also { runCatching { resp.body.close() } }
+            }.getOrDefault(false)
             if (!online) {
                 Logger.info("Santé des extensions : pas de connexion, test reporté")
                 return results.toMap()
@@ -66,11 +69,13 @@ object ExtensionHealth {
             val checked = kotlinx.coroutines.coroutineScope {
                 providers.map { api -> async { permits.withPermit { api.name to check(api) } } }.awaitAll()
             }
-            checked.forEach { (name, result) -> results[name] = result }
+            val updatedMap = results.toMap() + checked
+            val applyUi = { checked.forEach { (name, result) -> results[name] = result } }
+            if (javax.swing.SwingUtilities.isEventDispatchThread()) applyUi() else javax.swing.SwingUtilities.invokeLater(applyUi)
             lastRun = System.currentTimeMillis()
-            runCatching { writeJsonFile(file, HealthFile(lastRun, results.toMap())) }
+            runCatching { writeJsonFile(file, HealthFile(lastRun, updatedMap)) }
             Logger.info("Santé des extensions : ${checked.count { !it.second.ok }} en panne sur ${checked.size}")
-            return results.toMap()
+            return updatedMap
         } finally {
             running = false
         }

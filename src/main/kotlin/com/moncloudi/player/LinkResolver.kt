@@ -28,11 +28,31 @@ object LinkResolver {
 
     /** Resolved sources cache: a details page prefetches, the Play click reuses while fresh. */
     private val cache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Resolved>>()
+    /** In-flight deduplication so Details prefetch, Play, and Sources tab share one network fan-out. */
+    private val inFlight = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.CompletableDeferred<Resolved>>()
     private const val CACHE_TTL_MS = 10 * 60 * 1000L
 
     fun found(data: String): List<ExtractorLink> = found[data].orEmpty()
 
     private fun cacheKey(request: PlayRequest): String = "${request.api.name}|${request.playable.data}"
+
+    /** Fresh cached result for [request], or null if not yet resolved / expired. */
+    fun cached(request: PlayRequest): Resolved? {
+        if (request.isLive) return null
+        val (at, resolved) = cache[cacheKey(request)] ?: return null
+        if (System.currentTimeMillis() - at >= CACHE_TTL_MS) return null
+        return resolved.takeIf { it.links.isNotEmpty() }
+    }
+
+    /** Stores a resolved list in the 10-min cache (e.g. when streamed by [LinksDialog]). */
+    fun putCache(request: PlayRequest, links: List<ExtractorLink>, subtitles: List<SubtitleFile>) {
+        if (request.isLive || links.isEmpty()) return
+        val clean = links.filterNot(SmartPicker::isErrorPlaceholder)
+        if (clean.isEmpty()) return
+        val data = request.playable.data
+        found[data] = CopyOnWriteArrayList(clean)
+        cache[cacheKey(request)] = System.currentTimeMillis() to Resolved(clean, subtitles, null)
+    }
 
     /** Streams sources and subtitles as the extractors find them, without duplicates. */
     suspend fun load(
@@ -45,7 +65,7 @@ object LinkResolver {
         found.keys.removeIf { it != data }
         found[data] = bucket
         val onLink: (ExtractorLink) -> Unit = { link ->
-            if (link.url.isNotBlank() && bucket.none { it.url == link.url }) {
+            if (link.url.isNotBlank() && !SmartPicker.isErrorPlaceholder(link) && bucket.none { it.url == link.url }) {
                 bucket += link
                 onFound(link)
             }
@@ -137,56 +157,78 @@ object LinkResolver {
     /**
      * Same smart fast rule as automatic playback: finishes as soon as all extractors finish,
      * or 1.5–3.5 s once playable sources have arrived (45 s max if none arrived yet).
+     * Concurrent calls for the same item share a single in-flight network fan-out.
      */
-    suspend fun resolve(request: PlayRequest, force: Boolean = false): Resolved = coroutineScope {
+    suspend fun resolve(request: PlayRequest, force: Boolean = false): Resolved {
         val key = cacheKey(request)
-        // A details page prefetches the sources; the Play click reuses them while fresh (10 min).
+        // A details page prefetches the sources; the Play click & Sources tab reuse them while fresh (10 min).
         if (!force) {
-            cache[key]?.let { (at, resolved) ->
-                if (System.currentTimeMillis() - at < CACHE_TTL_MS) return@coroutineScope resolved
+            cached(request)?.let { return it }
+            inFlight[key]?.let { existing ->
+                return existing.await()
             }
         }
-        val links = CopyOnWriteArrayList<ExtractorLink>()
-        val subtitles = CopyOnWriteArrayList<SubtitleFile>()
-        var error: Throwable? = null
-        val job = async(Dispatchers.IO) {
-            try {
-                load(
-                    request,
-                    { sub -> if (subtitles.none { it.url == sub.url }) subtitles += sub },
-                    { link -> if (links.none { it.url == link.url }) links += link },
-                )
-            } catch (t: Throwable) {
-                if (t is kotlinx.coroutines.CancellationException) throw t
-                Logger.error("loadLinks ${request.api.name}", t)
-                error = t
+        val deferred = kotlinx.coroutines.CompletableDeferred<Resolved>()
+        if (!force && !request.isLive) {
+            inFlight.putIfAbsent(key, deferred)?.let { existing ->
+                return existing.await()
             }
         }
-        val startedAt = System.currentTimeMillis()
-        var firstFoundAt = 0L
-        var lastFoundAt = 0L
-        var lastCount = 0
-        while (job.isActive) {
-            val now = System.currentTimeMillis()
-            if (now - startedAt >= 45_000) break
-            val count = links.size
-            if (count != lastCount) {
-                if (firstFoundAt == 0L && count > 0) firstFoundAt = now
-                lastFoundAt = now
-                lastCount = count
+        try {
+            val resolved = coroutineScope {
+                val links = CopyOnWriteArrayList<ExtractorLink>()
+                val subtitles = CopyOnWriteArrayList<SubtitleFile>()
+                var error: Throwable? = null
+                val job = async(Dispatchers.IO) {
+                    try {
+                        load(
+                            request,
+                            { sub -> if (subtitles.none { it.url == sub.url }) subtitles += sub },
+                            { link ->
+                                if (!SmartPicker.isErrorPlaceholder(link) && links.none { it.url == link.url }) {
+                                    links += link
+                                }
+                            },
+                        )
+                    } catch (t: Throwable) {
+                        if (t is kotlinx.coroutines.CancellationException) throw t
+                        Logger.error("loadLinks ${request.api.name}", t)
+                        error = t
+                    }
+                }
+                val startedAt = System.currentTimeMillis()
+                var firstFoundAt = 0L
+                var lastFoundAt = 0L
+                var lastCount = 0
+                while (job.isActive) {
+                    val now = System.currentTimeMillis()
+                    if (now - startedAt >= 45_000) break
+                    val count = links.size
+                    if (count != lastCount) {
+                        if (firstFoundAt == 0L && count > 0) firstFoundAt = now
+                        lastFoundAt = now
+                        lastCount = count
+                    }
+                    if (count > 0) {
+                        val sinceFirst = now - firstFoundAt
+                        val sinceLast = now - lastFoundAt
+                        if (sinceFirst >= 3_500 || (sinceFirst >= 1_500 && sinceLast >= 1_200)) break
+                    }
+                    delay(100)
+                }
+                if (!job.isActive) delay(150) else job.cancel()
+                Resolved(links.toList(), subtitles.toList(), error)
             }
-            if (count > 0) {
-                val sinceFirst = now - firstFoundAt
-                val sinceLast = now - lastFoundAt
-                if (sinceFirst >= 3_500 || (sinceFirst >= 1_500 && sinceLast >= 1_200)) break
+            if (!request.isLive && resolved.error == null && resolved.links.isNotEmpty()) {
+                cache[key] = System.currentTimeMillis() to resolved
             }
-            delay(100)
+            deferred.complete(resolved)
+            return resolved
+        } catch (t: Throwable) {
+            deferred.completeExceptionally(t)
+            throw t
+        } finally {
+            inFlight.remove(key, deferred)
         }
-        if (!job.isActive) delay(150) else job.cancel()
-        val resolved = Resolved(links.toList(), subtitles.toList(), error)
-        if (resolved.error == null && resolved.links.isNotEmpty()) {
-            cache[key] = System.currentTimeMillis() to resolved
-        }
-        resolved
     }
 }

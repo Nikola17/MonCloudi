@@ -258,10 +258,16 @@ fun TvPlayerScreen(
                     if (d > 0) durMs = d
                 }
                 if (state == Player.STATE_ENDED && !session.isLive) {
-                    TvStore.setWatched(session.apiName, session.episodeData, true)
-                    if (TvStore.settings.autoPlayNextEpisode && session.nextEpisode != null) {
-                        session.nextEpisode.invoke()
+                    // Never mark short (<30 s) broken/error videos as watched or trigger an infinite next-episode loop.
+                    if (player.duration >= 30_000L) {
+                        TvStore.setWatched(session.apiName, session.episodeData, true)
+                        if (TvStore.settings.autoPlayNextEpisode && session.nextEpisode != null) {
+                            session.nextEpisode.invoke()
+                        } else {
+                            hudVisible = true
+                        }
                     } else {
+                        errorMsg = "Vidéo trop courte ou invalide — choisissez une autre source."
                         hudVisible = true
                     }
                 }

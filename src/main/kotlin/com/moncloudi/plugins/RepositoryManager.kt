@@ -64,8 +64,10 @@ object RepositoryManager {
         if (!isShortCode(text)) return normalizeRepoUrl(text)
         val (base, code) = if (text.startsWith("!")) pymdBase to text.removePrefix("!") else cuttlyBase to text
         if (code.isEmpty()) return null
-        val location = runCatching { app.get("$base/$code", allowRedirects = false, cacheTime = 0).headers["Location"] }
-            .getOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val location = runCatching {
+            val resp = app.get("$base/$code", allowRedirects = false, cacheTime = 0)
+            resp.headers["Location"].also { runCatching { resp.body.close() } }
+        }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         if (location.startsWith("$base/404") || location.removeSuffix("/") == base) return null
         return normalizeRepoUrl(location)
     }

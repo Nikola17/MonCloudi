@@ -318,6 +318,7 @@ class StremioApiProvider(val addon: StremioAddon) : MainAPI() {
                 s.path("title").asText().takeIf { it.isNotBlank() },
                 s.path("description").asText().takeIf { it.isNotBlank() },
             ).joinToString(" · ").replace("\n", " ").ifBlank { srcAddon.name }
+            if (TvSmartPicker.isErrorPlaceholder(nameParts, streamUrl)) continue
             val filename = s.path("behaviorHints").path("filename").asText("")
             val qualityHint = "$nameParts $filename"
             val quality = parseQuality(qualityHint)

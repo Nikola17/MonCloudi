@@ -39,7 +39,10 @@ object CompanionClient {
         val base = peerUrl.trimEnd('/')
         val remote = runCatching {
             val response = app.get("$base/api/sync/bundle", headers = headers(token), timeout = 15)
-            if (response.code != 200) error("HTTP ${response.code}")
+            if (response.code != 200) {
+                runCatching { response.body.close() }
+                error("HTTP ${response.code}")
+            }
             mapper.readValue(response.text, SyncSnapshot::class.java)
         }.getOrElse { return@withContext "Impossible de lire ${base} : ${it.message}" }
         val merged = FolderSync.mergeFrom(remote)
@@ -50,7 +53,7 @@ object CompanionClient {
                 requestBody = mapper.writeValueAsString(merged).toRequestBody("application/json".toMediaType()),
                 timeout = 15,
             )
-            response.code == 200
+            (response.code == 200).also { runCatching { response.body.close() } }
         }.getOrDefault(false)
         if (pushed) "Synchronisé avec ${remote.device.ifBlank { "l'autre ordinateur" }}" 
         else "Fusionné localement, mais le renvoi a échoué"
@@ -64,7 +67,10 @@ object CompanionClient {
                 headers = headers(token),
                 timeout = 8,
             )
-            if (response.code != 200) return@runCatching null
+            if (response.code != 200) {
+                runCatching { response.body.close() }
+                return@runCatching null
+            }
             mapper.readValue(response.text, WatchParty.RoomState::class.java)
         }.onFailure { Logger.info("Watch Party : salon illisible (${it.message})") }.getOrNull()
     }

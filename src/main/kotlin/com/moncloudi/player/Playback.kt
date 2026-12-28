@@ -155,12 +155,12 @@ object PlaybackManager {
 
     @Volatile private var liveWindow: LiveWindow? = null
     @Volatile private var activeSession: Session? = null
+    private val switchingEpisode = java.util.concurrent.atomic.AtomicBoolean(false)
 
     /** Launches the player for [link] (after preparing a torrent) and follows the playback until it is closed. */
     fun play(request: PlayRequest, link: ExtractorLink, subtitles: List<SubtitleFile>) {
         if (request.isLive) {
-            pending = null
-            nextUp = null
+            ui { pending = null; nextUp = null }
             val window = liveWindow?.takeIf { it.process.isAlive && it.ipcPath != null }
             scope.launch {
                 runCatching {
@@ -168,23 +168,24 @@ object PlaybackManager {
                     else launchLive(request, link, subtitles)
                 }.onFailure {
                     Logger.error("Direct ${request.response.name}", it)
-                    pending = request.copy(autoPlay = false, chooseManually = true, failedSources = request.failedSources + link.name)
+                    ui { pending = request.copy(autoPlay = false, chooseManually = true, failedSources = request.failedSources + link.name) }
                 }
             }
             return
         }
         if (!TorrentEngine.isTorrent(link)) return launch(request, link, subtitles)
-        pending = null
-        status = "Torrent : connexion aux sources…"
+        ui { pending = null; status = "Torrent : connexion aux sources…" }
         scope.launch {
             try {
                 val http = torrentToHttp(link, request.playable)
-                status = null
+                ui { status = null }
                 launch(request, http, subtitles)
             } catch (t: Throwable) {
-                status = null
+                ui {
+                    status = null
+                    pending = request.copy(autoPlay = false, chooseManually = true, failedSources = request.failedSources + link.name)
+                }
                 Logger.error("Torrent ${link.name}", t)
-                pending = request.copy(autoPlay = false, chooseManually = true, failedSources = request.failedSources + link.name)
             }
         }
     }
@@ -298,7 +299,7 @@ object PlaybackManager {
         val settings = Store.settings
         if (settings.player == PlayerKind.MPV && PlayerSurface.enabled) {
             ExternalPlayer.findPlayer(settings.player, settings.playerPath) ?: throw ExternalPlayer.PlayerNotFound(settings.player)
-            pending = null
+            ui { pending = null }
             // The video area must be on screen before mpv can draw into it.
             scope.launch {
                 runCatching {
@@ -306,7 +307,7 @@ object PlaybackManager {
                     start(request, link, subtitles, direct, relayed, wid)
                 }.onFailure {
                     Logger.error("Lecteur ${link.name}", it)
-                    pending = request.copy(autoPlay = false, chooseManually = true, failedSources = request.failedSources + link.name)
+                    ui { pending = request.copy(autoPlay = false, chooseManually = true, failedSources = request.failedSources + link.name) }
                 }
             }
             return
@@ -364,8 +365,7 @@ object PlaybackManager {
         }
         if (ipcPath != null) scope.launch { ExternalPlayer.applySubtitleStyle(ipcPath, process) }
         currentIpc = ipcPath
-        pending = null
-        nextUp = null
+        ui { pending = null; nextUp = null }
         val session = Session(request, displayLink.name, subtitles)
         session.direct = displayLink
         session.relayed = relayed
@@ -492,7 +492,7 @@ object PlaybackManager {
             com.moncloudi.core.Taste.recordPlay(request.response)
             com.moncloudi.providers.TasteEnricher.enrichSoon()
         }
-        nowPlaying = NowPlaying(request, sourceName)
+        ui { nowPlaying = NowPlaying(request, sourceName) }
         com.moncloudi.core.EpisodeWatcher.seen(request.response.apiName, request.response.url)
         DiscordPresence.watching(request)
     }
@@ -560,7 +560,7 @@ object PlaybackManager {
         session.direct = link
         session.itemStartedAt = System.currentTimeMillis()
         updateAvailableSources(request, link)
-        nowPlaying = NowPlaying(request, link.name, pos, session.duration)
+        ui { nowPlaying = NowPlaying(request, link.name, pos, session.duration) }
         rememberSource(request, link.name)
         MpvIpc.toScript(ipcPath, "status", "Source : ${link.name}")
         scope.launch { addOnlineSubtitles(session, ipcPath, request) }
@@ -688,7 +688,7 @@ object PlaybackManager {
                 session.lastPosition = pos
                 session.position = pos
                 session.duration = dur
-                nowPlaying = NowPlaying(session.request, session.sourceName, pos, dur)
+                ui { nowPlaying = NowPlaying(session.request, session.sourceName, pos, dur) }
                 val now = System.currentTimeMillis()
                 if (now - session.lastSave > 10_000) {
                     session.lastSave = now
@@ -719,7 +719,7 @@ object PlaybackManager {
         session.flushStats()
         val request = session.request
         runCatching { com.moncloudi.core.Taste.recordOutcome(request.response, session.position, session.duration) }
-        if (nowPlaying?.request === request) nowPlaying = null
+        ui { if (nowPlaying?.request === request) nowPlaying = null }
         DiscordPresence.clear()
 
         // mpv gave up right away (dead link, 403...): in auto-play mode try the next best source automatically
@@ -735,7 +735,7 @@ object PlaybackManager {
                 play(request.copy(failedSources = updatedFailed), fallback, session.subtitles)
                 return
             }
-            pending = request.copy(autoPlay = false, chooseManually = true, failedSources = updatedFailed)
+            ui { pending = request.copy(autoPlay = false, chooseManually = true, failedSources = updatedFailed) }
             return
         }
 
@@ -746,11 +746,11 @@ object PlaybackManager {
         if (finished && Store.settings.autoPlayNextEpisode) {
             val next = request.next
             if (next != null) {
-                nextUp = next
+                ui { nextUp = next }
             } else {
                 // Nothing follows this title: the "Lire ensuite" queue takes over.
                 scope.launch {
-                    runCatching { PlayQueue.nextQueued() }.getOrNull()?.let { nextUp = it }
+                    runCatching { PlayQueue.nextQueued() }.getOrNull()?.let { queued -> ui { nextUp = queued } }
                 }
             }
         }
@@ -767,76 +767,81 @@ object PlaybackManager {
 
     /** Loads any episode [targetIndex] in the same player window (used by "Épisode suivant" and the episode picker). */
     private suspend fun switchEpisodeInPlayer(session: Session, ipcPath: String, targetIndex: Int) {
-        val current = session.request
-        if (targetIndex !in current.queue.indices || targetIndex == current.index) return
-        val next = current.copy(index = targetIndex, autoPlay = true, failedSources = emptyList())
-        // Moving on from the credits counts as watched (the countdown starts before 90 %).
-        val position = session.position
-        val duration = session.duration
-        if (targetIndex == current.index + 1 && position != null && duration != null && duration > 0 && position / duration >= 0.7) {
-            if (!Store.isWatched(current.api.name, current.playable.data)) {
-                Store.setWatched(current.api.name, current.playable.data, true)
-                com.moncloudi.sync.Trackers.watched(current.response, current.playable)
+        if (!switchingEpisode.compareAndSet(false, true)) return
+        try {
+            val current = session.request
+            if (targetIndex !in current.queue.indices || targetIndex == current.index) return
+            val next = current.copy(index = targetIndex, autoPlay = true, failedSources = emptyList())
+            // Moving on from the credits counts as watched (never mark short <60 s error clips as watched!).
+            val position = session.position
+            val duration = session.duration
+            if (targetIndex == current.index + 1 && position != null && duration != null && duration >= 60.0 && position / duration >= 0.7) {
+                if (!Store.isWatched(current.api.name, current.playable.data)) {
+                    Store.setWatched(current.api.name, current.playable.data, true)
+                    com.moncloudi.sync.Trackers.watched(current.response, current.playable)
+                }
+            } else {
+                session.save()
             }
-        } else {
-            session.save()
-        }
-        runCatching { com.moncloudi.core.Taste.recordOutcome(current.response, session.position, session.duration) }
-        Logger.info("Changement d'épisode dans le lecteur : ${next.playable.label}")
-        MpvIpc.toScript(ipcPath, "status", "Chargement : ${next.playable.label ?: next.playable.title}…")
+            runCatching { com.moncloudi.core.Taste.recordOutcome(current.response, session.position, session.duration) }
+            Logger.info("Changement d'épisode dans le lecteur : ${next.playable.label}")
+            MpvIpc.toScript(ipcPath, "status", "Chargement : ${next.playable.label ?: next.playable.title}…")
 
-        val resolved = LinkResolver.resolve(next)
-        val best = bestLink(resolved.links, remembered = rememberedSource(next))
-        val link = if (best != null && TorrentEngine.isTorrent(best)) {
-            runCatching { torrentToHttp(best, next.playable) }.onFailure { Logger.error("Torrent ${best.name}", it) }.getOrNull()
-        } else {
-            best
-        }
-        if (link == null || best == null) {
-            MpvIpc.toScript(ipcPath, "next-failed", "Aucune source trouvée pour cet épisode")
-            pending = next.copy(autoPlay = false, chooseManually = true)
-            return
-        }
-        val headers = link.getAllHeaders()
-        val userAgent = headers.entries.firstOrNull { it.key.equals("user-agent", true) }?.value
-            ?: com.lagradost.cloudstream3.USER_AGENT
-        val referer = headers.entries.firstOrNull { it.key.equals("referer", true) }?.value ?: ""
-        val otherHeaders = headers.filterKeys { !it.equals("user-agent", true) && !it.equals("referer", true) }
-            .map { (k, v) -> "$k: $v" }
-        val resume = resumePosition(next)
-        Logger.info("Chargement de ${best.name}, reprise à ${resume?.toInt() ?: 0} s")
+            val resolved = LinkResolver.resolve(next)
+            val best = bestLink(resolved.links, remembered = rememberedSource(next))
+            val link = if (best != null && TorrentEngine.isTorrent(best)) {
+                runCatching { torrentToHttp(best, next.playable) }.onFailure { Logger.error("Torrent ${best.name}", it) }.getOrNull()
+            } else {
+                best
+            }
+            if (link == null || best == null) {
+                MpvIpc.toScript(ipcPath, "next-failed", "Aucune source trouvée pour cet épisode")
+                ui { pending = next.copy(autoPlay = false, chooseManually = true) }
+                return
+            }
+            val headers = link.getAllHeaders()
+            val userAgent = headers.entries.firstOrNull { it.key.equals("user-agent", true) }?.value
+                ?: com.lagradost.cloudstream3.USER_AGENT
+            val referer = headers.entries.firstOrNull { it.key.equals("referer", true) }?.value ?: ""
+            val otherHeaders = headers.filterKeys { !it.equals("user-agent", true) && !it.equals("referer", true) }
+                .map { (k, v) -> "$k: $v" }
+            val resume = resumePosition(next)
+            Logger.info("Chargement de ${best.name}, reprise à ${resume?.toInt() ?: 0} s")
 
-        session.switching = true
-        session.subtitles = resolved.subtitles
-        session.pendingSubtitles = resolved.subtitles
-        // Options set before `loadfile` apply to the new file (keep VOD buffer settings, never live TV's 8s/60s!).
-        val sent = MpvIpc.send(
-            ipcPath,
-            *ExternalPlayer.vodBufferCommands().toTypedArray(),
-            listOf("set_property", "user-agent", userAgent),
-            listOf("set_property", "referrer", referer),
-            listOf("set_property", "http-header-fields", otherHeaders),
-            listOf("set_property", "force-media-title", titleOf(next.playable)),
-            listOf("set_property", "start", resume?.let { "+${it.toInt()}" } ?: "none"),
-            listOf("loadfile", link.url, "replace"),
-            listOf("set_property", "pause", false),
-        )
-        if (!sent) {
-            session.switching = false
-            return
+            session.switching = true
+            session.subtitles = resolved.subtitles
+            session.pendingSubtitles = resolved.subtitles
+            // Options set before `loadfile` apply to the new file (keep VOD buffer settings, never live TV's 8s/60s!).
+            val sent = MpvIpc.send(
+                ipcPath,
+                *ExternalPlayer.vodBufferCommands().toTypedArray(),
+                listOf("set_property", "user-agent", userAgent),
+                listOf("set_property", "referrer", referer),
+                listOf("set_property", "http-header-fields", otherHeaders),
+                listOf("set_property", "force-media-title", titleOf(next.playable)),
+                listOf("set_property", "start", resume?.let { "+${it.toInt()}" } ?: "none"),
+                listOf("loadfile", link.url, "replace"),
+                listOf("set_property", "pause", false),
+            )
+            if (!sent) {
+                session.switching = false
+                return
+            }
+            session.flushStats()
+            session.request = next
+            session.sourceName = best.name
+            session.direct = best
+            session.itemStartedAt = System.currentTimeMillis()
+            updateAvailableSources(next, best)
+            PlayerSurface.updateTitle(titleOf(next.playable))
+            started(next, best.name)
+            val info = mapOf("has_next" to (next.next != null), "label" to (next.playable.label ?: next.playable.title))
+            MpvIpc.toScript(ipcPath, "episode", com.moncloudi.core.compactJson(info))
+            scope.launch { addOnlineSubtitles(session, ipcPath, next) }
+            sendSegments(ipcPath, next)
+        } finally {
+            switchingEpisode.set(false)
         }
-        session.flushStats()
-        session.request = next
-        session.sourceName = best.name
-        session.direct = best
-        session.itemStartedAt = System.currentTimeMillis()
-        updateAvailableSources(next, best)
-        PlayerSurface.updateTitle(titleOf(next.playable))
-        started(next, best.name)
-        val info = mapOf("has_next" to (next.next != null), "label" to (next.playable.label ?: next.playable.title))
-        MpvIpc.toScript(ipcPath, "episode", com.moncloudi.core.compactJson(info))
-        scope.launch { addOnlineSubtitles(session, ipcPath, next) }
-        sendSegments(ipcPath, next)
     }
 
     /** Picks the source to play automatically: Smart Picker scoring, respecting the quality cap. */
@@ -846,7 +851,7 @@ object PlaybackManager {
         /** Source that worked last time for this title: played first when it is there. */
         remembered: String? = null,
     ): ExtractorLink? {
-        val all = links.filter { ExternalPlayer.isPlayable(it) && it.name !in failedSources }
+        val all = links.filter { ExternalPlayer.isPlayable(it) && !SmartPicker.isErrorPlaceholder(it) && it.name !in failedSources }
         // Torrents start slower: only when there is nothing else.
         val playable = all.filterNot(TorrentEngine::isTorrent).ifEmpty { all }
         if (playable.isEmpty()) return null

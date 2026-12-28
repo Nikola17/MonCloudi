@@ -29,6 +29,19 @@ object SmartPicker {
 
     fun isCamTs(link: ExtractorLink): Boolean = camTs.containsMatchIn(link.name)
 
+    /**
+     * Error/status placeholder clips returned by Stremio addons (e.g. Stream-Fusion's 8 s
+     * `static/videos/error.mp4` titled "🚩 Stream-Fusion · Aucun résultat trouvé").
+     * Never play or auto-pick these as real video streams.
+     */
+    private val errorPlaceholderUrl = Regex("(?i)(/static/videos/error|/error\\.(mp4|mkv|webm|m3u8)|no[_-]?result|not[_-]?found\\.(mp4|m3u8)|placeholder\\.(mp4|m3u8))")
+    private val errorPlaceholderTitle = Regex("(?i)(aucun r[ée]sultat|no results? found|no streams? found|aucune source|invalid api key|api key invalid|cl[ée] api invalide|abonnement expir[ée]|subscription expired|rate limit|erreur de configuration|compte non configur[ée]|error\\.mp4)")
+
+    fun isErrorPlaceholder(name: String, url: String): Boolean =
+        errorPlaceholderUrl.containsMatchIn(url) || errorPlaceholderTitle.containsMatchIn(name)
+
+    fun isErrorPlaceholder(link: ExtractorLink): Boolean = isErrorPlaceholder(link.name, link.url)
+
     private val sizePattern = Regex("(?i)\\b(\\d+(?:[.,]\\d+)?)\\s*(gb|go|mb|mo)\\b")
 
     /** Extracts approximate file size in GB from a source title ("12.4 Go", "4.2 GB", "850 MB"), or null. */
@@ -56,6 +69,7 @@ object SmartPicker {
      * (Settings.preferredQuality, null = 4K target).
      */
     fun score(link: ExtractorLink, prefs: SourcePreferences, qualityCap: Int?): Int {
+        if (isErrorPlaceholder(link)) return -500
         var score = 0
         if (prefs.preferLocalServers && isLocalServer(link)) score += 100
         val tag = languageTag(link, prefs.preferredLanguages)

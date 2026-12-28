@@ -68,7 +68,10 @@ object NuvioRepository {
     suspend fun fetch(repoUrl: String): List<NuvioPlugin> = coroutineScope {
         val manifestUrl = normalize(repoUrl)
         val manifestResponse = app.get(manifestUrl, timeout = 20)
-        require(manifestResponse.code in 200..299) { "HTTP ${manifestResponse.code} sur $manifestUrl" }
+        if (manifestResponse.code !in 200..299) {
+            runCatching { manifestResponse.body.close() }
+            throw IllegalArgumentException("HTTP ${manifestResponse.code} sur $manifestUrl")
+        }
         val root = mapper.readTree(manifestResponse.text)
         val entries = when {
             root.isArray -> root.items()
@@ -94,6 +97,7 @@ object NuvioRepository {
             val script = try {
                 val response = app.get(entryUrl, timeout = 20)
                 if (response.code !in 200..299) {
+                    runCatching { response.body.close() }
                     Logger.info("Nuvio $repoName/$name : HTTP ${response.code} sur $entryUrl, plugin ignoré")
                     return@mapNotNull null
                 }

@@ -75,7 +75,10 @@ object JellyfinClient {
      */
     suspend fun serverName(serverUrl: String): String? = runCatching {
         val response = app.get("${normalize(serverUrl)}/System/Info/Public", timeout = 10)
-        if (response.code !in 200..299) return@runCatching null
+        if (response.code !in 200..299) {
+            runCatching { response.body.close() }
+            return@runCatching null
+        }
         mapper.readTree(response.text).str("ServerName")
     }.onFailure { Logger.info("Jellyfin : serveur injoignable (${it.message})") }.getOrNull()
 
@@ -96,9 +99,13 @@ object JellyfinClient {
             error("Serveur Jellyfin injoignable : vérifiez son adresse.")
         }
         if (response.code == 401 || response.code == 404) {
+            runCatching { response.body.close() }
             error("Quick Connect n'est pas activé sur ce serveur Jellyfin (activez-le dans Tableau de bord → Général).")
         }
-        if (response.code !in 200..299) error("Quick Connect refusé par le serveur (HTTP ${response.code}).")
+        if (response.code !in 200..299) {
+            runCatching { response.body.close() }
+            error("Quick Connect refusé par le serveur (HTTP ${response.code}).")
+        }
         val root = runCatching { mapper.readTree(response.text) }.getOrNull() ?: error("Réponse Quick Connect illisible.")
         val code = root.str("Code") ?: error("Code Quick Connect absent.")
         val secret = root.str("Secret") ?: error("Secret Quick Connect absent.")
@@ -112,7 +119,10 @@ object JellyfinClient {
         val check = runCatching {
             app.get("$server/QuickConnect/Connect?secret=$encoded", headers = mapOf("Authorization" to authHeader(clientId)), timeout = 10, cacheTime = 0)
         }.getOrNull() ?: return null
-        if (check.code !in 200..299) return null
+        if (check.code !in 200..299) {
+            runCatching { check.body.close() }
+            return null
+        }
         val node = runCatching { mapper.readTree(check.text) }.getOrNull() ?: return null
         if (!node.path("Authenticated").asBoolean(false)) return null
 
@@ -123,7 +133,10 @@ object JellyfinClient {
             headers = mapOf("Authorization" to authHeader(clientId)),
             timeout = 15,
         )
-        if (authRes.code !in 200..299) error("Authentification Quick Connect refusée (HTTP ${authRes.code}).")
+        if (authRes.code !in 200..299) {
+            runCatching { authRes.body.close() }
+            error("Authentification Quick Connect refusée (HTTP ${authRes.code}).")
+        }
         return parseAuth(server, mapper.readTree(authRes.text), fallbackUser = "")
     }
 
@@ -149,8 +162,14 @@ object JellyfinClient {
         } catch (e: Throwable) {
             error("Serveur injoignable : vérifiez l'adresse et que Jellyfin est démarré.")
         }
-        if (response.code == 401) error("Identifiant ou mot de passe incorrect.")
-        if (response.code !in 200..299) error("Connexion refusée par le serveur (HTTP ${response.code}).")
+        if (response.code == 401) {
+            runCatching { response.body.close() }
+            error("Identifiant ou mot de passe incorrect.")
+        }
+        if (response.code !in 200..299) {
+            runCatching { response.body.close() }
+            error("Connexion refusée par le serveur (HTTP ${response.code}).")
+        }
         val root = try {
             mapper.readTree(response.text)
         } catch (e: Throwable) {

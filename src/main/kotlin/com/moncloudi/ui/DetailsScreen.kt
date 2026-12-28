@@ -221,16 +221,23 @@ private fun DetailsContent(api: MainAPI, data: LoadResponse) {
 
     // Everything playable from this page, in order, so the next episode can follow.
     val queue: List<Playable> = PlayQueue.build(data, episodes)
+    var sourceLinks by remember(data) { mutableStateOf<List<com.lagradost.cloudstream3.utils.ExtractorLink>>(emptyList()) }
+    var sourceSubtitles by remember(data) { mutableStateOf<List<com.lagradost.cloudstream3.SubtitleFile>>(emptyList()) }
+    var loadingSources by remember(data) { mutableStateOf(false) }
+    val mainIndex = PlayQueue.startIndex(data, queue)
 
-    // Smart Source Picker: resolve the sources in the background as soon as the page opens, so the
-    // Play click starts instantly (LinkResolver cache, 10 min). Same index as the "Lire" button.
+    // Smart Source Picker: resolve the sources in the background as soon as the page opens, so both
+    // the Play click and the "Sources" tab respond instantly (LinkResolver cache, 10 min).
     LaunchedEffect(data) {
         if (!Store.settings.sourcePreferences.prefetchOnDetailsOpen) return@LaunchedEffect
         if (data is LiveStreamLoadResponse) return@LaunchedEffect
-        val index = PlayQueue.startIndex(data, queue)
-        if (index !in queue.indices) return@LaunchedEffect
-        withContext(Dispatchers.IO) {
-            runCatching { com.moncloudi.player.LinkResolver.resolve(PlayRequest(api, data, queue, index)) }
+        if (mainIndex !in queue.indices) return@LaunchedEffect
+        val resolved = withContext(Dispatchers.IO) {
+            runCatching { com.moncloudi.player.LinkResolver.resolve(PlayRequest(api, data, queue, mainIndex)) }.getOrNull()
+        }
+        if (resolved != null && sourceLinks.isEmpty()) {
+            sourceLinks = resolved.links
+            sourceSubtitles = resolved.subtitles
         }
     }
 
@@ -278,16 +285,18 @@ private fun DetailsContent(api: MainAPI, data: LoadResponse) {
     LaunchedEffect(data) {
         trailerIds = runCatching { com.moncloudi.providers.Trailers.localizedTrailerIds(data) }.getOrDefault(emptyList())
     }
-    var sourceLinks by remember(data) { mutableStateOf<List<com.lagradost.cloudstream3.utils.ExtractorLink>>(emptyList()) }
-    var sourceSubtitles by remember(data) { mutableStateOf<List<com.lagradost.cloudstream3.SubtitleFile>>(emptyList()) }
-    val mainIndex = PlayQueue.startIndex(data, queue)
     LaunchedEffect(tab, data) {
-        if (tab == DetailsTab.Sources && mainIndex in queue.indices) {
-            val resolved = withContext(Dispatchers.IO) {
-                runCatching { com.moncloudi.player.LinkResolver.resolve(PlayRequest(api, data, queue, mainIndex)) }.getOrNull()
+        if (tab == DetailsTab.Sources && mainIndex in queue.indices && sourceLinks.isEmpty()) {
+            loadingSources = true
+            try {
+                val resolved = withContext(Dispatchers.IO) {
+                    runCatching { com.moncloudi.player.LinkResolver.resolve(PlayRequest(api, data, queue, mainIndex)) }.getOrNull()
+                }
+                sourceLinks = resolved?.links.orEmpty()
+                sourceSubtitles = resolved?.subtitles.orEmpty()
+            } finally {
+                loadingSources = false
             }
-            sourceLinks = resolved?.links.orEmpty()
-            sourceSubtitles = resolved?.subtitles.orEmpty()
         }
     }
 
@@ -718,21 +727,31 @@ private fun DetailsContent(api: MainAPI, data: LoadResponse) {
                             Spacer(Modifier.width(6.dp))
                             Text("Choisir une source")
                         }
-                        OutlinedButton(onClick = {
+                        OutlinedButton(enabled = !loadingSources, onClick = {
                             if (mainIndex in queue.indices) {
                                 scope.launch {
-                                    val resolved = withContext(Dispatchers.IO) {
-                                        runCatching {
-                                            com.moncloudi.player.LinkResolver.resolve(PlayRequest(api, data, queue, mainIndex), force = true)
-                                        }.getOrNull()
+                                    loadingSources = true
+                                    try {
+                                        val resolved = withContext(Dispatchers.IO) {
+                                            runCatching {
+                                                com.moncloudi.player.LinkResolver.resolve(PlayRequest(api, data, queue, mainIndex), force = true)
+                                            }.getOrNull()
+                                        }
+                                        sourceLinks = resolved?.links.orEmpty()
+                                        sourceSubtitles = resolved?.subtitles.orEmpty()
+                                    } finally {
+                                        loadingSources = false
                                     }
-                                    sourceLinks = resolved?.links.orEmpty()
-                                    sourceSubtitles = resolved?.subtitles.orEmpty()
                                 }
                             }
                         }) { Text("Rechercher à nouveau") }
                     }
-                    if (sourceLinks.isEmpty()) {
+                    if (loadingSources) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            androidx.compose.material3.CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Text("Recherche des sources en cours…", color = CsColors.TextMuted, fontSize = 13.sp)
+                        }
+                    } else if (sourceLinks.isEmpty()) {
                         Text(
                             "Aucune source chargée pour l'instant. « Rechercher à nouveau » interroge toutes vos sources " +
                                 "(extensions, Stremio, plugins Nuvio, serveurs Plex/Jellyfin).",

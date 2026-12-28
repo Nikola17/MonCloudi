@@ -74,7 +74,7 @@ object MediaServerSync {
             if (pos != null) append("&time=").append((pos * 1000).toLong())
             if (dur != null) append("&duration=").append((dur * 1000).toLong())
         }
-        app.get(url, headers = plexHeaders(account), timeout = 10)
+        app.get(url, headers = plexHeaders(account), timeout = 10).body.close()
     }
 
     /** Jellyfin sessions: /Sessions/Playing, then /Progress every report, /Stopped at the end. */
@@ -88,7 +88,7 @@ object MediaServerSync {
             val body = mapper.writeValueAsString(
                 mapOf("ItemId" to itemId, "PlaySessionId" to sessionId, "PositionTicks" to ticks, "IsPaused" to false),
             )
-            runCatching { app.post("$server/Sessions/Playing/Stopped", requestBody = body.toRequestBody(jsonType), headers = headers, timeout = 10) }
+            runCatching { app.post("$server/Sessions/Playing/Stopped", requestBody = body.toRequestBody(jsonType), headers = headers, timeout = 10).body.close() }
             return
         }
         val sessionId = jellyfinSessions.getOrPut(itemId) {
@@ -96,7 +96,7 @@ object MediaServerSync {
             val start = mapper.writeValueAsString(
                 mapOf("ItemId" to itemId, "PlaySessionId" to id, "Client" to "MonCloudi", "DeviceName" to "PC", "PlayMethod" to "DirectPlay"),
             )
-            runCatching { app.post("$server/Sessions/Playing", requestBody = start.toRequestBody(jsonType), headers = headers, timeout = 10) }
+            runCatching { app.post("$server/Sessions/Playing", requestBody = start.toRequestBody(jsonType), headers = headers, timeout = 10).body.close() }
             id
         }
         val body = mapper.writeValueAsString(
@@ -108,6 +108,6 @@ object MediaServerSync {
                 "PlayMethod" to "DirectPlay",
             ),
         )
-        app.post("$server/Sessions/Playing/Progress", requestBody = body.toRequestBody(jsonType), headers = headers, timeout = 10)
+        app.post("$server/Sessions/Playing/Progress", requestBody = body.toRequestBody(jsonType), headers = headers, timeout = 10).body.close()
     }
 }

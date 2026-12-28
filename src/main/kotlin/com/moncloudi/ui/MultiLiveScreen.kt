@@ -123,6 +123,7 @@ fun MultiLiveScreen() {
                         val item = slots[idx]
                         val audioOn = idx == activeAudioTile
                         MultiLiveTile(
+                            slotIndex = idx,
                             modifier = Modifier.weight(1f).fillMaxHeight(),
                             provider = item?.provider,
                             channel = item?.channel,
@@ -191,6 +192,7 @@ fun MultiLiveScreen() {
 
 @Composable
 private fun MultiLiveTile(
+    slotIndex: Int,
     modifier: Modifier,
     provider: IptvProvider?,
     channel: IptvProvider.GuideChannel?,
@@ -247,8 +249,10 @@ private fun MultiLiveTile(
                 val ipc = MpvIpc.newServerPath()
                 val headers = link.getAllHeaders()
                 val ua = headers.entries.firstOrNull { it.key.equals("user-agent", true) }?.value ?: com.lagradost.cloudstream3.USER_AGENT
+                val referer = headers.entries.firstOrNull { it.key.equals("referer", true) }?.value
                 val cmd = mutableListOf(
                     mpv.absolutePath,
+                    "--load-scripts=no",
                     "--wid=$handle",
                     "--no-osc",
                     "--osd-level=0",
@@ -258,10 +262,15 @@ private fun MultiLiveTile(
                     "--cache=yes",
                     "--demuxer-max-bytes=48MiB",
                     "--network-timeout=15",
-                ) + ExternalPlayer.performanceArgs(embedded = true) + listOf("--", link.url)
+                )
+                if (referer != null) cmd += "--referrer=$referer"
+                headers.filterKeys { !it.equals("user-agent", true) && !it.equals("referer", true) }
+                    .forEach { (k, v) -> cmd += "--http-header-fields-append=$k: $v" }
+                cmd += ExternalPlayer.performanceArgs(embedded = true)
+                cmd += listOf("--", link.url)
                 val proc = ProcessBuilder(cmd)
                     .redirectErrorStream(true)
-                    .redirectOutput(File(com.moncloudi.core.AppDirs.logs, "multilive.log"))
+                    .redirectOutput(File(com.moncloudi.core.AppDirs.logs, "multilive-$slotIndex.log"))
                     .start()
                 proc to ipc
             }.getOrNull()
@@ -280,8 +289,13 @@ private fun MultiLiveTile(
             val p = process
             val ipc = ipcPath
             if (p != null) {
-                runCatching { if (ipc != null && p.isAlive) MpvIpc.send(ipc, listOf("quit", 0)) }
-                runCatching { p.destroyForcibly() }
+                // Close mpv off the Compose/Swing EDT so socket timeout never stalls the UI.
+                Thread({
+                    runCatching { if (ipc != null && p.isAlive) MpvIpc.send(ipc, listOf("quit", 0)) }
+                    if (!runCatching { p.waitFor(800, java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrDefault(false)) {
+                        runCatching { p.destroyForcibly() }
+                    }
+                }, "multilive-close-$slotIndex").apply { isDaemon = true }.start()
             }
         }
     }

@@ -5,6 +5,12 @@
   /* ---- 1. Smart Source Picker & TechBadges (1:1 PC parity) ---- */
   var CAM_TS_RX = /\b(cam|camrip|hdcam|hdts|hdtc|telesync|telecine|tc|dvdscr|scr|workprint)\b/i;
   var SIZE_RX = /\b(\d+(?:[.,]\d+)?)\s*(gb|go|mb|mo)\b/i;
+  var ERR_PLACEHOLDER_URL_RX = /(\/static\/videos\/error|\/error\.(mp4|mkv|webm|m3u8)|no[_-]?result|not[_-]?found\.(mp4|m3u8)|placeholder\.(mp4|m3u8))/i;
+  var ERR_PLACEHOLDER_TITLE_RX = /(aucun r[ée]sultat|no results? found|no streams? found|aucune source|invalid api key|api key invalid|cl[ée] api invalide|abonnement expir[ée]|subscription expired|rate limit|erreur de configuration|compte non configur[ée]|error\.mp4)/i;
+
+  function isErrorPlaceholder(label, url) {
+    return ERR_PLACEHOLDER_URL_RX.test(String(url || '')) || ERR_PLACEHOLDER_TITLE_RX.test(String(label || ''));
+  }
 
   function parseQuality(val, fallbackText) {
     if (typeof val === 'number' && val > 0) return val;
@@ -49,6 +55,7 @@
     parseQuality: parseQuality,
     fileSizeGb: fileSizeGb,
     extractTechBadges: extractTechBadges,
+    isErrorPlaceholder: isErrorPlaceholder,
 
     isLocalServer: function (s) {
       var n = String((s && (s.label || s.name || s.addonName)) || '');
@@ -58,6 +65,7 @@
     score: function (stream, prefs, qualityCap) {
       var p = prefs || { preferLocalServers: true, preferredLanguages: ['VF', 'VFF', 'MULTI', 'VOSTFR'], excludeCamTs: true, maxFileSizeGb: 0 };
       var label = String((stream && (stream.label || stream.name || '')) + ' ' + ((stream && stream.description) || ''));
+      if (isErrorPlaceholder(label, stream && stream.url)) return -500;
       var sc = 0;
       if (stream && stream.isTorrentOnly) sc -= 200;
       if (p.preferLocalServers !== false && this.isLocalServer(stream)) sc += 100;
@@ -85,6 +93,8 @@
       var seen = {};
       return (streams || []).filter(function (s) {
         if (!s) return false;
+        var lbl = String((s.label || s.name || '') + ' ' + (s.description || ''));
+        if (isErrorPlaceholder(lbl, s.url)) return false;
         var k = s.url || (s.addonName + '|' + s.name);
         if (seen[k]) return false;
         seen[k] = true;

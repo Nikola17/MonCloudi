@@ -75,11 +75,31 @@ fun LinksDialog(request: PlayRequest, onDismiss: () -> Unit) {
 
     LaunchedEffect(request) {
         try {
+            // Reuse fresh Details prefetch cache when available (zero extra network wait).
+            val cached = if (request.failedSources.isEmpty()) LinkResolver.cached(request) else null
+            if (cached != null) {
+                links.addAll(cached.links)
+                subtitles.addAll(cached.subtitles)
+                return@LaunchedEffect
+            }
             LinkResolver.load(
                 request,
-                { sub -> if (subtitles.none { it.url == sub.url }) subtitles += sub },
-                { link -> if (links.none { it.url == link.url }) links += link },
+                { sub ->
+                    javax.swing.SwingUtilities.invokeLater {
+                        if (subtitles.none { it.url == sub.url }) subtitles += sub
+                    }
+                },
+                { link ->
+                    javax.swing.SwingUtilities.invokeLater {
+                        if (!com.moncloudi.player.SmartPicker.isErrorPlaceholder(link) && links.none { it.url == link.url }) {
+                            links += link
+                        }
+                    }
+                },
             )
+            // Let any queued invokeLater callbacks flush before snapshotting into cache.
+            delay(50)
+            LinkResolver.putCache(request, links.toList(), subtitles.toList())
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (t: Throwable) {
@@ -103,7 +123,11 @@ fun LinksDialog(request: PlayRequest, onDismiss: () -> Unit) {
         var lastCount = 0
         while (loading) {
             val now = System.currentTimeMillis()
-            val playable = links.filter { ExternalPlayer.isPlayable(it) && it.name !in request.failedSources }
+            val playable = links.filter {
+                ExternalPlayer.isPlayable(it) &&
+                    !com.moncloudi.player.SmartPicker.isErrorPlaceholder(it) &&
+                    it.name !in request.failedSources
+            }
             if (playable.size != lastCount) {
                 if (firstFoundAt == 0L && playable.isNotEmpty()) firstFoundAt = now
                 lastFoundAt = now

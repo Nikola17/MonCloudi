@@ -273,10 +273,15 @@ object TvNuvioEngine {
 object TvSmartPicker {
     private val camTs = Regex("(?i)\\b(cam|camrip|hdcam|hdts|hdtc|telesync|telecine|tc|dvdscr|scr|workprint)\\b")
     private val sizePat = Regex("(?i)\\b(\\d+(?:[.,]\\d+)?)\\s*(gb|go|mb|mo)\\b")
+    private val errorPlaceholderUrl = Regex("(?i)(/static/videos/error|/error\\.(mp4|mkv|webm|m3u8)|no[_-]?result|not[_-]?found\\.(mp4|m3u8)|placeholder\\.(mp4|m3u8))")
+    private val errorPlaceholderTitle = Regex("(?i)(aucun r[ée]sultat|no results? found|no streams? found|aucune source|invalid api key|api key invalid|cl[ée] api invalide|abonnement expir[ée]|subscription expired|rate limit|erreur de configuration|compte non configur[ée]|error\\.mp4)")
 
     fun qualityRank(link: PlayableLink): Int = if (link.quality <= 0) 719 else link.quality
     fun isLocalServer(link: PlayableLink): Boolean = link.name.startsWith("Plex ·") || link.name.startsWith("Jellyfin ·")
     fun isCamTs(link: PlayableLink): Boolean = camTs.containsMatchIn(link.name)
+    fun isErrorPlaceholder(name: String, url: String): Boolean =
+        errorPlaceholderUrl.containsMatchIn(url) || errorPlaceholderTitle.containsMatchIn(name)
+    fun isErrorPlaceholder(link: PlayableLink): Boolean = isErrorPlaceholder(link.name, link.url)
 
     fun fileSizeGb(link: PlayableLink): Double? {
         val m = sizePat.find(link.name) ?: return null
@@ -285,6 +290,7 @@ object TvSmartPicker {
     }
 
     fun score(link: PlayableLink, prefs: SourcePreferences = TvStore.settings.sourcePreferences, qualityCap: Int? = TvStore.settings.preferredQuality): Int {
+        if (isErrorPlaceholder(link)) return -500
         var score = 0
         if (prefs.preferLocalServers && isLocalServer(link)) score += 100
         val tagIdx = prefs.preferredLanguages.indexOfFirst { tag ->
@@ -306,7 +312,7 @@ object TvSmartPicker {
     fun sort(links: List<PlayableLink>): List<PlayableLink> {
         val prefs = TvStore.settings.sourcePreferences
         val cap = TvStore.settings.preferredQuality
-        return links.distinctBy { it.url }.sortedWith(
+        return links.filterNot(::isErrorPlaceholder).distinctBy { it.url }.sortedWith(
             compareByDescending<PlayableLink> { if (cap == null || qualityRank(it) <= cap) 1 else 0 }
                 .thenByDescending { score(it, prefs, cap) },
         )

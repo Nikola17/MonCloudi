@@ -449,7 +449,7 @@
     },
 
     onStreamEnded: function () {
-      if (this.session && this.session.onNextEpisode && root.MonCloudiCore.Store.settings.autoPlayNextEpisode) {
+      if (this.session && this.session.onNextEpisode && root.MonCloudiCore.Store.settings.autoPlayNextEpisode && this.durationSec >= 30) {
         this.session.onNextEpisode();
       } else {
         this.close();

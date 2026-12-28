@@ -134,7 +134,10 @@ object PlexClient {
             val probed = ordered.map { conn ->
                 async {
                     val reachable = withTimeoutOrNull(1_800) {
-                        runCatching { app.get("${conn.uri}/identity", headers = headers, timeout = 2, cacheTime = 0).code in 200..499 }.getOrDefault(false)
+                        runCatching {
+                            val r = app.get("${conn.uri}/identity", headers = headers, timeout = 2, cacheTime = 0)
+                            (r.code in 200..499).also { runCatching { r.body.close() } }
+                        }.getOrDefault(false)
                     } == true
                     conn to reachable
                 }
@@ -152,7 +155,10 @@ object PlexClient {
     suspend fun userName(token: String, clientId: String): String? {
         val root = try {
             val response = app.get("$TV_BASE/user", headers = tvHeaders(clientId, token), timeout = 30, cacheTime = 0)
-            if (response.code !in 200..299) return null
+            if (response.code !in 200..299) {
+                runCatching { response.body.close() }
+                return null
+            }
             runCatching { mapper.readTree(response.text) }.getOrNull() ?: return null
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e

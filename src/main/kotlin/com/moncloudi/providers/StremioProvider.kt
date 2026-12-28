@@ -384,6 +384,10 @@ class StremioProvider(
         val infoHash = stream.str("infoHash")
         when {
             url != null -> {
+                if (com.moncloudi.player.SmartPicker.isErrorPlaceholder(label, url)) {
+                    Logger.info("Stremio ${addon.name} : vidéo d'erreur ignorée ($label)")
+                    return
+                }
                 val linkType = when {
                     url.startsWith("magnet:", ignoreCase = true) -> ExtractorLinkType.MAGNET
                     url.contains(".m3u8", ignoreCase = true) -> ExtractorLinkType.M3U8

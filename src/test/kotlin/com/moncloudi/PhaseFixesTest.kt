@@ -29,6 +29,9 @@ import com.moncloudi.sync.CompanionServer
 import com.moncloudi.ui.HomeCache
 import com.moncloudi.ui.Hubs
 import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import java.net.InetSocketAddress
 import java.net.URL
@@ -213,5 +216,60 @@ class PhaseFixesTest {
         buf.putInt(76, 90) // end = 90
         val frames = Trickplay.BifSource.parseBif(buf.array())
         assertEquals(1, frames.size)
+    }
+
+    @Test
+    fun mpvDisablesScriptAutoloadAndFiltersStremioErrorPlaceholders() = runBlocking {
+        // 1. Prevent Windows mpv from auto-loading app/resources/mpv/scripts twice ([moncloudi] + [moncloudi2]).
+        val iface = com.moncloudi.player.ExternalPlayer.interfaceArgs(hasNext = true, live = false, embedded = true)
+        assertTrue("--load-scripts=no" in iface, "Expected --load-scripts=no in interfaceArgs, got $iface")
+
+        // 2. Reject Stremio placeholder error videos (Stream-Fusion error.mp4) in SmartPicker & bestLink.
+        val errVideo = newExtractorLink(
+            "Stream-Fusion",
+            "🚩 Stream-Fusion · Aucun résultat trouvé pour ce titre.",
+            "https://streamfusion.stremio-epsilon.ca/static/videos/error.mp4",
+            ExtractorLinkType.VIDEO,
+        ) { quality = 1080 }
+        val realVideo = newExtractorLink(
+            "Movix",
+            "Movix · 1080p VF",
+            "https://cdn.example.com/movie.m3u8",
+            ExtractorLinkType.M3U8,
+        ) { quality = 1080 }
+        assertTrue(SmartPicker.isErrorPlaceholder(errVideo))
+        assertTrue(!SmartPicker.isErrorPlaceholder(realVideo))
+        assertEquals(-500, SmartPicker.score(errVideo, SourcePreferences(), null))
+        assertEquals(null, com.moncloudi.player.PlaybackManager.bestLink(listOf(errVideo)))
+        assertEquals(realVideo.url, com.moncloudi.player.PlaybackManager.bestLink(listOf(errVideo, realVideo))?.url)
+
+        // 3. LinkResolver deduplicates concurrent resolve calls and caches clean links while excluding placeholders.
+        var loadCalls = 0
+        val fakeApi = object : MainAPI() {
+            override var name = "DedupApi"
+            override suspend fun loadLinks(
+                data: String,
+                isCasting: Boolean,
+                subtitleCallback: (SubtitleFile) -> Unit,
+                callback: (ExtractorLink) -> Unit,
+            ): Boolean {
+                loadCalls++
+                delay(80)
+                callback(errVideo)
+                callback(realVideo)
+                return true
+            }
+        }
+        val resp = fakeApi.newMovieLoadResponse("Test", "https://site/test", TvType.Movie, "dedup-item-1") {}
+        val req = com.moncloudi.player.PlayRequest(fakeApi, resp, listOf(com.moncloudi.player.Playable("dedup-item-1", null, "Test")), 0)
+        val (r1, r2) = coroutineScope {
+            val a = async { com.moncloudi.player.LinkResolver.resolve(req) }
+            val b = async { com.moncloudi.player.LinkResolver.resolve(req) }
+            a.await() to b.await()
+        }
+        assertEquals(1, loadCalls, "Concurrent LinkResolver.resolve calls should share one network fan-out")
+        assertEquals(listOf(realVideo.url), r1.links.map { it.url })
+        assertEquals(listOf(realVideo.url), r2.links.map { it.url })
+        assertEquals(listOf(realVideo.url), com.moncloudi.player.LinkResolver.cached(req)?.links?.map { it.url })
     }
 }

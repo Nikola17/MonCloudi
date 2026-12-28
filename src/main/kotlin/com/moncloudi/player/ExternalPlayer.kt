@@ -52,6 +52,7 @@ object ExternalPlayer {
         val command = mutableListOf(executable.absolutePath)
         when (kind) {
             PlayerKind.MPV -> {
+                command += "--load-scripts=no"
                 command += "--force-media-title=$title"
                 command += windowArgs(wid)
                 command += performanceArgs(embedded = wid != null)
@@ -261,6 +262,7 @@ object ExternalPlayer {
         val accent = String.format("%06x", settings.primaryColor and 0xFFFFFF)
         fun yesNo(value: Boolean) = if (value) "yes" else "no"
         return listOf(
+            "--load-scripts=no",
             "--osc=no",
             "--osd-bar=no",
             // Our script decides what happens at the end: next episode or quit.
@@ -317,7 +319,7 @@ object ExternalPlayer {
     private fun startMpv(executable: File, options: List<String>, target: String, title: String) {
         fun start(wid: Long?) {
             val ipcPath = MpvIpc.newServerPath()
-            val command = listOf(executable.absolutePath) + windowArgs(wid) + performanceArgs(embedded = wid != null) + "--input-ipc-server=$ipcPath" +
+            val command = listOf(executable.absolutePath, "--load-scripts=no") + windowArgs(wid) + performanceArgs(embedded = wid != null) + "--input-ipc-server=$ipcPath" +
                 interfaceArgs(hasNext = false, embedded = wid != null) + options + "--" + target
             val process = ProcessBuilder(command).redirectErrorStream(true)
                 .redirectOutput(File(com.moncloudi.core.AppDirs.logs, "player.log")).start()

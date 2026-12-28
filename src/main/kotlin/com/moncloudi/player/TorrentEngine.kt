@@ -52,7 +52,10 @@ object TorrentEngine {
     /** Torrents can be played (the engine is downloaded on the first one when needed). */
     val available get() = Store.settings.torrentsEnabled
 
-    private suspend fun alive(): Boolean = runCatching { app.get("$base/echo", timeout = 2).isSuccessful }.getOrDefault(false)
+    private suspend fun alive(): Boolean = runCatching {
+        val resp = app.get("$base/echo", timeout = 2)
+        resp.isSuccessful.also { runCatching { resp.body.close() } }
+    }.getOrDefault(false)
 
     /** Starts TorrServer (bound to this computer only) unless it is already running. */
     suspend fun ensureStarted() = mutex.withLock {
