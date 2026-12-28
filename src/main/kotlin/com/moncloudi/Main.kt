@@ -265,6 +265,7 @@ fun main(args: Array<String>) {
                     surface.active && surface.panelOpen && isEsc -> true.also { surface.panelOpen = false }
                     surface.active && surface.panelOpen && isBackspace -> false
                     surface.active && isBackspace -> true.also { surface.stop() }
+                    surface.active && event.key == Key.F11 -> true.also { surface.switchFullscreen(!surface.fullscreen, hideControlsImmediately = !surface.fullscreen) }
                     !isBack -> false
                     // Escape leaves full screen / picture in picture first, then closes the video cleanly.
                     surface.fullscreen -> true.also { surface.switchFullscreen(false) }
@@ -274,6 +275,15 @@ fun main(args: Array<String>) {
                 }
             },
         ) {
+            // Expose the native AWT/Compose window so PlayerSurface can perform true borderless fullscreen on Windows.
+            DisposableEffect(window) {
+                com.moncloudi.player.PlayerSurface.awtWindow = window
+                onDispose {
+                    if (com.moncloudi.player.PlayerSurface.awtWindow === window) {
+                        com.moncloudi.player.PlayerSurface.awtWindow = null
+                    }
+                }
+            }
             // Mouse "back" button (button 4) navigates back, like in a browser.
             DisposableEffect(Unit) {
                 val listener = AWTEventListener { e ->

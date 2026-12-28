@@ -33,24 +33,32 @@ object VideoInputPassThrough {
         runCatching { com.sun.jna.Native.load("user32", User32Extra::class.java) }.getOrNull()
     }
 
-    /** True while a mpv child window has been made click-through (drives the auto-hiding controls). */
+    /** True while a mpv child window has been made click-through (drives click/double-click on video). */
     var active by mutableStateOf(false)
         private set
+
+    @Volatile private var suspendJob: kotlinx.coroutines.Job? = null
+
+    private fun setActiveUi(value: Boolean) {
+        if (javax.swing.SwingUtilities.isEventDispatchThread()) active = value
+        else javax.swing.SwingUtilities.invokeLater { active = value }
+    }
 
     /** Retries for a few seconds: mpv creates its child window a moment after starting. */
     fun apply(parentHwnd: Long?, mpvPid: Long) {
         if (!isWindows || parentHwnd == null || parentHwnd == 0L) return
-        active = false
+        suspendJob?.cancel()
+        setActiveUi(false)
         tracked.clear()
         scope.launch {
             try {
                 repeat(20) {
                     if (disableChildWindows(parentHwnd, mpvPid)) {
-                        active = true
+                        setActiveUi(true)
                         Logger.info("Souris sur la vidéo activée (fenêtre mpv traversable aux clics)")
                         return@launch
                     }
-                    Thread.sleep(500)
+                    Thread.sleep(250)
                 }
                 Logger.info("Fenêtre enfant mpv introuvable : la souris reste inactive sur la vidéo")
             } catch (t: Throwable) {
@@ -62,8 +70,9 @@ object VideoInputPassThrough {
     /** Re-enables the child windows tracked by [apply] (playback stopped or mpv exited). */
     fun restore() {
         if (!isWindows) return
+        suspendJob?.cancel()
         if (tracked.isEmpty()) {
-            active = false
+            setActiveUi(false)
             return
         }
         scope.launch {
@@ -73,7 +82,7 @@ object VideoInputPassThrough {
                 Logger.info("Restauration de la fenêtre mpv : ${t.message}")
             } finally {
                 tracked.clear()
-                active = false
+                setActiveUi(false)
             }
         }
     }
@@ -84,18 +93,18 @@ object VideoInputPassThrough {
      * on Windows, which made the picture flicker and stutter. The pass-through is restored
      * afterwards; [active] stays true throughout so the controls keep their behavior.
      */
-    fun suspendDuringTransition(ms: Long = 900) {
+    fun suspendDuringTransition(ms: Long = 500) {
         if (!isWindows) return
         val hwnds = tracked.toList()
         if (hwnds.isEmpty()) return
-        scope.launch {
+        suspendJob?.cancel()
+        suspendJob = scope.launch {
             runCatching { setEnabled(hwnds, true) }
             try {
-                Thread.sleep(ms)
-            } catch (_: InterruptedException) {
-                // Re-disable right away below.
+                kotlinx.coroutines.delay(ms)
+            } finally {
+                if (tracked.isNotEmpty()) runCatching { setEnabled(tracked.toList(), false) }
             }
-            runCatching { setEnabled(hwnds, false) }
         }
     }
 
@@ -121,8 +130,12 @@ object VideoInputPassThrough {
             override fun callback(hwnd: com.sun.jna.platform.win32.WinDef.HWND, data: com.sun.jna.Pointer?): Boolean {
                 val pid = com.sun.jna.ptr.IntByReference()
                 user32.GetWindowThreadProcessId(hwnd, pid)
-                if (pid.value == mpvPid.toInt() && extra.EnableWindow(hwnd, false)) {
-                    tracked += com.sun.jna.Pointer.nativeValue(hwnd.pointer)
+                if (pid.value == mpvPid.toInt()) {
+                    // Win32 EnableWindow returns the PREVIOUS disabled state (false when it was
+                    // enabled before our call), NOT success — never gate tracking on its return value.
+                    extra.EnableWindow(hwnd, false)
+                    val addr = com.sun.jna.Pointer.nativeValue(hwnd.pointer)
+                    if (!tracked.contains(addr)) tracked += addr
                     found = true
                 }
                 return true

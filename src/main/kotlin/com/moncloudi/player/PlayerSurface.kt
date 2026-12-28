@@ -43,28 +43,70 @@ object PlayerSurface {
         private set
     var pip by mutableStateOf(false)
         private set
-    /** Last mouse movement over the video (epoch ms); the embedded controls show themselves in full screen. */
+    /** Last genuine physical mouse movement (epoch ms); wakes the auto-hiding player controls. */
     var mouseTick by mutableStateOf(0L)
         private set
-    private var lastMouseX = -1
-    private var lastMouseY = -1
+    /** Incremented when the user explicitly clicks Fullscreen so bars hide immediately without waiting 3 s. */
+    var controlsHideNonce by mutableStateOf(0L)
+        private set
+    @Volatile var lastForcedHideAt: Long = 0L
+        private set
 
-    /**
-     * Called by the video area when the mouse moves over it. Gated on the position actually
-     * changing: showing/hiding the controls resizes the video area, and Windows then synthesizes
-     * mouse-move events with unchanged coordinates — counting them would make the controls
-     * oscillate (hide → resize → event → show → resize…).
-     */
-    fun mouseActivity(x: Int, y: Int) {
-        if (x == lastMouseX && y == lastMouseY) return
-        lastMouseX = x
-        lastMouseY = y
-        mouseTick = System.currentTimeMillis()
+    private const val MOUSE_MOVE_THRESHOLD_PX = 6
+    private var lastMouseScreenX = Int.MIN_VALUE
+    private var lastMouseScreenY = Int.MIN_VALUE
+    @Volatile private var suppressMouseUntil = 0L
+
+    /** Records the current physical screen cursor without waking the controls. */
+    fun seedMousePosition() {
+        val loc = runCatching { java.awt.MouseInfo.getPointerInfo()?.location }.getOrNull() ?: return
+        lastMouseScreenX = loc.x
+        lastMouseScreenY = loc.y
     }
 
-    /** Called by the control bars themselves: hovering them keeps the controls visible. */
-    fun mouseActivity() {
-        mouseTick = System.currentTimeMillis()
+    /**
+     * Called right before hiding the player bars or toggling fullscreen: resynchronizes the
+     * reference screen coordinates and suppresses synthetic resize mouse events briefly so
+     * hiding the bars can never bounce them straight back on screen.
+     */
+    fun noteControlsHidden(graceMs: Long = 350L) {
+        seedMousePosition()
+        suppressMouseUntil = System.currentTimeMillis() + graceMs
+    }
+
+    /**
+     * Called on physical mouse movement using ABSOLUTE SCREEN coordinates (`xOnScreen`/`yOnScreen`
+     * or `MouseInfo`). Unlike canvas-local coordinates, screen coordinates never shift when the
+     * top/bottom control bars appear or disappear and resize the video panel — eliminating the
+     * hide → resize → WM_MOUSEMOVE → re-show infinite loop on Windows.
+     */
+    fun mouseActivityScreen(screenX: Int, screenY: Int) {
+        if (lastMouseScreenX == Int.MIN_VALUE) {
+            lastMouseScreenX = screenX
+            lastMouseScreenY = screenY
+            return
+        }
+        val delta = kotlin.math.abs(screenX - lastMouseScreenX) + kotlin.math.abs(screenY - lastMouseScreenY)
+        if (delta < MOUSE_MOVE_THRESHOLD_PX) return
+        lastMouseScreenX = screenX
+        lastMouseScreenY = screenY
+        if (System.currentTimeMillis() < suppressMouseUntil) return
+        val now = System.currentTimeMillis()
+        ui { mouseTick = now }
+    }
+
+    /** Explicit user interaction (e.g. clicking a control button): wakes the bars immediately. */
+    fun showControlsNow() {
+        val now = System.currentTimeMillis()
+        ui { mouseTick = now }
+    }
+
+    /** Reset mouse tracking state (used by unit tests and on player close). */
+    internal fun resetMouseTracking() {
+        lastMouseScreenX = Int.MIN_VALUE
+        lastMouseScreenY = Int.MIN_VALUE
+        suppressMouseUntil = 0L
+        lastForcedHideAt = 0L
     }
     /** True while an EmbeddedPlayer side panel (Subtitles, Audio, Sources, Episodes, Settings) is open. */
     var panelOpen by mutableStateOf(false)
@@ -75,8 +117,23 @@ object PlayerSurface {
     /** Callback set by EmbeddedPlayer to re-focus the native VideoCanvas when a side panel closes. */
     @Volatile var onFocusVideo: (() -> Unit)? = null
 
-    /** The app's main window, set by Main. */
+    /** The app's main Compose WindowState, set by Main. */
     var window: WindowState? = null
+    /** The underlying AWT/Compose window, set by Main for true borderless fullscreen on Windows. */
+    @Volatile var awtWindow: java.awt.Window? = null
+
+    /** Saved Win32 window state so borderless fullscreen restores cleanly without keeping a title bar or losing Maximized state. */
+    private data class WinSavedState(
+        val hwndAddr: Long,
+        val style: Int,
+        val exStyle: Int,
+        val left: Int,
+        val top: Int,
+        val width: Int,
+        val height: Int,
+        val wasMaximized: Boolean,
+    )
+    private var winSaved: WinSavedState? = null
 
     @Volatile private var handle: Long? = null
     @Volatile private var waiting: CompletableDeferred<Long>? = null
@@ -137,7 +194,7 @@ object PlayerSurface {
         // (click = pause, double-click = full screen, move = show the controls).
         if (Store.settings.playerMousePassthrough) VideoInputPassThrough.apply(handle, process.pid())
         // "Plein écran" in the settings: the window goes full screen with the video (always on EDT/UI thread).
-        ui { if (Store.settings.fullscreen && !fullscreen && !pip) switchFullscreen(true) }
+        ui { if (Store.settings.fullscreen && !fullscreen && !pip) switchFullscreen(true, hideControlsImmediately = false) }
         if (ipcPath != null) scope.launch {
             lastMpvFullscreen = null
             val watchedProps = (listOf("fullscreen") + PlayerController.observedProperties).distinct()
@@ -226,24 +283,42 @@ object PlayerSurface {
         panelOpen = false
         active = false
         waiting = null
+        resetMouseTracking()
     }
 
-    fun switchFullscreen(on: Boolean) {
-        if (on == fullscreen) return
+    fun switchFullscreen(on: Boolean, hideControlsImmediately: Boolean = false) {
+        if (on == fullscreen) {
+            if (on && hideControlsImmediately) {
+                val now = System.currentTimeMillis()
+                lastForcedHideAt = now
+                noteControlsHidden(graceMs = 500L)
+                controlsHideNonce++
+            }
+            return
+        }
         val state = window ?: return
         // A disabled mpv child flickers while its parent window is transformed: re-enable it
         // for the duration of the transition (pass-through comes back afterwards).
         VideoInputPassThrough.suspendDuringTransition()
+        noteControlsHidden(graceMs = 550L)
         if (on) {
             if (pip) restoreWindow().also { pip = false }
             panelOpen = false
             saveWindow(state)
-            state.placement = WindowPlacement.Fullscreen
+            if (!enterWinBorderlessFullscreen(awtWindow)) {
+                state.placement = WindowPlacement.Fullscreen
+            }
+            if (hideControlsImmediately) {
+                lastForcedHideAt = System.currentTimeMillis()
+                controlsHideNonce++
+            }
         } else {
             restoreWindow()
+            showControlsNow()
         }
         fullscreen = on
-        // Keeps mpv's own button (uosc) in step when the change comes from the app.
+        // Prevent an echo loop when mpv reports the property we just pushed back to us.
+        lastMpvFullscreen = on
         ipcPath?.let { path -> scope.launch { MpvIpc.send(path, listOf("set_property", "fullscreen", on)) } }
         ui { onFocusVideo?.invoke() }
     }
@@ -258,6 +333,7 @@ object PlayerSurface {
             if (fullscreen) {
                 restoreWindow()
                 fullscreen = false
+                lastMpvFullscreen = false
                 ipcPath?.let { path -> scope.launch { MpvIpc.send(path, listOf("set_property", "fullscreen", false)) } }
             }
             saveWindow(state)
@@ -279,13 +355,134 @@ object PlayerSurface {
 
     private fun restoreWindow() {
         val state = window ?: return
+        val restoredWin = exitWinBorderlessFullscreen(awtWindow, state)
         val (placement, size, position) = saved ?: return
         saved = null
-        state.placement = WindowPlacement.Floating
-        state.size = size
-        state.position = position
-        state.placement = placement
+        if (!restoredWin) {
+            state.placement = WindowPlacement.Floating
+            state.size = size
+            state.position = position
+            state.placement = placement
+        } else {
+            // Keep Compose's WindowState synchronized with the restored Win32 window.
+            state.placement = placement
+        }
     }
+
+    /**
+     * True borderless fullscreen on Windows via Win32 `SetWindowLong` + `SetWindowPos` on the
+     * current monitor's full `rcMonitor` rect. Avoids OpenJDK/Skiko's `setFullScreenWindow` bug
+     * on decorated `JFrame`s (which leaves the Windows title bar or taskbar visible and causes
+     * DWM flicker with heavyweight `--wid` mpv child windows).
+     */
+    private fun enterWinBorderlessFullscreen(win: java.awt.Window?): Boolean {
+        if (!("win" in os) || win == null || !win.isDisplayable) return false
+        return runCatching {
+            val ptr = com.sun.jna.Native.getComponentPointer(win) ?: return false
+            val hwnd = com.sun.jna.platform.win32.WinDef.HWND(ptr)
+            val user32 = com.sun.jna.platform.win32.User32.INSTANCE
+            val style = user32.GetWindowLong(hwnd, com.sun.jna.platform.win32.WinUser.GWL_STYLE)
+            val exStyle = user32.GetWindowLong(hwnd, com.sun.jna.platform.win32.WinUser.GWL_EXSTYLE)
+            val rect = com.sun.jna.platform.win32.WinDef.RECT()
+            user32.GetWindowRect(hwnd, rect)
+            val wasMaximized = (style and WS_MAXIMIZE) != 0 ||
+                (win is java.awt.Frame && (win.extendedState and java.awt.Frame.MAXIMIZED_BOTH) == java.awt.Frame.MAXIMIZED_BOTH)
+            if (winSaved == null) {
+                winSaved = WinSavedState(
+                    hwndAddr = com.sun.jna.Pointer.nativeValue(ptr),
+                    style = style,
+                    exStyle = exStyle,
+                    left = rect.left,
+                    top = rect.top,
+                    width = (rect.right - rect.left).coerceAtLeast(640),
+                    height = (rect.bottom - rect.top).coerceAtLeast(360),
+                    wasMaximized = wasMaximized,
+                )
+            }
+            val hMon = user32.MonitorFromWindow(hwnd, com.sun.jna.platform.win32.WinUser.MONITOR_DEFAULTTONEAREST)
+            val mi = com.sun.jna.platform.win32.WinUser.MONITORINFO()
+            mi.cbSize = mi.size()
+            if (!user32.GetMonitorInfo(hMon, mi).booleanValue()) return false
+            val rc = mi.rcMonitor
+            val fsStyle = style and (WS_CAPTION or WS_THICKFRAME or WS_MINIMIZEBOX or WS_MAXIMIZEBOX or WS_SYSMENU or WS_MAXIMIZE or WS_DLGFRAME or WS_BORDER).inv()
+            val fsExStyle = exStyle and (WS_EX_DLGMODALFRAME or WS_EX_CLIENTEDGE or WS_EX_STATICEDGE or WS_EX_WINDOWEDGE).inv()
+            user32.SetWindowLong(hwnd, com.sun.jna.platform.win32.WinUser.GWL_STYLE, fsStyle)
+            user32.SetWindowLong(hwnd, com.sun.jna.platform.win32.WinUser.GWL_EXSTYLE, fsExStyle)
+            user32.SetWindowPos(
+                hwnd,
+                com.sun.jna.platform.win32.WinDef.HWND(com.sun.jna.Pointer.createConstant(0)), // HWND_TOP
+                rc.left,
+                rc.top,
+                rc.right - rc.left,
+                rc.bottom - rc.top,
+                SWP_NOOWNERZORDER or SWP_FRAMECHANGED or SWP_SHOWWINDOW,
+            )
+            win.revalidate()
+            win.repaint()
+            true
+        }.onFailure { Logger.info("Plein écran Win32 indisponible (repli Compose) : ${it.message}") }
+            .getOrDefault(false)
+    }
+
+    private fun exitWinBorderlessFullscreen(win: java.awt.Window?, state: WindowState): Boolean {
+        val prev = winSaved ?: return false
+        winSaved = null
+        if (!("win" in os)) return false
+        return runCatching {
+            val ptr = win?.takeIf { it.isDisplayable }?.let { com.sun.jna.Native.getComponentPointer(it) }
+                ?: com.sun.jna.Pointer.createConstant(prev.hwndAddr)
+            val hwnd = com.sun.jna.platform.win32.WinDef.HWND(ptr)
+            val user32 = com.sun.jna.platform.win32.User32.INSTANCE
+            val restoreStyle = prev.style and WS_MAXIMIZE.inv()
+            user32.SetWindowLong(hwnd, com.sun.jna.platform.win32.WinUser.GWL_STYLE, restoreStyle)
+            user32.SetWindowLong(hwnd, com.sun.jna.platform.win32.WinUser.GWL_EXSTYLE, prev.exStyle)
+            if (prev.wasMaximized) {
+                user32.SetWindowPos(
+                    hwnd,
+                    null,
+                    prev.left,
+                    prev.top,
+                    prev.width,
+                    prev.height,
+                    SWP_NOZORDER or SWP_NOOWNERZORDER or SWP_FRAMECHANGED,
+                )
+                user32.ShowWindow(hwnd, com.sun.jna.platform.win32.WinUser.SW_MAXIMIZE)
+            } else {
+                user32.SetWindowPos(
+                    hwnd,
+                    null,
+                    prev.left,
+                    prev.top,
+                    prev.width,
+                    prev.height,
+                    SWP_NOZORDER or SWP_NOOWNERZORDER or SWP_FRAMECHANGED or SWP_SHOWWINDOW,
+                )
+            }
+            win?.revalidate()
+            win?.repaint()
+            true
+        }.onFailure {
+            Logger.info("Restauration fenêtre Win32 : ${it.message}")
+            state.placement = WindowPlacement.Maximized
+        }.getOrDefault(false)
+    }
+
+    private const val WS_CAPTION = 0x00C00000
+    private const val WS_THICKFRAME = 0x00040000
+    private const val WS_MINIMIZEBOX = 0x00020000
+    private const val WS_MAXIMIZEBOX = 0x00010000
+    private const val WS_SYSMENU = 0x00080000
+    private const val WS_MAXIMIZE = 0x01000000
+    private const val WS_DLGFRAME = 0x00400000
+    private const val WS_BORDER = 0x00800000
+    private const val WS_EX_DLGMODALFRAME = 0x00000001
+    private const val WS_EX_CLIENTEDGE = 0x00000200
+    private const val WS_EX_STATICEDGE = 0x00020000
+    private const val WS_EX_WINDOWEDGE = 0x00000100
+    private const val SWP_NOZORDER = 0x0004
+    private const val SWP_FRAMECHANGED = 0x0020
+    private const val SWP_SHOWWINDOW = 0x0040
+    private const val SWP_NOOWNERZORDER = 0x0200
 
     /** A key pressed while the video area has the focus, passed on to mpv (`keypress`). */
     fun key(name: String) {
