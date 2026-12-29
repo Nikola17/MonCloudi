@@ -11,8 +11,15 @@
   <div id="app" class="app-shell"></div>
   <div id="profile-gate" class="profile-gate hidden"></div>
   <div id="player-overlay" class="player-overlay hidden">
-    <video id="html5-player" class="player-surface hidden" playsinline></video>
-    <div id="player-chrome-root"></div>
+    <div id="player-top-bar" class="emb-top-bar"></div>
+    <div id="player-middle" class="emb-middle">
+      <div id="player-video-slot" class="emb-video-slot">
+        <video id="html5-player" class="emb-html5-video hidden" playsinline disablePictureInPicture controlsList="nodownload noplaybackrate"></video>
+        <div id="player-video-overlays"></div>
+      </div>
+      <aside id="player-side-panel" class="emb-side-panel hidden"></aside>
+    </div>
+    <div id="player-bottom-bar" class="emb-bottom-bar"></div>
   </div>
   <div id="modal-root" class="modal-root hidden"></div>
   <div id="toast-root" class="toast-root"></div>

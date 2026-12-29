@@ -65,10 +65,13 @@
   }
 
   function renderPosterCard(item, opts) {
+    var Store = root.MonCloudiApi.Store;
     var o = opts || {};
-    var leftBadge = o.leftBadge || (o.showYear && item.year ? String(item.year) : (o.showSource && item.apiName ? item.apiName : null));
+    var showQuality = Store.settings.showQualityBadge !== false;
+    var showScore = Store.settings.showScoreBadge !== false;
+    var leftBadge = o.leftBadge || (o.showYear && item.year ? String(item.year) : (o.showSource && item.apiName ? item.apiName : (showQuality && item.quality ? String(item.quality) : null)));
     var leftHtml = leftBadge ? ('<span class="pc-badge pc-badge-left">' + esc(leftBadge) + '</span>') : '';
-    var scoreVal = item.rating ? Number(item.rating).toFixed(1).replace(/\.0$/, '') : null;
+    var scoreVal = (showScore && item.rating) ? Number(item.rating).toFixed(1).replace(/\.0$/, '') : null;
     var rightHtml = scoreVal ? ('<span class="pc-badge pc-badge-right">' + esc(scoreVal) + '<span class="pc-badge-star">★</span></span>') : '';
     var mediaHtml = item.posterUrl
       ? '<img class="card-poster" src="' + esc(item.posterUrl) + '" alt="' + esc(item.name) + '" loading="lazy" onerror="this.style.display=\'none\';this.nextElementSibling.style.display=\'flex\'"/><div class="card-poster-fallback" style="display:none;">' + esc(item.name) + '</div>'
@@ -83,9 +86,11 @@
   }
 
   function renderSidebar(App) {
-    var Store = root.MonCloudiApi.Store;
+    var Api = root.MonCloudiApi;
+    var Store = Api.Store;
     var Avatars = root.MonCloudiAvatars;
     var p = Store.getProfile();
+    var pColor = Api.normalizeColorHex(p.color, '#3D50FA');
     var tabs = [
       { id: 'home', label: tr('Accueil'), on: ICONS.home, off: ICONS.homeOut },
       { id: 'search', label: tr('Recherche'), on: ICONS.search, off: ICONS.search },
@@ -95,7 +100,7 @@
     ];
     return '<aside class="sidebar">' +
       '<button class="focusable sidebar-profile" data-action="open-profiles" title="' + esc(p.name) + '">' +
-        '<div class="avatar-ring">' + Avatars.renderAvatarHtml(p.avatar, p.color, p.name, 46, 20) + '</div>' +
+        '<div class="avatar-ring">' + Avatars.renderAvatarHtml(p.avatar, pColor, p.name, 46, 20) + '</div>' +
         '<span class="sidebar-profile-name">' + esc(p.name) + '</span>' +
       '</button>' +
       '<nav class="sidebar-nav">' +
@@ -146,6 +151,7 @@
             }).join('') +
             (heroPool.length ? '<button class="focusable hero-pill-btn" data-action="enter-cinema">' + ICONS.fullscreen + '<span>' + esc(tr('Mode cinéma')) + '</span></button>' : '') +
             (hasIptv ? '<button class="focusable hero-pill-btn" data-action="open-tvguide">' + ICONS.tv + '<span>' + esc(tr('Guide TV')) + '</span></button>' : '') +
+            (Store.settings.randomButton && rows.length ? '<button class="focusable hero-pill-btn" data-action="random-pick">🎲 <span>Aléatoire</span></button>' : '') +
           '</div>' +
           (Store.settings.showClock ? '<span class="hero-clock">' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + '</span>' : '') +
         '</div>';
@@ -169,6 +175,7 @@
     }).join('');
 
     return '<section class="hero' + (App.cinemaMode ? ' cinema-full' : '') + '">' +
+      (Store.settings.ambientGlow !== false && bgImg ? '<div class="ambient-glow" style="background:url(\'' + esc(bgImg) + '\') center/cover;"></div>' : '') +
       (bgImg ? '<img class="hero-bg" src="' + esc(bgImg) + '" alt=""/>' : '') +
       '<div class="hero-grad-left"></div><div class="hero-grad-bottom"></div>' +
       topBarHtml +
@@ -246,19 +253,23 @@
     } else {
       bodyHtml = visibleRows.map(function (sec) {
         var realIdx = rows.indexOf(sec);
+        var isTop10 = /top\s*10|tendances|populaires/i.test(sec.title || '') && (sec.items || []).length >= 5;
         return '<section class="media-row">' +
           '<div class="media-row-header">' +
             '<h2 class="media-row-title">' + esc(sec.title) + '</h2>' +
             (sec.catalog ? '<button class="see-all-btn" data-see-all="' + realIdx + '">' + esc(tr('Tout voir  ›')) + '</button>' : '') +
           '</div>' +
           '<div class="media-strip">' +
-            (sec.items || []).slice(0, 28).map(function (it) { return renderPosterCard(it, { showGenres: false }); }).join('') +
+            (isTop10
+              ? (sec.items || []).slice(0, 10).map(function (it, rank) {
+                  return '<div class="top10-item"><span class="top10-rank">' + (rank + 1) + '</span>' + renderPosterCard(it, { showYear: true }) + '</div>';
+                }).join('')
+              : (sec.items || []).slice(0, 28).map(function (it) { return renderPosterCard(it, { showGenres: false }); }).join('')) +
           '</div>' +
         '</section>';
       }).join('');
     }
 
-    // Exact PC Bottom-Right Floating Refresh + Provider Filter Buttons (shows "Compte Stremio (<nom>)" on click!)
     var fabsHtml = '<div class="home-fabs">' +
       '<button class="home-fab home-fab-sm" data-action="refresh-home" title="' + esc(tr('Actualiser')) + '">' + ICONS.refresh + '</button>' +
       '<button class="home-fab home-fab-lg" data-action="pick-provider" title="' + esc(tr('Choisir le fournisseur')) + ' (' + esc(selected.name) + ')">' + ICONS.filterList + '</button>' +
@@ -272,7 +283,7 @@
         '<button class="icon-circle-btn" data-action="back">←</button>' +
         '<h1 class="screen-title">' + esc(route.title) + '</h1>' +
       '</div></div>' +
-      '<div class="poster-grid">' + (route.items || []).map(function (it) { return renderPosterCard(it); }).join('') + '</div>' +
+      '<div class="poster-grid">' + (route.items || []).map(function (it) { return renderPosterCard(it, { showYear: true }); }).join('') + '</div>' +
       (route.canLoadMore ? '<div style="text-align:center;padding-bottom:44px;"><button class="btn-tonal" data-action="category-more">' + (route.loadingMore ? 'Chargement…' : 'Charger plus') + '</button></div>' : '');
   }
 
@@ -320,11 +331,15 @@
           var epLabel = 'S' + (ep.season || 1) + 'E' + epNum + (ep.title || ep.name ? (' · ' + (ep.title || ep.name)) : '');
           var epData = ep.id || ep.directStreamUrl || (item.id + ':' + (ep.season || 1) + ':' + epNum);
           var prog = Store.getProgress(item.apiName, epData);
+          var watched = Store.isWatched(item.apiName, epData);
           var thumb = ep.thumbnail || backdrop;
-          return '<button class="episode-card" data-play-episode="' + esc(epData) + '" data-ep-label="' + esc(epLabel) + '">' +
-            '<div class="episode-thumb-wrap">' + (thumb ? '<img class="episode-thumb" src="' + esc(thumb) + '" loading="lazy"/>' : '') +
-            (prog && prog.fraction > 0 ? '<div class="card-progress-track"><div class="card-progress-fill" style="width:' + Math.round(prog.fraction * 100) + '%;"></div></div>' : '') +
-            '</div><div class="episode-body"><div class="episode-name">' + esc(epLabel) + '</div><div class="episode-desc">' + esc(ep.overview || ep.description || '') + '</div></div></button>';
+          return '<div class="episode-card" style="position:relative;">' +
+            '<button class="ep-watched-btn' + (watched ? ' watched' : '') + '" data-toggle-ep-watched="' + esc(epData) + '" title="Marquer comme vu / non vu">' + (watched ? '✓ Vu' : '○') + '</button>' +
+            '<button style="width:100%;background:transparent;border:none;color:inherit;text-align:left;padding:0;cursor:pointer;" data-play-episode="' + esc(epData) + '" data-ep-label="' + esc(epLabel) + '">' +
+              '<div class="episode-thumb-wrap">' + (thumb ? '<img class="episode-thumb" src="' + esc(thumb) + '" loading="lazy"/>' : '') +
+              (prog && prog.fraction > 0 ? '<div class="card-progress-track"><div class="card-progress-fill" style="width:' + Math.round(prog.fraction * 100) + '%;"></div></div>' : '') +
+              '</div><div class="episode-body"><div class="episode-name">' + esc(epLabel) + '</div><div class="episode-desc">' + esc(ep.overview || ep.description || '') + '</div></div>' +
+            '</button></div>';
         }).join('') + '</div></section>';
     }
 
@@ -388,6 +403,7 @@
     }
 
     return '<section class="details-hero">' +
+        (Store.settings.ambientGlow !== false && backdrop ? '<div class="ambient-glow" style="background:url(\'' + esc(backdrop) + '\') center/cover;"></div>' : '') +
         (backdrop ? '<img class="details-backdrop" src="' + esc(backdrop) + '" alt=""/>' : '') +
         '<div class="details-backdrop-grad"></div>' +
         '<div class="details-top-nav"><button class="icon-circle-btn" data-action="back">←</button></div>' +
@@ -432,7 +448,7 @@
         Store.library.searchHistory.map(function (h) { return '<button class="pill" data-search-query="' + esc(h) + '">' + esc(h) + '</button>'; }).join('') + '</div>'
       : '';
     var resHtml = App.searching
-      ? '<div class="message-box"><div class="spinner"></div><p style="margin-top:16px;">Recherche rapide en Rust…</p></div>'
+      ? '<div class="message-box"><div class="spinner"></div><p style="margin-top:16px;">Recherche unifiée en Rust…</p></div>'
       : (q && !items.length ? '<div class="message-box"><h2>Aucun résultat</h2><p>Aucun titre trouvé pour « ' + esc(q) + ' ».</p></div>'
         : '<div class="poster-grid">' + items.map(function (it) { return renderPosterCard(it, { showSource: true, showYear: true }); }).join('') + '</div>');
 
@@ -455,21 +471,57 @@
       { id: 'COMPLETED', label: 'Terminés' },
       { id: 'collections', label: 'Collections (' + lib.collections.length + ')' },
       { id: 'queue', label: 'File d’attente (' + lib.playQueue.length + ')' },
-      { id: 'history', label: 'Historique (' + lib.history.length + ')' }
+      { id: 'history', label: 'Historique (' + lib.history.length + ')' },
+      { id: 'stats', label: 'Statistiques' }
     ];
     var body = '';
-    if (sub === 'collections') {
+    if (sub === 'stats') {
+      var totalSec = Math.round(lib.watchSecondsTotal || 0);
+      var hours = Math.floor(totalSec / 3600);
+      var mins = Math.floor((totalSec % 3600) / 60);
+      var watchedCount = Array.isArray(lib.watched) ? lib.watched.length : Object.keys(lib.watched || {}).length;
+      var days = [];
+      var maxDay = 1;
+      for (var d = 6; d >= 0; d--) {
+        var dt = new Date(Date.now() - d * 86400000);
+        var key = dt.toISOString().slice(0, 10);
+        var sec = (lib.dailyWatchSeconds && lib.dailyWatchSeconds[key]) || 0;
+        if (sec > maxDay) maxDay = sec;
+        days.push({ lbl: dt.toLocaleDateString('fr-FR', { weekday: 'short' }), min: Math.round(sec / 60), sec: sec });
+      }
+      body = '<div class="stats-grid">' +
+        '<div class="stat-card"><div class="stat-value">' + hours + 'h ' + mins + 'm</div><div class="stat-label">Temps total regardé</div></div>' +
+        '<div class="stat-card"><div class="stat-value">' + watchedCount + '</div><div class="stat-label">Épisodes & films vus</div></div>' +
+        '<div class="stat-card"><div class="stat-value">' + lib.favorites.length + '</div><div class="stat-label">Dans Ma liste</div></div>' +
+        '<div class="stat-card"><div class="stat-value">' + lib.history.length + '</div><div class="stat-label">Titres dans l’historique</div></div>' +
+      '</div>' +
+      '<h3 style="font-family:var(--font-display);font-size:18px;padding:8px 36px 10px 36px;">7 derniers jours (minutes)</h3>' +
+      '<div class="stats-bars">' +
+        days.map(function (day) {
+          var pct = Math.max(4, Math.round((day.sec / maxDay) * 100));
+          return '<div class="stats-bar-col"><span class="stats-bar-val">' + (day.min > 0 ? (day.min + 'm') : '') + '</span><div class="stats-bar-fill" style="height:' + pct + '%;"></div><span class="stats-bar-lbl">' + esc(day.lbl) + '</span></div>';
+        }).join('') +
+      '</div>';
+    } else if (sub === 'collections') {
       body = '<div style="padding:8px 36px 24px 36px;"><button class="btn-primary btn-sm" style="margin-bottom:18px;" data-action="new-collection">+ Nouvelle collection</button>' +
         (!lib.collections.length ? '<div class="message-box"><h2>Aucune collection</h2><p>Créez vos listes personnalisées.</p></div>'
           : lib.collections.map(function (col) {
-              return '<section class="media-row"><div class="media-row-header" style="padding-left:0;"><h2 class="media-row-title">' + esc(col.name) + ' (' + col.items.length + ')</h2></div>' +
+              return '<section class="media-row"><div class="media-row-header" style="padding-left:0;"><h2 class="media-row-title">' + esc(col.name) + ' (' + col.items.length + ')</h2><button class="btn-danger btn-sm" data-del-collection="' + esc(col.id) + '">Supprimer</button></div>' +
                 '<div class="media-strip" style="padding-left:0;">' + (col.items || []).map(function (it) { return renderPosterCard(it); }).join('') + '</div></section>';
             }).join('')) + '</div>';
+    } else if (sub === 'history') {
+      body = !lib.history.length
+        ? '<div class="message-box"><h2>Historique vide</h2></div>'
+        : '<div class="poster-grid">' + lib.history.filter(function (h) { return h && h.item; }).map(function (h) {
+            return '<div style="position:relative;margin:0 16px 24px 0;">' +
+              '<button class="ep-watched-btn" style="top:6px;right:6px;" data-rm-history-api="' + esc(h.item.apiName) + '" data-rm-history-url="' + esc(h.item.url) + '" title="Retirer de l’historique">✕</button>' +
+              renderPosterCard(h.item, { showSource: true, subtitle: h.episodeLabel || '' }) +
+            '</div>';
+          }).join('') + '</div>';
     } else {
       var list = [];
       if (sub === 'favorites') list = lib.favorites;
       else if (sub === 'queue') list = lib.playQueue;
-      else if (sub === 'history') list = lib.history.map(function (h) { return h.item; }).filter(Boolean);
       else {
         Object.keys(lib.statuses || {}).forEach(function (k) {
           var v = lib.statuses[k];
@@ -550,7 +602,7 @@
         '<p class="muted" style="font-size:14px;">' + cs3Plugins.length + ' extension(s) .cs3 détectée(s) dans %APPDATA%\\MonCloudi. Aucune JVM n’est lancée tant que vous n’ouvrez pas une extension .cs3.</p></div>' +
         '<button class="btn-primary btn-sm" data-action="cs3-wake">' + (cs3Running ? '↻ Recharger .cs3' : '⚡ Activer le pont .cs3') + '</button></div></div>';
     }
-    if (tab === 'all' || tab === 'servers') {
+    if (tab === 'all' || tab === 'servers' || tab === 'iptv') {
       body += '<div style="margin-bottom:16px;" class="row-gap"><button class="btn-tonal btn-sm" data-action="add-plex-qr">+ Connecter Plex (QR / PIN)</button><button class="btn-tonal btn-sm" data-action="add-jellyfin">+ Connecter Jellyfin / Emby</button><button class="btn-tonal btn-sm" data-action="add-iptv">+ Ajouter IPTV (Xtream / M3U)</button></div>';
     }
 
@@ -596,72 +648,190 @@
   }
 
   function renderSettings(App) {
-    var Store = root.MonCloudiApi.Store;
+    var Api = root.MonCloudiApi;
+    var Store = Api.Store;
     var Avatars = root.MonCloudiAvatars;
     var p = Store.getProfile();
+    var pColor = Api.normalizeColorHex(p.color, '#3D50FA');
     var stats = Store.systemStats;
     var pages = [
       { id: 'general', title: tr('Général') },
       { id: 'player', title: tr('Lecteur') },
-      { id: 'subtitles', title: tr('Sous-titres') },
+      { id: 'subtitles', title: tr('Sous-titres et Audio') },
       { id: 'layout', title: tr('Disposition') },
       { id: 'updates', title: tr('Mises à jour et Sauvegarde') },
       { id: 'accounts', title: tr('Comptes et Sécurité') }
     ];
     return '<div class="settings-wrap">' +
       '<button class="settings-profile-banner" data-action="open-profiles">' +
-        Avatars.renderAvatarHtml(p.avatar, p.color, p.name, 68, 18) +
+        Avatars.renderAvatarHtml(p.avatar, pColor, p.name, 68, 18) +
         '<div style="margin-left:18px;flex:1;"><div style="font-family:var(--font-display);font-size:28px;font-weight:700;">' + esc(p.name) + '</div><div class="muted" style="font-size:14px;">Changer ou gérer les profils</div></div>' +
-        (stats ? '<span class="perf-badge">⚡ Rust natif · ' + stats.ramMb + ' Mo RAM</span>' : '') +
+        (stats ? '<span class="perf-badge">⚡ Rust natif · ' + stats.ramMb + ' Mo RAM · ' + (stats.mpvAvailable ? 'mpv intégré ✓' : 'HTML5') + '</span>' : '') +
       '</button>' +
       pages.map(function (pg) { return '<button class="settings-row" data-settings-page="' + pg.id + '"><span>' + esc(pg.title) + '</span><span>›</span></button>'; }).join('') +
-      '<p style="text-align:center;color:#CCCCCC;font-size:14px;margin-top:32px;">MonCloudi ' + Store.APP_VERSION + '  •  Windows Rust Edition (Tauri v2)</p>' +
+      '<p style="text-align:center;color:#CCCCCC;font-size:14px;margin-top:32px;">MonCloudi ' + Store.APP_VERSION + '  •  Windows Rust Edition (Tauri v2 + mpv natif)</p>' +
     '</div>';
   }
 
   function renderSettingsSub(App, page) {
-    var Store = root.MonCloudiApi.Store;
+    var Api = root.MonCloudiApi;
+    var Store = Api.Store;
     var s = Store.settings;
-    var titles = { general: tr('Général'), player: tr('Lecteur'), subtitles: tr('Sous-titres'), layout: tr('Disposition'), updates: tr('Mises à jour et Sauvegarde'), accounts: tr('Comptes et Sécurité') };
+    var sp = s.sourcePreferences || {};
+    var titles = { general: tr('Général'), player: tr('Lecteur'), subtitles: tr('Sous-titres et Audio'), layout: tr('Disposition'), updates: tr('Mises à jour et Sauvegarde'), accounts: tr('Comptes et Sécurité') };
     var content = '';
+
     if (page === 'general') {
-      content = '<div class="settings-card"><h4>Langue de l’interface (7 langues + Arabe RTL)</h4><div>' +
+      content =
+        '<div class="settings-card"><h4>Langue de l’interface (7 langues + Arabe RTL)</h4><div>' +
         Store.LANGUAGES.map(function (l) { return '<button class="pill' + (s.language === l.code ? ' active' : '') + '" data-set-key="language" data-set-val="' + l.code + '">' + esc(l.label) + '</button>'; }).join('') + '</div></div>' +
-        '<div class="settings-card"><h4>Performances moteur natif Rust</h4><p>' +
-        (Store.systemStats ? ('RAM processus Rust : ' + Store.systemStats.ramMb + ' Mo · mpv natif : ' + (Store.systemStats.mpvAvailable ? 'Détecté ✓' : 'HTML5 actif') + ' · Données : ' + esc(Store.systemStats.dataDir)) : 'Actif') +
-        '</p><button class="btn-tonal btn-sm" data-action="refresh-sys-stats">↻ Actualiser mesures</button></div>';
+        '<div class="settings-card"><h4>Performances moteur natif Rust & mpv</h4><p>' +
+        (Store.systemStats ? ('RAM processus Rust : ' + Store.systemStats.ramMb + ' Mo · Lecteur mpv intégré (--wid) : ' + (Store.systemStats.mpvAvailable ? 'Actif ✓' : 'Introuvable') + ' · Données : ' + esc(Store.systemStats.dataDir)) : 'Actif') +
+        '</p><div class="row-gap">' +
+        '<button class="btn-tonal btn-sm" data-action="refresh-sys-stats">↻ Actualiser mesures</button>' +
+        '<button class="btn-tonal btn-sm" data-action="clear-caches">🗑 Vider les caches</button>' +
+        '<button class="btn-tonal btn-sm" data-action="open-data-dir">📂 Ouvrir le dossier MonCloudi</button></div></div>';
     } else if (page === 'player') {
-      content = '<div class="settings-card"><h4>Qualité préférée</h4><div>' +
-        [{ v: '', l: 'Meilleure' }, { v: '2160', l: '4K' }, { v: '1080', l: '1080p' }, { v: '720', l: '720p' }].map(function (q) {
-          var cur = s.preferredQuality ? String(s.preferredQuality) : '';
-          return '<button class="pill' + (cur === q.v ? ' active' : '') + '" data-set-quality="' + q.v + '">' + q.l + '</button>';
+      var curQ = s.preferredQuality ? String(s.preferredQuality) : '';
+      var curMaxGb = Number(sp.maxFileSizeGb || 0);
+      var curSpeed = Number(s.playbackSpeed || 1.0);
+      var curShader = s.videoShaderPreset || 'none';
+      var curLiveBuf = Number(s.liveBuffer || 8);
+      content =
+        '<div class="settings-card"><h4>Qualité préférée</h4><div>' +
+        [{ v: '', l: 'La meilleure' }, { v: '2160', l: '4K' }, { v: '1440', l: '1440p' }, { v: '1080', l: '1080p' }, { v: '720', l: '720p' }, { v: '480', l: '480p' }].map(function (q) {
+          return '<button class="pill' + (curQ === q.v ? ' active' : '') + '" data-set-quality="' + q.v + '">' + q.l + '</button>';
         }).join('') + '</div></div>' +
-        '<div class="settings-card"><h4>Lecture & Raccourcis clavier</h4><p>Espace : Pause · F / F11 / Double-clic : Plein écran · ←/→ : ±10 s · Shift+←/→ : ±1 min · Ctrl+←/→ : ±5 min · Masquage auto des barres et du curseur après 5 s.</p><div class="row-gap">' +
+        '<div class="settings-card"><h4>Choix automatique de la source (Smart Picker)</h4><div class="row-gap" style="margin-bottom:10px;">' +
+        '<button class="btn-tonal btn-sm" data-toggle-sp="preferLocalServers">Serveurs personnels d’abord : ' + (sp.preferLocalServers !== false ? 'Oui' : 'Non') + '</button>' +
+        '<button class="btn-tonal btn-sm" data-toggle-sp="excludeCamTs">Exclure CAM / TS : ' + (sp.excludeCamTs !== false ? 'Oui' : 'Non') + '</button>' +
+        '<button class="btn-tonal btn-sm" data-toggle-sp="prefetchOnDetailsOpen">Pré-charger à l’ouverture : ' + (sp.prefetchOnDetailsOpen !== false ? 'Oui' : 'Non') + '</button></div>' +
+        '<p style="margin-bottom:6px;">Taille maximale des fichiers</p><div>' +
+        [{ v: 0, l: 'Illimitée' }, { v: 5, l: '5 Go' }, { v: 10, l: '10 Go' }, { v: 20, l: '20 Go' }, { v: 40, l: '40 Go' }].map(function (m) {
+          return '<button class="pill' + (curMaxGb === m.v ? ' active' : '') + '" data-set-sp-num="maxFileSizeGb" data-set-val="' + m.v + '">' + m.l + '</button>';
+        }).join('') + '</div></div>' +
+        '<div class="settings-card"><h4>Fonctionnalités du lecteur intégré (mpv --wid)</h4><p>Espace : Pause · F / F11 / Double-clic : Plein écran · Ctrl+P : Image dans l’image · ←/→ : ±10 s · Shift+←/→ : ±1 min · Ctrl+←/→ : ±5 min · Z/X : Décalage sous-titres · A : Format · N : Épisode suivant.</p><div class="row-gap" style="row-gap:8px;">' +
+        '<button class="btn-tonal btn-sm" data-toggle-key="playerInWindow">Intégré dans la fenêtre : ' + (s.playerInWindow !== false ? 'Oui' : 'Non') + '</button>' +
         '<button class="btn-tonal btn-sm" data-toggle-key="autoPlayBestSource">Meilleure source auto : ' + (s.autoPlayBestSource !== false ? 'Oui' : 'Non') + '</button>' +
         '<button class="btn-tonal btn-sm" data-toggle-key="autoPlayNextEpisode">Épisode suivant auto : ' + (s.autoPlayNextEpisode !== false ? 'Oui' : 'Non') + '</button>' +
-        '<button class="btn-tonal btn-sm" data-toggle-key="resumePlayback">Reprendre la lecture : ' + (s.resumePlayback !== false ? 'Oui' : 'Non') + '</button></div></div>';
+        '<button class="btn-tonal btn-sm" data-toggle-key="resumePlayback">Reprendre la lecture : ' + (s.resumePlayback !== false ? 'Oui' : 'Non') + '</button>' +
+        '<button class="btn-tonal btn-sm" data-toggle-key="fullscreen">Plein écran au lancement : ' + (s.fullscreen ? 'Oui' : 'Non') + '</button>' +
+        '<button class="btn-tonal btn-sm" data-toggle-key="skipIntroButton">Bouton Passer l’intro : ' + (s.skipIntroButton !== false ? 'Oui' : 'Non') + '</button>' +
+        '<button class="btn-tonal btn-sm" data-toggle-key="autoSkipIntro">Passer l’intro auto : ' + (s.autoSkipIntro ? 'Oui' : 'Non') + '</button>' +
+        '<button class="btn-tonal btn-sm" data-toggle-key="skip85Button">Bouton +85 s : ' + (s.skip85Button ? 'Oui' : 'Non') + '</button>' +
+        '<button class="btn-tonal btn-sm" data-toggle-key="nightAudioMode">Mode nuit audio : ' + (s.nightAudioMode ? 'Oui' : 'Non') + '</button>' +
+        '<button class="btn-tonal btn-sm" data-toggle-key="autoFrameRate">AFR (fréquence auto) : ' + (s.autoFrameRate ? 'Oui' : 'Non') + '</button>' +
+        '<button class="btn-tonal btn-sm" data-toggle-key="statsForNerds">Stats for nerds : ' + (s.statsForNerds ? 'Oui' : 'Non') + '</button></div></div>' +
+        '<div class="settings-card"><h4>Vitesse par défaut & Shaders GPU (mpv)</h4><div style="margin-bottom:10px;">' +
+        [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0].map(function (v) {
+          return '<button class="pill' + (Math.abs(curSpeed - v) < 0.02 ? ' active' : '') + '" data-set-float="playbackSpeed" data-set-val="' + v + '">' + v + '×</button>';
+        }).join('') + '</div><p style="margin-bottom:6px;">Upscaling & Shaders GPU</p><div>' +
+        Store.SHADER_PRESETS.map(function (p) {
+          return '<button class="pill' + (curShader === p.id ? ' active' : '') + '" data-set-key="videoShaderPreset" data-set-val="' + p.id + '">' + esc(p.label) + '</button>';
+        }).join('') + '</div></div>' +
+        '<div class="settings-card"><h4>Tampon TV en direct (IPTV)</h4><div>' +
+        [{ v: 3, l: 'Rapide (3 s)' }, { v: 8, l: 'Équilibré (8 s)' }, { v: 20, l: 'Stabilité max (20 s)' }].map(function (b) {
+          return '<button class="pill' + (curLiveBuf === b.v ? ' active' : '') + '" data-set-num="liveBuffer" data-set-val="' + b.v + '">' + b.l + '</button>';
+        }).join('') + '</div></div>';
     } else if (page === 'subtitles') {
-      content = '<div class="settings-card"><h4>Taille des sous-titres</h4><div>' +
-        [40, 50, 55, 65, 75].map(function (sz) { return '<button class="pill' + ((s.subtitleSize || 55) === sz ? ' active' : '') + '" data-set-num="subtitleSize" data-set-val="' + sz + '">' + sz + '</button>'; }).join('') + '</div></div>';
+      var subColor = Api.normalizeColorHex(s.subtitleColor, '#FFFFFF');
+      var subOutlineColor = Api.normalizeColorHex(s.subtitleOutlineColor, '#000000');
+      var subSize = Number(s.subtitleSize || 55);
+      var subOutlineSize = s.subtitleOutlineSize != null ? Number(s.subtitleOutlineSize) : 3.0;
+      var subBg = s.subtitleBackground != null ? Number(s.subtitleBackground) : 0;
+      var subPos = s.subtitlePosition != null ? Number(s.subtitlePosition) : 100;
+      var subDelay = Number(s.subtitleDelay || 0.0);
+      var prevPx = Math.round(subSize * 0.36);
+      var prevBottom = Math.round(4 + (100 - subPos) * 0.85);
+      var strokeShadow = subOutlineSize > 0
+        ? ('0 0 ' + Math.round(subOutlineSize * 2) + 'px ' + subOutlineColor + ', 1px 1px 0 ' + subOutlineColor + ', -1px -1px 0 ' + subOutlineColor + ', 1px -1px 0 ' + subOutlineColor + ', -1px 1px 0 ' + subOutlineColor)
+        : 'none';
+
+      content =
+        '<div class="settings-card"><h4>Aperçu et apparence des sous-titres (appliqué en direct dans mpv)</h4>' +
+          '<div class="sub-preview-box"><div class="sub-preview-line" style="bottom:' + prevBottom + '%;">' +
+            '<span class="sub-preview-span" style="font-size:' + prevPx + 'px;color:' + subColor + ';font-weight:' + (s.subtitleBold ? '700' : '500') + ';background:rgba(0,0,0,' + (subBg / 100) + ');text-shadow:' + strokeShadow + ';">Voici à quoi ressembleront les sous-titres.</span>' +
+          '</div></div>' +
+          '<p style="margin-bottom:6px;">Taille</p><div style="margin-bottom:10px;">' +
+          [{ v: 42, l: 'Petite (42)' }, { v: 55, l: 'Normale (55)' }, { v: 68, l: 'Grande (68)' }, { v: 82, l: 'Très grande (82)' }].map(function (sz) {
+            return '<button class="pill' + (subSize === sz.v ? ' active' : '') + '" data-set-num="subtitleSize" data-set-val="' + sz.v + '">' + sz.l + '</button>';
+          }).join('') + '</div>' +
+          '<p style="margin-bottom:6px;">Couleur du texte & Gras</p><div class="swatches" style="align-items:center;margin-bottom:10px;">' +
+          Store.SUB_TEXT_COLORS.map(function (c) {
+            var act = subColor.toLowerCase() === c.hex.toLowerCase();
+            return '<div class="swatch-wrap"><button class="swatch' + (act ? ' active' : '') + '" style="width:36px;height:36px;background:' + c.hex + ';color:#111;" data-set-key="subtitleColor" data-set-val="' + c.hex + '">' + (act ? '✓' : '') + '</button><span class="swatch-label">' + c.label + '</span></div>';
+          }).join('') +
+          '<button class="btn-tonal btn-sm" style="margin-left:12px;" data-toggle-key="subtitleBold">Gras : ' + (s.subtitleBold ? 'Oui' : 'Non') + '</button></div>' +
+          '<p style="margin-bottom:6px;">Contour</p><div style="margin-bottom:8px;">' +
+          [{ v: 0, l: 'Aucun' }, { v: 1.5, l: 'Fin' }, { v: 3, l: 'Normal' }, { v: 5, l: 'Épais' }].map(function (o) {
+            return '<button class="pill' + (Math.abs(subOutlineSize - o.v) < 0.1 ? ' active' : '') + '" data-set-float="subtitleOutlineSize" data-set-val="' + o.v + '">' + o.l + '</button>';
+          }).join('') + '</div>' +
+          '<div class="swatches" style="margin-bottom:10px;">' +
+          Store.SUB_OUTLINE_COLORS.map(function (c) {
+            var act = subOutlineColor.toLowerCase() === c.hex.toLowerCase();
+            return '<div class="swatch-wrap"><button class="swatch' + (act ? ' active' : '') + '" style="width:32px;height:32px;background:' + c.hex + ';" data-set-key="subtitleOutlineColor" data-set-val="' + c.hex + '">' + (act ? '✓' : '') + '</button><span class="swatch-label">' + c.label + '</span></div>';
+          }).join('') + '</div>' +
+          '<p style="margin-bottom:6px;">Fond</p><div style="margin-bottom:10px;">' +
+          [{ v: 0, l: 'Aucun' }, { v: 40, l: 'Léger (40 %)' }, { v: 75, l: 'Sombre (75 %)' }, { v: 100, l: 'Opaque (100 %)' }].map(function (b) {
+            return '<button class="pill' + (subBg === b.v ? ' active' : '') + '" data-set-num="subtitleBackground" data-set-val="' + b.v + '">' + b.l + '</button>';
+          }).join('') + '</div>' +
+          '<p style="margin-bottom:6px;">Position</p><div style="margin-bottom:10px;">' +
+          [{ v: 100, l: 'En bas' }, { v: 94, l: 'Un peu plus haut' }, { v: 86, l: 'Plus haut' }].map(function (p) {
+            return '<button class="pill' + (subPos === p.v ? ' active' : '') + '" data-set-num="subtitlePosition" data-set-val="' + p.v + '">' + p.l + '</button>';
+          }).join('') + '</div>' +
+          '<p style="margin-bottom:6px;">Décalage par défaut</p><div class="row-gap" style="margin-bottom:12px;">' +
+          '<button class="btn-tonal btn-sm" data-sub-delay-step="-0.1">−0,1 s</button>' +
+          '<strong style="min-width:68px;text-align:center;">' + (subDelay >= 0 ? '+' : '') + subDelay.toFixed(1).replace('.', ',') + ' s</strong>' +
+          '<button class="btn-tonal btn-sm" data-sub-delay-step="0.1">+0,1 s</button>' +
+          '<button class="btn-glass btn-sm" data-action="reset-sub-style">Réinitialiser le style</button></div>' +
+        '</div>' +
+        '<div class="settings-card"><h4>Langues préférées & Sous-titres en ligne</h4>' +
+          '<div class="row-gap" style="margin-bottom:12px;"><button class="btn-tonal btn-sm" data-toggle-key="onlineSubtitles">Sous-titres en ligne (OpenSubtitles / Wyzie / SubDL) : ' + (s.onlineSubtitles !== false ? 'Oui' : 'Non') + '</button></div>' +
+          '<div style="display:flex;gap:12px;flex-wrap:wrap;">' +
+            '<div style="flex:1;min-width:220px;"><p style="margin-bottom:4px;">Langues audio préférées (ex. fr,en)</p><input id="set-alang" class="tv-input" style="width:100%;" value="' + esc(s.audioLanguages || 'fr,fre,fra,french') + '"/></div>' +
+            '<div style="flex:1;min-width:220px;"><p style="margin-bottom:4px;">Langues des sous-titres (ex. fr,en)</p><input id="set-slang" class="tv-input" style="width:100%;" value="' + esc(s.subtitleLanguages || 'fr,fre,fra,french') + '"/></div>' +
+          '</div>' +
+          '<div style="margin-top:10px;"><button class="btn-primary btn-sm" data-action="save-audio-sub-langs">Enregistrer les langues</button></div>' +
+        '</div>';
     } else if (page === 'layout') {
-      content = '<div class="settings-card"><h4>Thème de fond (6 thèmes)</h4><div>' +
+      var curPrimaryHex = Api.normalizeColorHex(s.primaryColor, '#3D50FA').toLowerCase();
+      var curPosterSize = s.posterSize != null ? Number(s.posterSize) : 1;
+      content =
+        '<div class="settings-card"><h4>Thème de fond (6 thèmes)</h4><div>' +
         Store.THEMES.map(function (t) { return '<button class="pill' + (s.theme === t.id ? ' active' : '') + '" data-set-key="theme" data-set-val="' + t.id + '">' + esc(t.label) + '</button>'; }).join('') + '</div></div>' +
         '<div class="settings-card"><h4>Couleur d’accentuation (10 couleurs)</h4><div class="swatches">' +
         Store.PRIMARY_CHOICES.map(function (c) {
-          var act = (s.primaryColor || '#3D50FA').toLowerCase() === c.hex.toLowerCase();
+          var act = curPrimaryHex === c.hex.toLowerCase();
           return '<div class="swatch-wrap"><button class="swatch' + (act ? ' active' : '') + '" style="background:' + c.hex + ';" data-set-key="primaryColor" data-set-val="' + c.hex + '">' + (act ? '✓' : '') + '</button><span class="swatch-label">' + esc(c.label) + '</span></div>';
         }).join('') + '</div></div>' +
-        '<div class="settings-card"><h4>Affichage</h4><div class="row-gap">' +
+        '<div class="settings-card"><h4>Taille des affiches</h4><div>' +
+        [{ v: 0, l: 'Petite' }, { v: 1, l: 'Normale' }, { v: 2, l: 'Grande' }].map(function (ps) {
+          return '<button class="pill' + (curPosterSize === ps.v ? ' active' : '') + '" data-set-num="posterSize" data-set-val="' + ps.v + '">' + ps.l + '</button>';
+        }).join('') + '</div></div>' +
+        '<div class="settings-card"><h4>Affichage</h4><div class="row-gap" style="row-gap:8px;">' +
         '<button class="btn-tonal btn-sm" data-toggle-key="showHero">Bannière Hero : ' + (s.showHero !== false ? 'Oui' : 'Non') + '</button>' +
+        '<button class="btn-tonal btn-sm" data-toggle-key="ambientGlow">Ambient Glow : ' + (s.ambientGlow !== false ? 'Oui' : 'Non') + '</button>' +
         '<button class="btn-tonal btn-sm" data-toggle-key="showSourceSwitcher">Barre de sources : ' + (s.showSourceSwitcher ? 'Oui' : 'Non') + '</button>' +
         '<button class="btn-tonal btn-sm" data-toggle-key="showCast">Distribution : ' + (s.showCast !== false ? 'Oui' : 'Non') + '</button>' +
-        '<button class="btn-tonal btn-sm" data-toggle-key="showClock">Horloge : ' + (s.showClock ? 'Oui' : 'Non') + '</button></div></div>';
+        '<button class="btn-tonal btn-sm" data-toggle-key="showScoreBadge">Notes sur affiches : ' + (s.showScoreBadge !== false ? 'Oui' : 'Non') + '</button>' +
+        '<button class="btn-tonal btn-sm" data-toggle-key="showQualityBadge">Badge qualité : ' + (s.showQualityBadge !== false ? 'Oui' : 'Non') + '</button>' +
+        '<button class="btn-tonal btn-sm" data-toggle-key="randomButton">Bouton aléatoire : ' + (s.randomButton ? 'Oui' : 'Non') + '</button>' +
+        '<button class="btn-tonal btn-sm" data-toggle-key="showClock">Horloge : ' + (s.showClock ? 'Oui' : 'Non') + '</button>' +
+        '<button class="btn-tonal btn-sm" data-toggle-key="searchHistoryEnabled">Historique recherche : ' + (s.searchHistoryEnabled !== false ? 'Oui' : 'Non') + '</button></div></div>';
     } else if (page === 'updates') {
-      content = '<div class="settings-card"><h4>Mise à jour MonCloudi (v' + Store.APP_VERSION + ')</h4><button class="btn-primary btn-sm" data-action="check-updates">Vérifier les mises à jour</button></div>' +
-        '<div class="settings-card"><h4>Sauvegarde JSON</h4><div class="row-gap"><button class="btn-tonal btn-sm" data-action="export-backup">Exporter JSON</button><button class="btn-tonal btn-sm" data-action="import-backup">Importer JSON</button></div></div>';
+      content =
+        '<div class="settings-card"><h4>Mise à jour MonCloudi (v' + Store.APP_VERSION + ')</h4><div class="row-gap">' +
+        '<button class="btn-primary btn-sm" data-action="check-updates">Vérifier les mises à jour</button>' +
+        '<button class="btn-tonal btn-sm" data-action="view-logs">📋 Afficher les journaux</button></div></div>' +
+        '<div class="settings-card"><h4>Sauvegarde JSON</h4><div class="row-gap">' +
+        '<button class="btn-tonal btn-sm" data-action="export-backup">Exporter JSON</button>' +
+        '<button class="btn-tonal btn-sm" data-action="import-backup">Importer JSON</button>' +
+        '<button class="btn-tonal btn-sm" data-action="open-data-dir">📂 Dossier des données</button></div></div>';
     } else if (page === 'accounts') {
-      content = '<div class="settings-card"><h4>Profils utilisateurs (' + (s.profiles || []).length + ')</h4><div class="row-gap">' +
+      content =
+        '<div class="settings-card"><h4>Profils utilisateurs (' + (s.profiles || []).length + ')</h4><div class="row-gap">' +
         '<button class="btn-primary btn-sm" data-action="open-profiles">Ouvrir « Qui regarde ? »</button>' +
+        '<button class="btn-tonal btn-sm" data-action="new-profile">+ Nouveau profil</button>' +
         '<button class="btn-tonal btn-sm" data-toggle-key="askProfileAtStartup">Demander au démarrage : ' + (s.askProfileAtStartup ? 'Oui' : 'Non') + '</button></div></div>' +
         '<div class="settings-card"><h4>Clé API TMDB (optionnelle)</h4><p>Les portraits d’acteurs et recommandations fonctionnent déjà sans clé. Clé TMDB optionnelle pour enrichissement supplémentaire.</p>' +
         '<button class="btn-tonal btn-sm" data-action="edit-tmdb">' + (s.tmdbApiKey ? 'Clé configurée (Modifier)' : 'Ajouter une clé TMDB') + '</button></div>';

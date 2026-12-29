@@ -6,21 +6,23 @@ pub mod enrichment;
 pub mod iptv;
 pub mod media_servers;
 pub mod mpv_player;
+pub mod shaders;
 pub mod storage;
 pub mod stremio;
+pub mod subtitles;
 
 use reqwest::Client;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri::{Manager, State};
+use tauri::{AppHandle, Manager, State, WebviewWindow};
 
 use crate::cs3_bridge::Cs3Bridge;
 use crate::enrichment::EnrichmentEngine;
 use crate::iptv::IptvEngine;
 use crate::media_servers::MediaServerEngine;
-use crate::mpv_player::MpvController;
+use crate::mpv_player::{MpvController, MpvLaunchRequest};
 use crate::storage::{IptvAccount, MediaServerAccount, Storage, StremioAccount, StremioAddonEntry};
 use crate::stremio::{StremioCatalog, StremioEngine};
 
@@ -41,7 +43,10 @@ async fn get_settings(state: State<'_, AppState>) -> Result<Value, String> {
 
 #[tauri::command]
 async fn update_settings(state: State<'_, AppState>, patch: Value) -> Result<Value, String> {
-    state.storage.save_settings(patch, true).await
+    let saved = state.storage.save_settings(patch, true).await?;
+    // Live-apply subtitle style changes if mpv is active
+    let _ = state.mpv.apply_subtitle_style(&saved).await;
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -69,10 +74,57 @@ async fn get_system_stats(state: State<'_, AppState>) -> Result<Value, String> {
     let mut stats = state.storage.system_stats();
     let cs3_status = state.cs3.status().await;
     if let Some(obj) = stats.as_object_mut() {
-        obj.insert("mpvAvailable".into(), Value::Bool(MpvController::find_mpv_executable().is_some()));
+        let mpv_path = MpvController::find_mpv_executable();
+        obj.insert("mpvAvailable".into(), Value::Bool(mpv_path.is_some()));
+        obj.insert(
+            "mpvPath".into(),
+            Value::String(mpv_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default()),
+        );
         obj.insert("cs3".into(), cs3_status);
     }
     Ok(stats)
+}
+
+#[tauri::command]
+async fn clear_caches(state: State<'_, AppState>) -> Result<(), String> {
+    state.iptv.clear_cache().await;
+    state.stremio.meta_cache.write().await.clear();
+    let sub_cache = storage::app_data_dir().join("cache").join("subtitles");
+    let _ = std::fs::remove_dir_all(&sub_cache);
+    Ok(())
+}
+
+#[tauri::command]
+async fn read_logs() -> Result<String, String> {
+    let root = storage::app_data_dir();
+    let mut sections = Vec::new();
+    for (label, path) in [
+        ("crash.log", root.join("crash.log")),
+        ("logs/player.log", root.join("logs").join("player.log")),
+    ] {
+        if let Ok(content) = std::fs::read_to_string(&path) {
+            let tail: Vec<&str> = content.lines().rev().take(200).collect::<Vec<_>>().into_iter().rev().collect();
+            if !tail.is_empty() {
+                sections.push(format!("=== {label} ===\n{}", tail.join("\n")));
+            }
+        }
+    }
+    if sections.is_empty() {
+        Ok("Journal vide (aucune erreur enregistrée).".to_string())
+    } else {
+        Ok(sections.join("\n\n"))
+    }
+}
+
+#[tauri::command]
+async fn open_data_dir() -> Result<(), String> {
+    let dir = storage::app_data_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -331,17 +383,111 @@ async fn cs3_streams(state: State<'_, AppState>, provider: String, data: String)
     state.cs3.get_json(&format!("/api/bridge/streams?provider={}&data={}", urlencoding::encode(&provider), urlencoding::encode(&data))).await
 }
 
+// =========================================================================
+// Embedded Native mpv Player Commands (Full 1:1 Parity with EmbeddedPlayer.kt)
+// =========================================================================
+
 #[tauri::command]
 async fn mpv_launch(
+    app: AppHandle,
+    win: WebviewWindow,
+    state: State<'_, AppState>,
+    req: MpvLaunchRequest,
+) -> Result<Value, String> {
+    let settings = state.storage.get_settings().await;
+    state.mpv.launch(&app, &win, req, &settings).await
+}
+
+#[tauri::command]
+async fn mpv_set_bounds(
+    win: WebviewWindow,
+    state: State<'_, AppState>,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    visible: bool,
+) -> Result<(), String> {
+    state.mpv.set_bounds(&win, x, y, w, h, visible).await
+}
+
+#[tauri::command]
+async fn mpv_set_cursor_hidden(state: State<'_, AppState>, hidden: bool) -> Result<(), String> {
+    state.mpv.set_cursor_hidden(hidden);
+    Ok(())
+}
+
+#[tauri::command]
+async fn mpv_switch_source(
     state: State<'_, AppState>,
     url: String,
-    title: String,
     headers: HashMap<String, String>,
-    subtitles: Vec<String>,
     resume_sec: f64,
-    fullscreen: bool,
 ) -> Result<Value, String> {
-    state.mpv.launch(&url, &title, &headers, &subtitles, resume_sec, fullscreen).await
+    state.mpv.switch_source(&url, &headers, resume_sec).await
+}
+
+#[tauri::command]
+async fn mpv_select_audio(state: State<'_, AppState>, track_id: i64) -> Result<(), String> {
+    state.mpv.select_audio(track_id).await
+}
+
+#[tauri::command]
+async fn mpv_select_subtitle(state: State<'_, AppState>, track_id: Option<i64>) -> Result<(), String> {
+    state.mpv.select_subtitle(track_id).await
+}
+
+#[tauri::command]
+async fn mpv_load_local_subtitle(state: State<'_, AppState>) -> Result<Value, String> {
+    let picked = tokio::task::spawn_blocking(subtitles::pick_local_subtitle_file)
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Some(path) = picked {
+        state.mpv.add_local_subtitle(&path).await?;
+        Ok(json!({ "loaded": true, "path": path }))
+    } else {
+        Ok(json!({ "loaded": false }))
+    }
+}
+
+#[tauri::command]
+async fn mpv_fetch_online_subtitles(state: State<'_, AppState>) -> Result<Value, String> {
+    let settings = state.storage.get_settings().await;
+    let count = state.mpv.load_online_subtitles(&settings, true).await?;
+    Ok(json!({ "count": count }))
+}
+
+#[tauri::command]
+async fn mpv_set_aspect(state: State<'_, AppState>, mode: String) -> Result<(), String> {
+    state.mpv.set_aspect(&mode).await
+}
+
+#[tauri::command]
+async fn mpv_set_night_mode(state: State<'_, AppState>, enabled: bool) -> Result<(), String> {
+    let _ = state.storage.save_settings(json!({ "nightAudioMode": enabled }), true).await;
+    state.mpv.set_night_mode(enabled).await
+}
+
+#[tauri::command]
+async fn mpv_set_afr(state: State<'_, AppState>, enabled: bool) -> Result<(), String> {
+    let _ = state.storage.save_settings(json!({ "autoFrameRate": enabled }), true).await;
+    state.mpv.set_afr(enabled).await
+}
+
+#[tauri::command]
+async fn mpv_set_shader(state: State<'_, AppState>, preset_id: String) -> Result<(), String> {
+    let _ = state.storage.save_settings(json!({ "videoShaderPreset": preset_id }), true).await;
+    state.mpv.set_shader_preset(&preset_id).await
+}
+
+#[tauri::command]
+async fn mpv_set_fullscreen(win: WebviewWindow, state: State<'_, AppState>, on: bool) -> Result<bool, String> {
+    state.mpv.set_fullscreen(&win, on).await
+}
+
+#[tauri::command]
+async fn mpv_set_pip(win: WebviewWindow, state: State<'_, AppState>, on: bool) -> Result<bool, String> {
+    state.mpv.set_pip(&win, on).await
 }
 
 #[tauri::command]
@@ -355,9 +501,19 @@ async fn mpv_status(state: State<'_, AppState>) -> Result<Value, String> {
 }
 
 #[tauri::command]
-async fn mpv_stop(state: State<'_, AppState>) -> Result<(), String> {
-    state.mpv.stop().await;
+async fn mpv_stop(win: WebviewWindow, state: State<'_, AppState>) -> Result<(), String> {
+    state.mpv.stop_with_window(&win).await;
     Ok(())
+}
+
+#[tauri::command]
+async fn fetch_skip_segments(
+    state: State<'_, AppState>,
+    title: String,
+    season: Option<i32>,
+    episode: Option<i32>,
+) -> Result<Vec<Value>, String> {
+    Ok(shaders::fetch_aniskip_segments(&state.stremio.http, &title, season, episode).await)
 }
 
 #[tauri::command]
@@ -425,7 +581,7 @@ pub fn run() {
     let enrichment = EnrichmentEngine::new(http.clone());
     let iptv = IptvEngine::new(http.clone());
     let media_servers = MediaServerEngine::new(http.clone());
-    let mpv = MpvController::new();
+    let mpv = MpvController::new(http.clone());
     let cs3 = Cs3Bridge::new(http, storage.clone());
 
     let app_state = AppState {
@@ -441,8 +597,8 @@ pub fn run() {
     tauri::Builder::default()
         .manage(app_state)
         .setup(move |app| {
+            mpv.register_app(app.handle().clone());
             companion::spawn_if_enabled(storage.clone());
-            // Cleanly stop child processes on window close
             if let Some(win) = app.get_webview_window("main") {
                 let mpv_c = mpv.clone();
                 let cs3_c = cs3.clone();
@@ -467,6 +623,9 @@ pub fn run() {
             export_backup,
             import_backup,
             get_system_stats,
+            clear_caches,
+            read_logs,
+            open_data_dir,
             stremio_sync_from_store,
             stremio_load_home,
             stremio_load_catalog_page,
@@ -496,9 +655,23 @@ pub fn run() {
             cs3_details,
             cs3_streams,
             mpv_launch,
+            mpv_set_bounds,
+            mpv_set_cursor_hidden,
+            mpv_switch_source,
+            mpv_select_audio,
+            mpv_select_subtitle,
+            mpv_load_local_subtitle,
+            mpv_fetch_online_subtitles,
+            mpv_set_aspect,
+            mpv_set_night_mode,
+            mpv_set_afr,
+            mpv_set_shader,
+            mpv_set_fullscreen,
+            mpv_set_pip,
             mpv_command,
             mpv_status,
             mpv_stop,
+            fetch_skip_segments,
             check_github_update
         ])
         .run(tauri::generate_context!())

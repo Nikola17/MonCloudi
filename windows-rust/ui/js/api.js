@@ -14,16 +14,30 @@
   ];
 
   var PRIMARY_CHOICES = [
-    { hex: '#3D50FA', label: 'Normal' },
-    { hex: '#7B61FF', label: 'Violet' },
-    { hex: '#E91E63', label: 'Rose' },
-    { hex: '#F44336', label: 'Rouge' },
-    { hex: '#FF9800', label: 'Orange' },
-    { hex: '#FFC107', label: 'Jaune' },
-    { hex: '#4CAF50', label: 'Vert' },
-    { hex: '#00BCD4', label: 'Cyan' },
-    { hex: '#2196F3', label: 'Bleu' },
-    { hex: '#9E9E9E', label: 'Gris' }
+    { hex: '#3D50FA', argb: 0xFF3D50FA, label: 'Normal' },
+    { hex: '#7B61FF', argb: 0xFF7B61FF, label: 'Violet' },
+    { hex: '#E91E63', argb: 0xFFE91E63, label: 'Rose' },
+    { hex: '#F44336', argb: 0xFFF44336, label: 'Rouge' },
+    { hex: '#FF9800', argb: 0xFFFF9800, label: 'Orange' },
+    { hex: '#FFC107', argb: 0xFFFFC107, label: 'Jaune' },
+    { hex: '#4CAF50', argb: 0xFF4CAF50, label: 'Vert' },
+    { hex: '#00BCD4', argb: 0xFF00BCD4, label: 'Cyan' },
+    { hex: '#2196F3', argb: 0xFF2196F3, label: 'Bleu' },
+    { hex: '#9E9E9E', argb: 0xFF9E9E9E, label: 'Gris' }
+  ];
+
+  var SUB_TEXT_COLORS = [
+    { hex: '#FFFFFF', label: 'Blanc' },
+    { hex: '#FFEB3B', label: 'Jaune' },
+    { hex: '#00E5FF', label: 'Cyan' },
+    { hex: '#76FF03', label: 'Vert' },
+    { hex: '#FF80AB', label: 'Rose' }
+  ];
+
+  var SUB_OUTLINE_COLORS = [
+    { hex: '#000000', label: 'Noir' },
+    { hex: '#424242', label: 'Gris' },
+    { hex: '#0D47A1', label: 'Bleu' }
   ];
 
   var LANGUAGES = [
@@ -44,11 +58,27 @@
     { id: 'DROPPED', label: 'Abandonné' }
   ];
 
+  var SHADER_PRESETS = [
+    { id: 'none', label: 'Aucun (original)', shortLabel: 'Aucun', desc: 'Rendu vidéo natif sans filtre GPU' },
+    { id: 'cas-sharp', label: 'Netteté Cinéma (CAS)', shortLabel: 'CAS', desc: 'Accentuation adaptative des détails fins' },
+    { id: 'anime4k-fast', label: 'Anime4K · Rapide', shortLabel: 'Anime4K Rapide', desc: 'Contours nets et restauration douce pour animés' },
+    { id: 'anime4k-hq', label: 'Anime4K · Haute Qualité', shortLabel: 'Anime4K HQ', desc: 'Restauration renforcée + contraste animé' }
+  ];
+
   function invoke(cmd, args) {
     if (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke) {
       return window.__TAURI__.core.invoke(cmd, args || {});
     }
     return Promise.reject(new Error('Tauri IPC indisponible pour ' + cmd));
+  }
+
+  function listen(eventName, handler) {
+    try {
+      if (window.__TAURI__ && window.__TAURI__.event && window.__TAURI__.event.listen) {
+        return window.__TAURI__.event.listen(eventName, handler);
+      }
+    } catch (e) {}
+    return Promise.resolve(function () {});
   }
 
   function currentWindow() {
@@ -60,10 +90,32 @@
     return null;
   }
 
-  function hexToRgba(hex, alpha) {
-    var clean = String(hex || '#3D50FA').replace('#', '');
+  /**
+   * Normalizes colors saved either as Kotlin ARGB Long (`4282208506` = 0xFF3D50FA)
+   * or as CSS hex strings (`"#3D50FA"` / `"#FF3D50FA"`). Prevents TypeError crashes!
+   */
+  function normalizeColorHex(val, fallback) {
+    var fb = fallback || '#3D50FA';
+    if (val == null) return fb;
+    if (typeof val === 'number' && isFinite(val)) {
+      var rgb = (Math.floor(val) >>> 0) & 0xFFFFFF;
+      return '#' + rgb.toString(16).toUpperCase().padStart(6, '0');
+    }
+    var s = String(val).trim();
+    if (/^\d+$/.test(s)) {
+      var num = (Number(s) >>> 0) & 0xFFFFFF;
+      return '#' + num.toString(16).toUpperCase().padStart(6, '0');
+    }
+    var clean = s.replace(/^#/, '');
+    if (clean.length === 8) clean = clean.slice(2);
     if (clean.length === 3) clean = clean[0] + clean[0] + clean[1] + clean[1] + clean[2] + clean[2];
-    var num = parseInt(clean, 16);
+    if (/^[0-9a-fA-F]{6}$/.test(clean)) return '#' + clean.toUpperCase();
+    return fb;
+  }
+
+  function hexToRgba(val, alpha) {
+    var hex = normalizeColorHex(val, '#3D50FA').replace('#', '');
+    var num = parseInt(hex, 16);
     if (isNaN(num)) num = 0x3D50FA;
     return 'rgba(' + ((num >> 16) & 255) + ',' + ((num >> 8) & 255) + ',' + (num & 255) + ',' + alpha + ')';
   }
@@ -76,8 +128,11 @@
     APP_VERSION: APP_VERSION,
     THEMES: THEMES,
     PRIMARY_CHOICES: PRIMARY_CHOICES,
+    SUB_TEXT_COLORS: SUB_TEXT_COLORS,
+    SUB_OUTLINE_COLORS: SUB_OUTLINE_COLORS,
     LANGUAGES: LANGUAGES,
     WATCH_STATUSES: WATCH_STATUSES,
+    SHADER_PRESETS: SHADER_PRESETS,
     settings: { profiles: [{ id: 'default', name: 'Défaut', color: '#3D50FA', avatar: 'classic_smile' }], currentProfile: 'default', theme: 'black', primaryColor: '#3D50FA', language: 'fr' },
     library: { favorites: [], history: [], watched: {}, progress: {}, statuses: {}, collections: [], playQueue: [], channelFavorites: [], searchHistory: [], watchSecondsTotal: 0, dailyWatchSeconds: {} },
     systemStats: null,
@@ -122,6 +177,7 @@
       if (!Array.isArray(this.library.playQueue)) this.library.playQueue = [];
       if (!Array.isArray(this.library.channelFavorites)) this.library.channelFavorites = [];
       if (!Array.isArray(this.library.searchHistory)) this.library.searchHistory = [];
+      if (!this.library.dailyWatchSeconds || typeof this.library.dailyWatchSeconds !== 'object') this.library.dailyWatchSeconds = {};
     },
 
     saveLibrary: function (immediate) {
@@ -144,6 +200,14 @@
       await this.loadLibrary(profileId);
     },
 
+    saveProfile: async function (profile) {
+      var list = (this.settings.profiles || []).slice();
+      var idx = list.findIndex(function (p) { return p.id === profile.id; });
+      if (idx >= 0) list[idx] = Object.assign({}, list[idx], profile);
+      else list.push(profile);
+      await this.updateSettings({ profiles: list });
+    },
+
     deleteProfile: async function (profileId) {
       if (profileId === 'default' || profileId === this.settings.currentProfile) return;
       var next = (this.settings.profiles || []).filter(function (p) { return p.id !== profileId; });
@@ -158,7 +222,7 @@
 
     applyTheme: function () {
       var t = THEMES.find(function (x) { return x.id === Store.settings.theme; }) || THEMES[0];
-      var primary = this.settings.primaryColor || '#3D50FA';
+      var primary = normalizeColorHex(this.settings.primaryColor, '#3D50FA');
       var st = document.documentElement.style;
       st.setProperty('--bg', t.bg);
       st.setProperty('--sidebar', t.sidebar);
@@ -167,6 +231,13 @@
       st.setProperty('--primary', primary);
       st.setProperty('--primary-soft', hexToRgba(primary, 0.22));
       st.setProperty('--primary-glow', hexToRgba(primary, 0.42));
+
+      var pSize = Number(this.settings.posterSize);
+      var pw = pSize === 0 ? 140 : (pSize === 2 ? 196 : 165);
+      var ph = Math.round(pw * 1.5);
+      st.setProperty('--poster-w', pw + 'px');
+      st.setProperty('--poster-h', ph + 'px');
+
       document.body.setAttribute('data-theme', t.id);
 
       var langSpec = LANGUAGES.find(function (l) { return l.code === Store.settings.language; }) || LANGUAGES[0];
@@ -227,6 +298,18 @@
       return col;
     },
 
+    deleteCollection: function (colId) {
+      this.library.collections = (this.library.collections || []).filter(function (c) { return c.id !== colId; });
+      this.saveLibrary(true);
+    },
+
+    isInCollection: function (colId, item) {
+      var col = (this.library.collections || []).find(function (c) { return c.id === colId; });
+      if (!col) return false;
+      var k = itemKey(item.apiName, item.url);
+      return (col.items || []).some(function (x) { return itemKey(x.apiName, x.url) === k; });
+    },
+
     toggleInCollection: function (colId, item) {
       var col = (this.library.collections || []).find(function (c) { return c.id === colId; });
       if (!col) return false;
@@ -255,6 +338,28 @@
       var k = itemKey(apiName, dataKey);
       if (Array.isArray(w)) return w.indexOf(k) >= 0;
       return !!(w && w[k]);
+    },
+
+    toggleWatched: function (apiName, dataKey) {
+      var k = itemKey(apiName, dataKey);
+      var cur = this.isWatched(apiName, dataKey);
+      if (Array.isArray(this.library.watched)) {
+        if (cur) this.library.watched = this.library.watched.filter(function (x) { return x !== k; });
+        else this.library.watched.push(k);
+      } else {
+        if (cur) delete this.library.watched[k];
+        else this.library.watched[k] = true;
+      }
+      this.saveLibrary(true);
+      return !cur;
+    },
+
+    removeFromHistory: function (apiName, url) {
+      var k = itemKey(apiName, url);
+      this.library.history = (this.library.history || []).filter(function (h) {
+        return !(h && h.item && itemKey(h.item.apiName, h.item.url) === k);
+      });
+      this.saveLibrary(true);
     },
 
     recordProgress: function (item, epData, epLabel, posSec, durSec, deltaSec) {
@@ -295,6 +400,16 @@
 
     isChannelFavorite: function (url) {
       return (this.library.channelFavorites || []).indexOf(url) >= 0;
+    },
+
+    toggleChannelFavorite: function (url) {
+      var list = this.library.channelFavorites || [];
+      var idx = list.indexOf(url);
+      if (idx >= 0) list.splice(idx, 1);
+      else list.push(url);
+      this.library.channelFavorites = list;
+      this.saveLibrary(true);
+      return idx < 0;
     }
   };
 
@@ -310,7 +425,10 @@
 
   root.MonCloudiApi = {
     invoke: invoke,
+    listen: listen,
     currentWindow: currentWindow,
+    normalizeColorHex: normalizeColorHex,
+    hexToRgba: hexToRgba,
     Store: Store,
     I18n: I18n,
     itemKey: itemKey

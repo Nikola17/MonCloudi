@@ -54,7 +54,8 @@
           var P = root.MonCloudiPlayer;
           if (ev.key === 'Escape') {
             ev.preventDefault();
-            if (P.panel) { P.panel = null; P.renderOsd(); }
+            if (P.panel) { P.panel = null; P.renderAll(); }
+            else if (P.pip) P.togglePip();
             else if (P.fullscreen) P.toggleFullscreen();
             else P.close();
             return;
@@ -62,8 +63,17 @@
           if (ev.key === 'F11' || (!isInput && (ev.key === 'f' || ev.key === 'F'))) {
             ev.preventDefault(); P.toggleFullscreen(); return;
           }
+          if (ev.ctrlKey && (ev.key === 'p' || ev.key === 'P')) {
+            ev.preventDefault(); P.togglePip(); return;
+          }
           if (!isInput && ev.code === 'Space') { ev.preventDefault(); P.togglePlayPause(); return; }
           if (!isInput && (ev.key === 'm' || ev.key === 'M')) { ev.preventDefault(); P.toggleMute(); return; }
+          if (!isInput && (ev.key === 'a' || ev.key === 'A')) { ev.preventDefault(); P.cycleAspect(); return; }
+          if (!isInput && (ev.key === 'z' || ev.key === 'Z')) { ev.preventDefault(); P.setSubDelay(P.subDelay - 0.1); self.toast('Décalage sous-titres : ' + (P.subDelay >= 0 ? '+' : '') + P.subDelay.toFixed(1) + ' s'); return; }
+          if (!isInput && (ev.key === 'x' || ev.key === 'X')) { ev.preventDefault(); P.setSubDelay(P.subDelay + 0.1); self.toast('Décalage sous-titres : ' + (P.subDelay >= 0 ? '+' : '') + P.subDelay.toFixed(1) + ' s'); return; }
+          if (!isInput && (ev.key === 'n' || ev.key === 'N')) {
+            if (P.session && P.session.onNextEpisode) { ev.preventDefault(); P.session.onNextEpisode(); return; }
+          }
           if (!isInput && ev.key === 'ArrowLeft') {
             ev.preventDefault();
             P.seekBy(ev.ctrlKey ? -300 : (ev.shiftKey ? -60 : -10));
@@ -85,7 +95,6 @@
         }
       });
 
-      // Mouse back button (button 3) navigates back like desktop Kotlin app
       window.addEventListener('mouseup', function (ev) {
         if (ev.button === 3 && !(root.MonCloudiPlayer && root.MonCloudiPlayer.active)) {
           self.handleBack();
@@ -134,6 +143,20 @@
       return pool;
     },
 
+    enrichHeroItem: function (item) {
+      var self = this;
+      if (!item || !item.url || !item.id || item.mediaKind || this.heroMetaMap[item.url]) return;
+      this.heroMetaMap[item.url] = { _loading: true };
+      Api.invoke('stremio_fetch_meta', { addonKey: item.addonKey || '', mediaType: item.type || 'movie', id: item.id }).then(function (meta) {
+        if (meta && typeof meta === 'object') {
+          self.heroMetaMap[item.url] = meta;
+          if (self.tab === 'home' && self.stack.length === 0 && !root.MonCloudiPlayer.active) {
+            self.refreshHero();
+          }
+        }
+      }).catch(function () {});
+    },
+
     getHomeProviders: function () {
       var list = [];
       if (this.stremioCatalogCount > 0 || (Store.settings.stremioAddons || []).some(function (a) { return a.enabled !== false; })) {
@@ -146,7 +169,6 @@
       (Store.settings.iptvAccounts || []).filter(function (a) { return a.enabled !== false; }).forEach(function (ip) {
         list.push({ key: 'iptv:' + ip.id, kind: 'iptv', name: ip.name, account: ip });
       });
-      // Installed .cs3 CloudStream extensions (lazy on-demand JVM worker ONLY when clicked!)
       (this.cs3Providers || []).forEach(function (bp) {
         if (bp && bp.name) list.push({ key: 'cs3:' + bp.name, kind: 'cs3', name: bp.name + ' · CloudStream', cs3Name: bp.name });
       });
@@ -213,7 +235,7 @@
       }
     },
 
-    openItem: async function (item) {
+    openItem: async function (item, autoPlayNow) {
       var self = this;
       if (item.type === 'live') {
         var liveSrcs = [{ name: item.name, url: item.url }];
@@ -222,7 +244,7 @@
         return;
       }
 
-      var route = { kind: 'details', item: item, meta: null, loading: true, selectedSeason: null, activeTab: null, prefetchedSources: [], prefetchedSubs: [], prefetching: false };
+      var route = { kind: 'details', item: item, meta: null, loading: true, selectedSeason: null, activeTab: null, prefetchedSources: [], prefetchedSubs: [], prefetchedSkips: [], prefetching: false };
       this.stack.push(route);
       this.render();
 
@@ -251,7 +273,7 @@
             var sd = await Api.invoke('iptv_load_series_episodes', { account: acc, seriesId: item.seriesId });
             meta = { name: (sd.info && sd.info.name) || item.name, description: (sd.info && sd.info.plot) || item.description || '', poster: (sd.info && sd.info.cover) || item.posterUrl, background: item.backdropUrl || item.posterUrl, videos: sd.videos || [] };
           }
-        } else if (item.id && (!item.mediaKind)) {
+        } else if (item.id && !item.mediaKind) {
           meta = await Api.invoke('stremio_fetch_meta', { addonKey: item.addonKey || '', mediaType: item.type || 'movie', id: item.id });
         }
       } catch (e) {}
@@ -262,7 +284,6 @@
       route.loading = false;
       this.render();
 
-      // Background zero-config enrichment (IMDb actor portraits + movie/series recommendations) in Rust
       Api.invoke('enrich_meta', { meta: route.meta, mediaType: item.type || 'movie' }).then(function (enriched) {
         if (enriched && typeof enriched === 'object') {
           route.meta = Object.assign({}, route.meta, enriched);
@@ -270,21 +291,40 @@
         }
       }).catch(function () {});
 
-      // Prefetch streams in parallel
-      this.prefetchRouteSources(route);
+      if (autoPlayNow) {
+        this.playFromDetails(route, 'auto');
+      } else if ((Store.settings.sourcePreferences || {}).prefetchOnDetailsOpen !== false) {
+        this.prefetchRouteSources(route);
+      }
+    },
+
+    findResumeEpisodeIndex: function (item, videos) {
+      if (!Array.isArray(videos) || !videos.length) return 0;
+      for (var i = 0; i < videos.length; i++) {
+        var epData = videos[i].directStreamUrl || videos[i].id;
+        var prog = Store.getProgress(item.apiName, epData);
+        if (prog && prog.fraction > 0.02 && prog.fraction < 0.9) return i;
+      }
+      for (var j = 0; j < videos.length; j++) {
+        var d2 = videos[j].directStreamUrl || videos[j].id;
+        if (!Store.isWatched(item.apiName, d2)) return j;
+      }
+      return 0;
     },
 
     prefetchRouteSources: async function (route) {
       var item = route.item;
       var meta = route.meta || {};
-      var firstEp = (meta.videos && meta.videos.length) ? meta.videos[0] : null;
-      var targetId = firstEp ? (firstEp.directStreamUrl || firstEp.id) : (meta.directData || item.directStreamUrl || item.id);
+      var videos = (meta.videos && meta.videos.length) ? meta.videos : [];
+      var targetEp = videos.length ? videos[this.findResumeEpisodeIndex(item, videos)] : null;
+      var targetId = targetEp ? (targetEp.directStreamUrl || targetEp.id) : (meta.directData || item.directStreamUrl || item.id);
       route.prefetching = true;
       route.prefetchedFor = targetId;
       try {
         var bundle = await this.resolveSources(item, meta, targetId);
         route.prefetchedSources = bundle.streams || [];
         route.prefetchedSubs = bundle.subtitles || [];
+        route.prefetchedSkips = bundle.skipSegments || [];
       } catch (e) {}
       route.prefetching = false;
       if (this.stack[this.stack.length - 1] === route) this.render();
@@ -318,23 +358,36 @@
       var meta = route.meta || {};
       var targetData = epData || (meta.directData || item.directStreamUrl || item.id);
       var nextFn = null;
+      var pickEpFn = null;
+      var episodes = (meta.videos && meta.videos.length) ? meta.videos : [];
+      var curSeason = null;
+      var curEpisode = null;
 
-      if (meta.videos && meta.videos.length) {
-        var epIdx = epData ? meta.videos.findIndex(function (v) { return v.id === epData || v.directStreamUrl === epData; }) : 0;
+      if (episodes.length) {
+        var epIdx = epData
+          ? episodes.findIndex(function (v) { return v.id === epData || v.directStreamUrl === epData; })
+          : this.findResumeEpisodeIndex(item, episodes);
         if (epIdx < 0) epIdx = 0;
-        var ep = meta.videos[epIdx];
+        var ep = episodes[epIdx];
         targetData = ep.directStreamUrl || ep.id;
-        if (!epLabel) epLabel = 'S' + (ep.season || 1) + 'E' + (ep.episode || (epIdx + 1)) + (ep.title || ep.name ? (' · ' + (ep.title || ep.name)) : '');
-        if (epIdx + 1 < meta.videos.length) {
-          var nxt = meta.videos[epIdx + 1];
+        curSeason = ep.season || 1;
+        curEpisode = ep.episode || ep.number || (epIdx + 1);
+        if (!epLabel) epLabel = 'S' + curSeason + 'E' + curEpisode + (ep.title || ep.name ? (' · ' + (ep.title || ep.name)) : '');
+        if (epIdx + 1 < episodes.length) {
+          var nxt = episodes[epIdx + 1];
           nextFn = function () {
-            self.playFromDetails(route, 'auto', nxt.directStreamUrl || nxt.id, 'S' + (nxt.season || 1) + 'E' + (nxt.episode || 1));
+            self.playFromDetails(route, 'auto', nxt.directStreamUrl || nxt.id, 'S' + (nxt.season || 1) + 'E' + (nxt.episode || nxt.number || (epIdx + 2)));
           };
         }
+        pickEpFn = function (idx) {
+          var target = episodes[idx];
+          if (!target) return;
+          self.playFromDetails(route, 'auto', target.directStreamUrl || target.id, 'S' + (target.season || 1) + 'E' + (target.episode || target.number || (idx + 1)));
+        };
       }
 
       var bundle = (route.prefetchedFor === targetData && route.prefetchedSources.length)
-        ? { streams: route.prefetchedSources, subtitles: route.prefetchedSubs }
+        ? { streams: route.prefetchedSources, subtitles: route.prefetchedSubs, skipSegments: route.prefetchedSkips }
         : await this.resolveSources(item, meta, targetData);
 
       var streams = bundle.streams || [];
@@ -342,19 +395,41 @@
         this.toast('Aucune source trouvée dans vos addons.');
         return;
       }
+      var imdbId = (meta.imdb_id || meta.id || item.id || '');
+      if (String(imdbId).indexOf('tt') !== 0) imdbId = null;
+      var makeSession = function (idx) {
+        return {
+          title: meta.name || item.name,
+          subtitle: epLabel || item.apiName,
+          item: item,
+          episodeData: targetData,
+          episodes: episodes,
+          season: curSeason,
+          episode: curEpisode,
+          imdbId: imdbId,
+          isLive: false,
+          sources: streams,
+          initialSourceIndex: idx,
+          subtitles: bundle.subtitles || [],
+          skipSegments: bundle.skipSegments || [],
+          onNextEpisode: nextFn,
+          onPickEpisode: pickEpFn
+        };
+      };
+
       if (typeof forcedIdx === 'number' && streams[forcedIdx] && streams[forcedIdx].url) {
-        root.MonCloudiPlayer.open({ title: meta.name || item.name, subtitle: epLabel || item.apiName, item: item, episodeData: targetData, isLive: false, sources: streams, initialSourceIndex: forcedIdx, subtitles: bundle.subtitles || [], onNextEpisode: nextFn });
+        root.MonCloudiPlayer.open(makeSession(forcedIdx));
         return;
       }
       var playableIdx = streams.findIndex(function (s) { return !!s.url; });
       if (mode === 'pick' || Store.settings.autoPlayBestSource === false || playableIdx < 0) {
-        this.openSourcesModal(meta.name || item.name, epLabel, item, targetData, streams, bundle.subtitles || [], nextFn);
+        this.openSourcesModal(meta.name || item.name, epLabel, streams, makeSession);
       } else {
-        root.MonCloudiPlayer.open({ title: meta.name || item.name, subtitle: epLabel || item.apiName, item: item, episodeData: targetData, isLive: false, sources: streams, initialSourceIndex: playableIdx, subtitles: bundle.subtitles || [], onNextEpisode: nextFn });
+        root.MonCloudiPlayer.open(makeSession(playableIdx));
       }
     },
 
-    openSourcesModal: function (title, sub, item, epData, streams, subs, nextFn) {
+    openSourcesModal: function (title, sub, streams, makeSession) {
       var self = this;
       var html = '<h2>Sources — ' + esc(title) + '</h2>' + (sub ? '<p class="muted" style="margin-bottom:12px;">' + esc(sub) + '</p>' : '') +
         streams.map(function (st, idx) {
@@ -367,10 +442,48 @@
           b.onclick = function () {
             var idx = parseInt(this.getAttribute('data-pick-stream'), 10) || 0;
             self.closeModal();
-            root.MonCloudiPlayer.open({ title: title, subtitle: sub || item.apiName, item: item, episodeData: epData, isLive: false, sources: streams, initialSourceIndex: idx, subtitles: subs, onNextEpisode: nextFn });
+            root.MonCloudiPlayer.open(makeSession(idx));
           };
         });
       });
+    },
+
+    openCollectionsModal: function (item) {
+      var self = this;
+      var renderInner = function () {
+        var cols = Store.library.collections || [];
+        var listHtml = cols.length
+          ? cols.map(function (c) {
+              var inside = Store.isInCollection(c.id, item);
+              return '<button class="stream-item" style="' + (inside ? 'border-color:var(--primary);background:var(--primary-soft);' : '') + '" data-toggle-col="' + esc(c.id) + '">' +
+                '<span style="font-weight:600;">' + esc(c.name) + ' (' + (c.items || []).length + ')</span><span>' + (inside ? '✓ Dans la collection' : '+ Ajouter') + '</span></button>';
+            }).join('')
+          : '<p class="muted" style="margin-bottom:12px;">Aucune collection créée.</p>';
+        return '<h2>Collections — ' + esc(item.name) + '</h2>' + listHtml +
+          '<div style="display:flex;gap:8px;margin-top:14px;"><input id="quick-col-name" class="tv-input" style="padding:8px 12px;font-size:14px;" placeholder="Nouvelle collection…"/><button class="btn-primary btn-sm" id="quick-col-add">Créer</button></div>' +
+          '<div style="text-align:right;margin-top:14px;"><button class="btn-tonal btn-sm" data-modal-close="1">Fermer</button></div>';
+      };
+      var mount = function (m) {
+        m.querySelectorAll('[data-toggle-col]').forEach(function (b) {
+          b.onclick = function () {
+            var ok = Store.toggleInCollection(this.getAttribute('data-toggle-col'), item);
+            self.toast(ok ? 'Ajouté à la collection' : 'Retiré de la collection');
+            self.openModal(renderInner(), mount);
+          };
+        });
+        var addBtn = m.querySelector('#quick-col-add');
+        if (addBtn) {
+          addBtn.onclick = function () {
+            var name = m.querySelector('#quick-col-name').value.trim();
+            if (!name) return;
+            var col = Store.createCollection(name);
+            Store.toggleInCollection(col.id, item);
+            self.toast('Collection « ' + col.name + ' » créée');
+            self.openModal(renderInner(), mount);
+          };
+        }
+      };
+      this.openModal(renderInner(), mount);
     },
 
     runSearch: async function (q) {
@@ -380,12 +493,37 @@
       Store.addSearchHistory(query);
       this.searching = true;
       this.render();
-      try {
-        var res = await Api.invoke('stremio_search', { query: query });
-        this.searchResults = Array.isArray(res) ? res : [];
-      } catch (e) {
-        this.searchResults = [];
+
+      var allResults = [];
+      var tasks = [];
+      tasks.push(Api.invoke('stremio_search', { query: query }).then(function (r) { if (Array.isArray(r)) allResults = allResults.concat(r); }).catch(function () {}));
+
+      // Search IPTV accounts (channels, movies, series)
+      var ql = query.toLowerCase();
+      (Store.settings.iptvAccounts || []).filter(function (a) { return a.enabled !== false; }).forEach(function (acc) {
+        tasks.push(Api.invoke('iptv_load_account', { account: acc, force: false }).then(function (b) {
+          if (!b) return;
+          [].concat(b.movies || [], b.series || [], b.channels || []).forEach(function (it) {
+            if (it && it.name && it.name.toLowerCase().indexOf(ql) >= 0) allResults.push(it);
+          });
+        }).catch(function () {}));
+      });
+
+      // Search active .cs3 providers if worker is running
+      if (this.cs3Providers && this.cs3Providers.length) {
+        this.cs3Providers.forEach(function (bp) {
+          tasks.push(Api.invoke('cs3_search', { provider: bp.name, query: query }).then(function (arr) {
+            if (Array.isArray(arr)) {
+              arr.forEach(function (it) {
+                allResults.push(Object.assign({}, it, { apiName: bp.name, cs3Provider: bp.name }));
+              });
+            }
+          }).catch(function () {}));
+        });
       }
+
+      await Promise.all(tasks);
+      this.searchResults = allResults.slice(0, 120);
       this.searching = false;
       this.render();
     },
@@ -587,24 +725,117 @@
       );
     },
 
+    openProfileEditorModal: function (existing) {
+      var self = this;
+      var draft = existing
+        ? Object.assign({}, existing, { color: Api.normalizeColorHex(existing.color, '#3D50FA') })
+        : { id: 'prof_' + Date.now(), name: '', color: '#3D50FA', avatar: 'classic_smile', pin: null, kids: false };
+      var avatarIds = (Avatars && Array.isArray(Avatars.all))
+        ? Avatars.all.map(function (a) { return a.id; })
+        : ['classic_smile', 'animal_cat', 'animal_fox', 'pop_robot'];
+      var renderEditor = function () {
+        return '<h2>' + (existing ? 'Modifier le profil' : 'Nouveau profil') + '</h2>' +
+          '<input id="pf-name" class="tv-input" style="width:100%;margin-bottom:10px;" value="' + esc(draft.name) + '" placeholder="Nom du profil" />' +
+          '<input id="pf-pin" class="tv-input" style="width:100%;margin-bottom:10px;" type="password" maxlength="8" value="' + esc(draft.pin || '') + '" placeholder="Code PIN (optionnel)" />' +
+          '<div style="margin-bottom:10px;"><button class="btn-tonal btn-sm" id="pf-kids">Profil Enfant : ' + (draft.kids ? 'Oui' : 'Non') + '</button></div>' +
+          '<p class="muted" style="font-size:13px;margin-bottom:6px;">Couleur</p><div class="swatches" style="margin-bottom:10px;">' +
+          Store.PRIMARY_CHOICES.map(function (c) {
+            var act = draft.color.toLowerCase() === c.hex.toLowerCase();
+            return '<button class="swatch' + (act ? ' active' : '') + '" style="width:32px;height:32px;margin:0 8px 6px 0;background:' + c.hex + ';" data-pf-col="' + c.hex + '">' + (act ? '✓' : '') + '</button>';
+          }).join('') + '</div>' +
+          '<p class="muted" style="font-size:13px;margin-bottom:6px;">Avatar</p><div class="avatar-picker-grid">' +
+          avatarIds.map(function (aid) {
+            return '<button class="avatar-pick-btn' + (draft.avatar === aid ? ' active' : '') + '" data-pf-av="' + esc(aid) + '">' + Avatars.renderAvatarHtml(aid, draft.color, draft.name || 'P', 52, 12) + '</button>';
+          }).join('') + '</div>' +
+          '<div class="row-gap" style="justify-content:space-between;margin-top:16px;">' +
+            (existing && existing.id !== 'default' && existing.id !== Store.settings.currentProfile ? '<button class="btn-danger btn-sm" id="pf-del">Supprimer</button>' : '<span></span>') +
+            '<div class="row-gap"><button class="btn-tonal btn-sm" data-modal-close="1">Annuler</button><button class="btn-primary btn-sm" id="pf-save">Enregistrer</button></div>' +
+          '</div>';
+      };
+      var mount = function (m) {
+        var syncInputs = function () {
+          draft.name = m.querySelector('#pf-name').value;
+          draft.pin = m.querySelector('#pf-pin').value.trim() || null;
+        };
+        m.querySelector('#pf-kids').onclick = function () { syncInputs(); draft.kids = !draft.kids; self.openModal(renderEditor(), mount); };
+        m.querySelectorAll('[data-pf-col]').forEach(function (b) { b.onclick = function () { syncInputs(); draft.color = this.getAttribute('data-pf-col'); self.openModal(renderEditor(), mount); }; });
+        m.querySelectorAll('[data-pf-av]').forEach(function (b) { b.onclick = function () { syncInputs(); draft.avatar = this.getAttribute('data-pf-av'); self.openModal(renderEditor(), mount); }; });
+        var delBtn = m.querySelector('#pf-del');
+        if (delBtn) delBtn.onclick = async function () { await Store.deleteProfile(existing.id); self.closeModal(); self.openProfilesGate(true); };
+        m.querySelector('#pf-save').onclick = async function () {
+          syncInputs();
+          if (!draft.name.trim()) { self.toast('Indiquez un nom de profil'); return; }
+          draft.name = draft.name.trim();
+          await Store.saveProfile(draft);
+          self.closeModal();
+          self.render();
+          if (!document.getElementById('profile-gate').classList.contains('hidden')) self.openProfilesGate(true);
+        };
+      };
+      this.openModal(renderEditor(), mount);
+    },
+
     openProfilesGate: function (allowCancel) {
       var self = this;
       var gate = document.getElementById('profile-gate');
       gate.classList.remove('hidden');
-      gate.innerHTML = '<h1 class="profile-gate-title">Qui regarde ?</h1><div class="profile-grid">' +
-        (Store.settings.profiles || []).map(function (p) {
-          return '<button class="profile-card" data-pick-profile="' + esc(p.id) + '">' + Avatars.renderAvatarHtml(p.avatar, p.color, p.name, 118, 22) + '<div class="profile-card-name">' + esc(p.name) + '</div></button>';
-        }).join('') +
-        '</div>' + (allowCancel ? '<button class="btn-tonal" style="margin-top:24px;" id="gate-close">Fermer</button>' : '');
+      var manage = !!this._manageProfiles;
+      gate.innerHTML =
+        '<h1 class="profile-gate-title">' + (manage ? 'Gérer les profils' : 'Qui regarde ?') + '</h1>' +
+        '<div class="profile-grid">' +
+          (Store.settings.profiles || []).map(function (p) {
+            var pCol = Api.normalizeColorHex(p.color, '#3D50FA');
+            return '<button class="profile-card" data-pick-profile="' + esc(p.id) + '">' +
+              Avatars.renderAvatarHtml(p.avatar, pCol, p.name, 118, 22) +
+              '<div class="profile-card-name">' + esc(p.name) + (p.pin ? ' 🔒' : '') + (manage ? ' ✎' : '') + '</div>' +
+            '</button>';
+          }).join('') +
+          '<button class="profile-card" id="gate-add-profile"><div style="width:118px;height:118px;border-radius:22px;background:var(--surface-high);border:2px dashed rgba(255,255,255,0.28);display:flex;align-items:center;justify-content:center;font-size:44px;">+</div><div class="profile-card-name">Ajouter</div></button>' +
+        '</div>' +
+        '<div class="row-gap" style="margin-top:24px;">' +
+          '<button class="btn-tonal" id="gate-manage">' + (manage ? 'Terminer' : 'Gérer les profils') + '</button>' +
+          (allowCancel ? '<button class="btn-glass" id="gate-close">Fermer</button>' : '') +
+        '</div>';
+
       gate.querySelectorAll('[data-pick-profile]').forEach(function (b) {
         b.onclick = async function () {
-          await Store.switchProfile(this.getAttribute('data-pick-profile'));
+          var pid = this.getAttribute('data-pick-profile');
+          var target = (Store.settings.profiles || []).find(function (x) { return x.id === pid; });
+          if (!target) return;
+          if (self._manageProfiles) {
+            self.openProfileEditorModal(target);
+            return;
+          }
+          var requiredPin = Store.pinRequiredFor(target);
+          if (requiredPin) {
+            self.openModal(
+              '<h2>Code PIN — ' + esc(target.name) + '</h2>' +
+              '<input id="pin-check" class="tv-input" style="width:100%;margin-bottom:14px;" type="password" placeholder="Entrez le code PIN"/>' +
+              '<div class="row-gap" style="justify-content:flex-end;"><button class="btn-tonal btn-sm" data-modal-close="1">Annuler</button><button class="btn-primary btn-sm" id="pin-ok">Valider</button></div>',
+              function (m) {
+                m.querySelector('#pin-ok').onclick = async function () {
+                  if (m.querySelector('#pin-check').value === String(requiredPin)) {
+                    self.closeModal();
+                    await Store.switchProfile(pid);
+                    gate.classList.add('hidden');
+                    self.render();
+                  } else {
+                    self.toast('Code PIN incorrect');
+                  }
+                };
+              }
+            );
+            return;
+          }
+          await Store.switchProfile(pid);
           gate.classList.add('hidden');
           self.render();
         };
       });
+      gate.querySelector('#gate-add-profile').onclick = function () { self.openProfileEditorModal(null); };
+      gate.querySelector('#gate-manage').onclick = function () { self._manageProfiles = !self._manageProfiles; self.openProfilesGate(allowCancel); };
       var closeBtn = gate.querySelector('#gate-close');
-      if (closeBtn) closeBtn.onclick = function () { gate.classList.add('hidden'); };
+      if (closeBtn) closeBtn.onclick = function () { self._manageProfiles = false; gate.classList.add('hidden'); };
     },
 
     openModal: function (innerHtml, onMount) {
@@ -612,6 +843,7 @@
       rootEl.classList.remove('hidden');
       rootEl.innerHTML = '<div class="modal-box">' + innerHtml + '</div>';
       rootEl.querySelectorAll('[data-modal-close]').forEach(function (b) { b.onclick = function () { App.closeModal(); }; });
+      if (root.MonCloudiPlayer && root.MonCloudiPlayer.active) root.MonCloudiPlayer.syncMpvBounds();
       if (onMount) onMount(rootEl);
     },
 
@@ -621,6 +853,7 @@
       var rootEl = document.getElementById('modal-root');
       rootEl.classList.add('hidden');
       rootEl.innerHTML = '';
+      if (root.MonCloudiPlayer && root.MonCloudiPlayer.active) root.MonCloudiPlayer.syncMpvBounds();
     },
 
     toast: function (msg) {
@@ -657,18 +890,27 @@
         el.onclick = function () { self.heroIndex += parseInt(this.getAttribute('data-hero-step'), 10) || 1; self.refreshHero(); };
       });
       var pool = this.getHeroPool((this.homeSections || []).filter(function (r) {
-        return !self.homeFilter || self.homeFilter === 'all' || r.type === self.homeFilter;
+        return !self.homeFilter || self.homeFilter === 'all' || r.type === self.homeFilter || r.type === 'all';
       }));
       var item = pool.length ? pool[((this.heroIndex % pool.length) + pool.length) % pool.length] : null;
+      if (item) this.enrichHeroItem(item);
       var hp = scopeEl.querySelector('[data-hero-play]');
       var hi = scopeEl.querySelector('[data-hero-info]');
       var hf = scopeEl.querySelector('[data-hero-fav]');
-      if (hp && item) hp.onclick = function () { self.openItem(item); };
-      if (hi && item) hi.onclick = function () { self.openItem(item); };
+      if (hp && item) hp.onclick = function () { self.openItem(item, true); };
+      if (hi && item) hi.onclick = function () { self.openItem(item, false); };
       if (hf && item) hf.onclick = function () { var ok = Store.toggleFavorite(item); self.toast(ok ? 'Ajouté à Ma liste' : 'Retiré de Ma liste'); self.refreshHero(); };
       scopeEl.querySelectorAll('[data-action="enter-cinema"]').forEach(function (el) { el.onclick = function () { self.cinemaMode = true; self.render(); }; });
       scopeEl.querySelectorAll('[data-action="exit-cinema"]').forEach(function (el) { el.onclick = function () { self.cinemaMode = false; self.render(); }; });
       scopeEl.querySelectorAll('[data-action="open-tvguide"]').forEach(function (el) { el.onclick = function () { self.openGuide(); }; });
+      scopeEl.querySelectorAll('[data-action="random-pick"]').forEach(function (el) {
+        el.onclick = function () {
+          var flat = [];
+          (self.homeSections || []).forEach(function (s) { flat = flat.concat(s.items || []); });
+          if (!flat.length) return;
+          self.openItem(flat[Math.floor(Math.random() * flat.length)], false);
+        };
+      });
     },
 
     render: function () {
@@ -695,7 +937,6 @@
       var newStage = appEl.querySelector('.stage');
       if (newStage && prevScroll > 0 && !topRoute) newStage.scrollTop = prevScroll;
 
-      // Mouse wheel horizontal scrolling on poster strips (classic desktop convenience)
       appEl.querySelectorAll('.media-strip').forEach(function (strip) {
         strip.addEventListener('wheel', function (ev) {
           if (Math.abs(ev.deltaY) > Math.abs(ev.deltaX) && ev.shiftKey) {
@@ -711,7 +952,7 @@
         el.onclick = function () { self.stack = []; self.tab = this.getAttribute('data-tab'); self.render(); };
       });
       appEl.querySelectorAll('[data-open-item]').forEach(function (el) {
-        el.onclick = function () { try { self.openItem(JSON.parse(this.getAttribute('data-open-item'))); } catch (e) {} };
+        el.onclick = function () { try { self.openItem(JSON.parse(this.getAttribute('data-open-item')), false); } catch (e) {} };
       });
       appEl.querySelectorAll('[data-search-query]').forEach(function (el) {
         el.onclick = function () { self.stack = []; self.tab = 'search'; self.runSearch(this.getAttribute('data-search-query')); };
@@ -738,11 +979,20 @@
         appEl.querySelectorAll('[data-play-prefetched-source]').forEach(function (el) { el.onclick = function () { self.playFromDetails(topRoute, 'auto', topRoute.prefetchedFor, null, parseInt(this.getAttribute('data-play-prefetched-source'), 10)); }; });
         appEl.querySelectorAll('[data-season]').forEach(function (el) { el.onclick = function () { topRoute.selectedSeason = parseInt(this.getAttribute('data-season'), 10); self.render(); }; });
         appEl.querySelectorAll('[data-play-episode]').forEach(function (el) { el.onclick = function () { self.playFromDetails(topRoute, 'auto', this.getAttribute('data-play-episode'), this.getAttribute('data-ep-label')); }; });
+        appEl.querySelectorAll('[data-toggle-ep-watched]').forEach(function (el) {
+          el.onclick = function (ev) {
+            ev.stopPropagation();
+            var w = Store.toggleWatched(topRoute.item.apiName, this.getAttribute('data-toggle-ep-watched'));
+            self.toast(w ? 'Marqué comme vu' : 'Marqué comme non vu');
+            self.render();
+          };
+        });
         appEl.querySelectorAll('[data-details-action]').forEach(function (el) {
           el.onclick = function () {
             var a = this.getAttribute('data-details-action');
             if (a === 'fav') { var ok = Store.toggleFavorite(topRoute.item); self.toast(ok ? 'Ajouté à Ma liste' : 'Retiré'); self.render(); }
             else if (a === 'queue') { var q = Store.toggleQueued(topRoute.item); self.toast(q ? 'Ajouté à la file' : 'Retiré'); self.render(); }
+            else if (a === 'collections') { self.openCollectionsModal(topRoute.item); }
             else if (a === 'status') {
               var cur = Store.getStatus(topRoute.item.apiName, topRoute.item.url);
               self.openModal('<h2>Statut</h2><div class="row-gap">' + Store.WATCH_STATUSES.map(function (st) { return '<button class="pill' + (cur === st.id ? ' active' : '') + '" data-st="' + st.id + '">' + esc(st.label) + '</button>'; }).join('') + '<button class="pill" data-st="">Aucun</button></div>', function (m) {
@@ -760,13 +1010,48 @@
       }
       appEl.querySelectorAll('[data-search-filter]').forEach(function (el) { el.onclick = function () { self.searchFilter = this.getAttribute('data-search-filter'); self.render(); }; });
       appEl.querySelectorAll('[data-lib-tab]').forEach(function (el) { el.onclick = function () { self.libraryTab = this.getAttribute('data-lib-tab'); self.render(); }; });
+      appEl.querySelectorAll('[data-del-collection]').forEach(function (el) { el.onclick = function () { Store.deleteCollection(this.getAttribute('data-del-collection')); self.toast('Collection supprimée'); self.render(); }; });
+      appEl.querySelectorAll('[data-rm-history-url]').forEach(function (el) {
+        el.onclick = function (ev) {
+          ev.stopPropagation();
+          Store.removeFromHistory(this.getAttribute('data-rm-history-api'), this.getAttribute('data-rm-history-url'));
+          self.render();
+        };
+      });
       appEl.querySelectorAll('[data-addons-tab]').forEach(function (el) { el.onclick = function () { self.addonsTab = this.getAttribute('data-addons-tab'); self.render(); }; });
       appEl.querySelectorAll('[data-settings-page]').forEach(function (el) { el.onclick = function () { self.stack.push({ kind: 'settings-sub', page: this.getAttribute('data-settings-page') }); self.render(); }; });
 
       appEl.querySelectorAll('[data-set-key]').forEach(function (el) { el.onclick = async function () { var p = {}; p[this.getAttribute('data-set-key')] = this.getAttribute('data-set-val'); await Store.updateSettings(p); self.render(); }; });
       appEl.querySelectorAll('[data-set-num]').forEach(function (el) { el.onclick = async function () { var p = {}; p[this.getAttribute('data-set-num')] = parseInt(this.getAttribute('data-set-val'), 10); await Store.updateSettings(p); self.render(); }; });
+      appEl.querySelectorAll('[data-set-float]').forEach(function (el) { el.onclick = async function () { var p = {}; p[this.getAttribute('data-set-float')] = parseFloat(this.getAttribute('data-set-val')); await Store.updateSettings(p); self.render(); }; });
       appEl.querySelectorAll('[data-set-quality]').forEach(function (el) { el.onclick = async function () { var v = this.getAttribute('data-set-quality'); await Store.updateSettings({ preferredQuality: v ? parseInt(v, 10) : null }); self.render(); }; });
       appEl.querySelectorAll('[data-toggle-key]').forEach(function (el) { el.onclick = async function () { var k = this.getAttribute('data-toggle-key'); var p = {}; p[k] = !Store.settings[k]; await Store.updateSettings(p); self.render(); }; });
+      appEl.querySelectorAll('[data-toggle-sp]').forEach(function (el) {
+        el.onclick = async function () {
+          var k = this.getAttribute('data-toggle-sp');
+          var nextSp = Object.assign({}, Store.settings.sourcePreferences || {});
+          nextSp[k] = nextSp[k] === false;
+          await Store.updateSettings({ sourcePreferences: nextSp });
+          self.render();
+        };
+      });
+      appEl.querySelectorAll('[data-set-sp-num]').forEach(function (el) {
+        el.onclick = async function () {
+          var k = this.getAttribute('data-set-sp-num');
+          var nextSp = Object.assign({}, Store.settings.sourcePreferences || {});
+          nextSp[k] = parseFloat(this.getAttribute('data-set-val')) || 0;
+          await Store.updateSettings({ sourcePreferences: nextSp });
+          self.render();
+        };
+      });
+      appEl.querySelectorAll('[data-sub-delay-step]').forEach(function (el) {
+        el.onclick = async function () {
+          var d = parseFloat(this.getAttribute('data-sub-delay-step')) || 0;
+          var next = Math.round(((Store.settings.subtitleDelay || 0) + d) * 10) / 10;
+          await Store.updateSettings({ subtitleDelay: next });
+          self.render();
+        };
+      });
 
       appEl.querySelectorAll('[data-stremio-toggle]').forEach(function (el) {
         el.onclick = async function () {
@@ -814,7 +1099,7 @@
         el.onclick = function () {
           var filtered = (self.guideState.channels || []).filter(function (c) { return !self.guideState.group || c.group === self.guideState.group; });
           var ch = filtered[parseInt(this.getAttribute('data-play-channel'), 10) || 0];
-          if (ch) self.openItem(ch);
+          if (ch) self.openItem(ch, true);
         };
       });
 
@@ -823,6 +1108,7 @@
           var act = this.getAttribute('data-action');
           if (act === 'back') self.handleBack();
           else if (act === 'open-profiles') self.openProfilesGate(true);
+          else if (act === 'new-profile') self.openProfileEditorModal(null);
           else if (act === 'pick-provider') self.openProviderPickerModal();
           else if (act === 'refresh-home') self.loadHome(true);
           else if (act === 'run-search') self.runSearch();
@@ -834,7 +1120,25 @@
           else if (act === 'add-iptv') self.openIptvModal();
           else if (act === 'add-plex-qr') self.openPlexQrModal();
           else if (act === 'add-jellyfin') self.openJellyfinModal();
-          else if (act === 'stremio-sync-now') {
+          else if (act === 'reload-guide') self.openGuide();
+          else if (act === 'reset-sub-style') {
+            await Store.updateSettings({ subtitleSize: 55, subtitleColor: '#FFFFFF', subtitleOutlineColor: '#000000', subtitleOutlineSize: 3.0, subtitleBackground: 0, subtitlePosition: 100, subtitleBold: false, subtitleDelay: 0.0 });
+            self.toast('Style des sous-titres réinitialisé');
+            self.render();
+          } else if (act === 'save-audio-sub-langs') {
+            var al = (appEl.querySelector('#set-alang') || {}).value || 'fr,fre,fra,french';
+            var sl = (appEl.querySelector('#set-slang') || {}).value || 'fr,fre,fra,french';
+            await Store.updateSettings({ audioLanguages: al.trim(), subtitleLanguages: sl.trim() });
+            self.toast('Langues audio & sous-titres enregistrées');
+          } else if (act === 'clear-caches') {
+            await Api.invoke('clear_caches');
+            self.toast('Caches vidés');
+          } else if (act === 'open-data-dir') {
+            await Api.invoke('open_data_dir');
+          } else if (act === 'view-logs') {
+            var logs = await Api.invoke('read_logs');
+            self.openModal('<h2>Journaux MonCloudi</h2><textarea class="tv-input" style="width:100%;height:340px;font-family:monospace;font-size:12px;" readonly>' + esc(logs) + '</textarea><div style="text-align:right;margin-top:12px;"><button class="btn-tonal btn-sm" data-modal-close="1">Fermer</button></div>');
+          } else if (act === 'stremio-sync-now') {
             if (!Store.settings.stremioAccount) return;
             try {
               var res = await Api.invoke('stremio_sync_account', { account: Store.settings.stremioAccount });
