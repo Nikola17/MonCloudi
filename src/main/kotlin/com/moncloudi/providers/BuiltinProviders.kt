@@ -31,7 +31,7 @@ object BuiltinProviders {
                 runCatching { provider.prepare() }.onFailure { Logger.error("IPTV ${account.name}", it) }
                 register(provider)
             }
-            StremioProvider.create(settings.stremioAddons)?.let(::register)
+            StremioProvider.create(settings.stremioAddons, settings.stremioAccount)?.let(::register)
             // Warm the Nuvio plugin cache on IO so playback never waits on the manifest download.
             runCatching { NuvioRepository.sync(settings.nuvioRepos) }
                 .onFailure { Logger.error("Dépôts Nuvio", it) }

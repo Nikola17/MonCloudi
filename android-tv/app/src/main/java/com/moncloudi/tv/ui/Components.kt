@@ -51,7 +51,7 @@ import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.TvSeriesSearchResponse
 import com.lagradost.cloudstream3.TvType
 import com.moncloudi.tv.providers.IptvProvider
-import com.moncloudi.tv.providers.StremioApiProvider
+import com.moncloudi.tv.providers.StremioAccountProvider
 
 val HomeInset: Dp = 36.dp
 val PosterWidth: Dp = 148.dp
@@ -337,10 +337,10 @@ fun SourceSwitcherBar(
             val active = api.name == selected.name
             val tag = when (api) {
                 is IptvProvider -> "IPTV"
-                is StremioApiProvider -> "Stremio"
+                is StremioAccountProvider -> "Stremio"
                 else -> "CloudStream"
             }
-            val label = if (api is IptvProvider) api.name else "${api.name} · $tag"
+            val label = if (api is IptvProvider || api is StremioAccountProvider) api.name else "${api.name} · $tag"
             TvFocusBox(
                 onClick = { onSelect(api) },
                 shape = RoundedCornerShape(8.dp),

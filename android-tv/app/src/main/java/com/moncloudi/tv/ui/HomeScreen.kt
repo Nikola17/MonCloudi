@@ -112,7 +112,10 @@ fun TvHomeScreen(
         return
     }
 
-    val selected = providers.firstOrNull { it.name == TvStore.settings.homeProvider } ?: providers.first()
+    val selected = providers.firstOrNull { it.name == TvStore.settings.homeProvider }
+        ?: TvStore.settings.homeProvider?.takeIf { it == "Stremio" || it.startsWith("Compte Stremio") }
+            ?.let { providers.firstOrNull { p -> p is com.moncloudi.tv.providers.StremioAccountProvider } }
+        ?: providers.first()
     LaunchedEffect(selected.name, TvPluginManager.revision) {
         if (TvHomeState.loadedFor != selected.name) {
             TvHomeState.load(selected)

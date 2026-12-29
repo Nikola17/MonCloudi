@@ -95,6 +95,25 @@ private object SingleInstance {
 }
 
 fun main(args: Array<String>) {
+    // Headless on-demand CloudStream (.cs3) worker mode for the lightweight Rust Windows client.
+    // Skips Compose / Swing / Skia completely so JVM only runs when .cs3 extensions are requested.
+    if ("--cs3-worker" in args) {
+        Logger.install()
+        Network.apply(Network.chosen())
+        com.moncloudi.plugins.PluginManager.configureLibrary()
+        val preferredPort = args.firstOrNull { it.startsWith("--port=") }?.substringAfter("=")?.toIntOrNull() ?: 8799
+        kotlinx.coroutines.runBlocking {
+            PluginManager.loadInstalled()
+        }
+        val port = com.moncloudi.sync.CompanionServer.start(preferredPort) ?: return
+        val token = Store.settings.companionToken
+        println("MONCLOUDI_CS3_READY $port $token")
+        System.out.flush()
+        // Exit automatically when parent process closes stdin.
+        runCatching { while (System.`in`.read() != -1) {} }
+        runCatching { com.moncloudi.sync.CompanionServer.stop() }
+        return
+    }
     val startHidden = com.moncloudi.core.Autostart.HIDDEN_ARG in args
     val smokeDir = args.firstOrNull { it.startsWith("--smoke-test=") }?.substringAfter("=")?.let { java.io.File(it) }
     if (smokeDir == null && !SingleInstance.acquire()) {

@@ -64,6 +64,7 @@ class StremioAddon(val manifestUrl: String, val manifest: JsonNode) {
         val searchable: Boolean,
         val requiresExtra: Boolean,
         val genres: Boolean = false,
+        val defaultExtra: String? = null,
     )
 
     val catalogs: List<Catalog> = manifest.get("catalogs").items().map { cat ->
@@ -71,9 +72,27 @@ class StremioAddon(val manifestUrl: String, val manifest: JsonNode) {
         val legacyRequired = cat.get("extraRequired").items().map { it.asText() }
         val searchable = extras.any { it.str("name") == "search" } ||
             cat.get("extraSupported").items().any { it.asText() == "search" }
-        val requires = extras.any { it.get("isRequired")?.asBoolean() == true } || legacyRequired.isNotEmpty()
+        val searchReq = extras.any { it.str("name") == "search" && it.get("isRequired")?.asBoolean() == true } ||
+            "search" in legacyRequired
+        val requiredNonSearch = extras.filter { it.get("isRequired")?.asBoolean() == true && it.str("name") != "search" }
+        var defaultExtra: String? = null
+        var unresolvableReq = searchReq || legacyRequired.any { it != "genre" && it != "skip" }
+        if (!unresolvableReq && requiredNonSearch.isNotEmpty()) {
+            val parts = mutableListOf<String>()
+            for (ex in requiredNonSearch) {
+                val exName = ex.str("name").orEmpty()
+                val firstOpt = ex.get("options").items().firstOrNull()?.asText()?.takeIf { it.isNotBlank() }
+                if (exName.isNotBlank() && firstOpt != null) {
+                    parts += "$exName=${IptvProvider.pathEnc(firstOpt)}"
+                } else {
+                    unresolvableReq = true
+                    break
+                }
+            }
+            if (!unresolvableReq && parts.isNotEmpty()) defaultExtra = parts.joinToString("&")
+        }
         val genres = extras.any { it.str("name") == "genre" } || cat.get("genres").items().isNotEmpty()
-        Catalog(cat.str("type") ?: "movie", cat.str("id") ?: "", cat.str("name") ?: name, searchable, requires, genres)
+        Catalog(cat.str("type") ?: "movie", cat.str("id") ?: "", cat.str("name") ?: name, searchable, unresolvableReq, genres, defaultExtra)
     }
 
     suspend fun get(path: String): JsonNode = mapper.readTree(app.get("$base/$path", timeout = 30).text)
@@ -95,21 +114,30 @@ class StremioProvider(
     private val addons: List<StremioAddon>,
     /** Searched and asked for details pages, but no home rows nor streams: Cinemeta when it is not in the list. */
     private val searchOnly: List<StremioAddon> = emptyList(),
+    displayName: String = "Compte Stremio",
 ) : MainAPI() {
-    override var name = "Stremio"
+    override var name = displayName
     override var mainUrl = "stremio://"
     override var lang = "fr"
     override val hasMainPage = true
     override val supportedTypes = setOf(TvType.Movie, TvType.TvSeries, TvType.Live, TvType.Anime)
 
     override val mainPage: List<MainPageData> = run {
-        val seen = HashSet<Triple<String, String, String>>()
+        val seen = HashSet<String>()
+        val distinctAddonIds = addons.filter { a -> a.catalogs.any { !it.requiresExtra } }.map { it.id }.toSet().size
         addons.flatMap { addon ->
             addon.catalogs.filter { !it.requiresExtra }.mapNotNull { cat ->
-                // Avoid duplicate home rows when two configs of the same addon expose the same catalog id.
-                if (!seen.add(Triple(addon.id, cat.type, cat.id))) return@mapNotNull null
-                val label = if (addons.size > 1) "${cat.name} · ${typeLabel(cat.type)} (${addon.name})" else "${cat.name} · ${typeLabel(cat.type)}"
-                MainPageData(label, "${addon.key}|${cat.type}|${cat.id}", false)
+                // Avoid duplicate home rows when two configs of the same addon expose the exact same catalog id.
+                val dedupKey = "${addon.id}|${cat.type}|${cat.id}|${cat.defaultExtra.orEmpty()}"
+                if (!seen.add(dedupKey)) return@mapNotNull null
+                val suffix = if (distinctAddonIds > 1) " (${addon.name})" else ""
+                val label = "${cat.name} · ${typeLabel(cat.type)}$suffix"
+                val data = if (cat.defaultExtra != null) {
+                    "${addon.key}|${cat.type}|${cat.id}|${cat.defaultExtra}"
+                } else {
+                    "${addon.key}|${cat.type}|${cat.id}"
+                }
+                MainPageData(label, data, false)
             }
         }
     }
@@ -158,11 +186,23 @@ class StremioProvider(
     }
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
-        val (addonKey, type, catalogId) = request.data.split("|", limit = 3)
+        val parts = request.data.split("|", limit = 4)
+        val addonKey = parts[0]
+        val type = parts[1]
+        val catalogId = parts[2]
+        val defaultExtra = parts.getOrNull(3)?.takeIf { it.isNotBlank() }
         val source = addon(addonKey) ?: error("Addon introuvable")
         val skip = (page - 1) * 100
         val encCat = IptvProvider.pathEnc(catalogId)
-        val path = if (skip > 0) "catalog/$type/$encCat/skip=$skip.json" else "catalog/$type/$encCat.json"
+        val extras = buildList {
+            if (defaultExtra != null) add(defaultExtra)
+            if (skip > 0) add("skip=$skip")
+        }
+        val path = if (extras.isNotEmpty()) {
+            "catalog/$type/$encCat/${extras.joinToString("&")}.json"
+        } else {
+            "catalog/$type/$encCat.json"
+        }
         val metas = source.get(path).get("metas").items()
         return newHomePageResponse(
             HomePageList(request.name, metas.mapNotNull { it.toSearchResponse(source) }, false),
@@ -426,7 +466,17 @@ class StremioProvider(
             "OpenSubtitles (sous-titres)" to "https://opensubtitles-v3.strem.io/manifest.json",
         )
 
-        suspend fun create(entries: List<StremioAddonEntry>): StremioProvider? {
+        fun displayNameFor(account: com.moncloudi.core.StremioAccount?): String {
+            val raw = account?.takeIf { it.authKey.isNotBlank() }?.email?.trim().orEmpty()
+            if (raw.isBlank()) return "Compte Stremio"
+            val user = raw.substringBefore("@").trim().ifBlank { raw }
+            return "Compte Stremio ($user)"
+        }
+
+        suspend fun create(
+            entries: List<StremioAddonEntry>,
+            account: com.moncloudi.core.StremioAccount? = null,
+        ): StremioProvider? {
             val addons = coroutineScope {
                 entries.filter { it.enabled }.map { entry ->
                     async {
@@ -443,7 +493,7 @@ class StremioProvider(
                     .onFailure { Logger.info("Cinemeta indisponible pour la recherche Stremio : ${it.message}") }
                     .getOrNull()
             } else null
-            return StremioProvider(addons, listOfNotNull(cinemeta))
+            return StremioProvider(addons, listOfNotNull(cinemeta), displayNameFor(account))
         }
     }
 }

@@ -179,7 +179,10 @@ fun HomeScreen() {
         return
     }
 
-    val selected = providers.firstOrNull { it.name == Store.settings.homeProvider } ?: providers.first()
+    val selected = providers.firstOrNull { it.name == Store.settings.homeProvider }
+        ?: Store.settings.homeProvider?.takeIf { it == "Stremio" || it.startsWith("Compte Stremio") }
+            ?.let { providers.firstOrNull { p -> p is com.moncloudi.providers.StremioProvider } }
+        ?: providers.first()
     LaunchedEffect(selected.name) {
         if (HomeState.loadedFor != selected.name) HomeState.load(selected)
     }
