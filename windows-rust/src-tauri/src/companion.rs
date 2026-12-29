@@ -9,7 +9,7 @@ use crate::storage::Storage;
 /// Ultra-lightweight native Rust LAN Companion HTTP server (zero framework overhead).
 /// Allows LAN clients to synchronize settings/accounts/library over the local network only.
 pub fn spawn_if_enabled(storage: Arc<Storage>) {
-    tokio::spawn(async move {
+    tauri::async_runtime::spawn(async move {
         let settings = storage.get_settings().await;
         if !settings["companionEnabled"].as_bool().unwrap_or(false) {
             return;
@@ -27,7 +27,7 @@ pub fn spawn_if_enabled(storage: Arc<Storage>) {
                 continue;
             }
             let st = storage.clone();
-            tokio::spawn(async move {
+            tauri::async_runtime::spawn(async move {
                 let _ = handle_client(stream, st).await;
             });
         }

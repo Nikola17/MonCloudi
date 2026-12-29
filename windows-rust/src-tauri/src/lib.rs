@@ -398,6 +398,21 @@ pub fn is_newer_version(remote: &str, current: &str) -> bool {
 }
 
 pub fn run() {
+    std::panic::set_hook(Box::new(|info| {
+        let log_path = storage::app_data_dir().join("crash.log");
+        let _ = std::fs::create_dir_all(storage::app_data_dir());
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let msg = format!("[{ts}] PANIC: {info}\n");
+        let _ = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, msg.as_bytes()));
+    }));
+
     let http = Client::builder()
         .user_agent("MonCloudi-Rust/4.6.6")
         .pool_max_idle_per_host(12)

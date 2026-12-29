@@ -49,13 +49,14 @@ impl MpvController {
             }
         }
         // Fallback to PATH
-        if Command::new("mpv")
-            .arg("--version")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok()
+        let mut probe = Command::new("mpv");
+        probe.arg("--version").stdout(Stdio::null()).stderr(Stdio::null());
+        #[cfg(windows)]
         {
+            use std::os::windows::process::CommandExt;
+            probe.creation_flags(0x08000000);
+        }
+        if probe.status().is_ok() {
             return Some(PathBuf::from("mpv"));
         }
         None

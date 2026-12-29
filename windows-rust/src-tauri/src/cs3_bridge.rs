@@ -94,12 +94,18 @@ impl Cs3Bridge {
         let worker_exe = find_cs3_worker_exe()
             .ok_or_else(|| "Worker .cs3 non trouvé (lancez MonCloudi.exe --cs3-worker ou placez le worker à côté de l'app)".to_string())?;
 
-        let mut child = Command::new(&worker_exe)
-            .arg("--cs3-worker")
+        let mut cmd = Command::new(&worker_exe);
+        cmd.arg("--cs3-worker")
             .arg("--port=8799")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        let mut child = cmd
             .spawn()
             .map_err(|e| format!("Échec démarrage worker .cs3 : {e}"))?;
 
