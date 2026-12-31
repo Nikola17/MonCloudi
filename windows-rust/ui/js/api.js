@@ -2,7 +2,7 @@
 (function (root) {
   'use strict';
 
-  var APP_VERSION = '4.6.6';
+  var APP_VERSION = '4.6.7';
 
   var THEMES = [
     { id: 'black', label: 'Noir AMOLED', bg: '#000000', sidebar: '#1A1A1A', surface: '#1C1C1E', surfaceHigh: '#26262A' },

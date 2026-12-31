@@ -42,6 +42,7 @@ data class TvCollection(
 
 /** Full PC-parity metadata enrichment (IMDb badge, directors, backdrop, logo, cast photos, similar titles, sagas, episode thumbnails). */
 data class TvEnriched(
+    val imdbId: String? = null,
     val imdbRating: String? = null,
     val directors: List<String> = emptyList(),
     val overview: String? = null,
@@ -137,40 +138,109 @@ object TvEnrichment {
 
     suspend fun castFor(response: LoadResponse): List<TvPerson> = of(response)?.cast.orEmpty()
 
-    private suspend fun fetchCinemetaEnriched(response: LoadResponse): TvEnriched? = runCatching {
-        val cinemetaType = if (response.type == TvType.TvSeries || response.type == TvType.Anime || response.type == TvType.AsianDrama) "series" else "movie"
-        val q = URLEncoder.encode(cleanTitle(response.name), "UTF-8").replace("+", "%20")
-        val cat = tvMapper.readTree(app.get("https://v3-cinemeta.strem.io/catalog/$cinemetaType/top/search=$q.json", timeout = 12).text)
-        val imdb = cat.path("metas").firstOrNull()?.path("id")?.asText()?.takeIf { it.startsWith("tt") } ?: return null
-        val meta = tvMapper.readTree(app.get("https://v3-cinemeta.strem.io/meta/$cinemetaType/$imdb.json", timeout = 12).text).path("meta")
+    suspend fun findDirectorAndImdb(title: String, type: TvType, itemUrl: String = ""): Pair<String?, String?> = withContext(Dispatchers.IO) {
+        if (type == TvType.Live) return@withContext null to null
+        val cinemetaType = if (type == TvType.TvSeries || type == TvType.Anime || type == TvType.AsianDrama) "series" else "movie"
+        val imdb = Regex("tt\\d{5,}").find(itemUrl)?.value ?: runCatching {
+            val q = URLEncoder.encode(cleanTitle(title), "UTF-8").replace("+", "%20")
+            val cat = tvMapper.readTree(app.get("https://v3-cinemeta.strem.io/catalog/$cinemetaType/top/search=$q.json", timeout = 8).text)
+            cat.path("metas").firstOrNull()?.path("id")?.asText()?.takeIf { it.startsWith("tt") }
+        }.getOrNull() ?: return@withContext null to null
 
-        val episodes = mutableMapOf<String, TvEpisodeExtra>()
-        meta.path("videos").forEach { v ->
-            val s = v.path("season").asInt(1)
-            val e = v.path("episode").asInt(v.path("number").asInt(0))
-            if (e > 0) {
-                episodes["$s:$e"] = TvEpisodeExtra(
-                    title = v.path("name").asText().ifBlank { null },
-                    overview = v.path("overview").asText().ifBlank { v.path("description").asText() }.ifBlank { null },
-                    thumbnail = v.path("thumbnail").asText().takeIf { it.startsWith("http") },
-                )
+        val tmdbMeta = fetchTmdbAddonMeta(cinemetaType, imdb)
+        val tmdbDir = tmdbMeta?.first?.takeIf { it.isNotEmpty() }?.take(2)?.joinToString(", ")
+        if (!tmdbDir.isNullOrBlank()) return@withContext tmdbDir to imdb
+
+        val cinemetaDir = runCatching {
+            val meta = tvMapper.readTree(app.get("https://v3-cinemeta.strem.io/meta/$cinemetaType/$imdb.json", timeout = 8).text).path("meta")
+            meta.path("director").mapNotNull { it.asText().takeIf { d -> d.isNotBlank() } }.take(2).joinToString(", ").ifBlank { null }
+        }.getOrNull()
+        cinemetaDir to imdb
+    }
+
+    internal fun parseTmdbAddonMeta(meta: com.fasterxml.jackson.databind.JsonNode): Pair<List<String>, List<TvPerson>> {
+        val directors = buildList {
+            meta.path("director").forEach { n ->
+                val d = n.asText().trim()
+                if (d.isNotEmpty() && d !in this) add(d)
+            }
+            meta.path("app_extras").path("directors").forEach { n ->
+                val d = (if (n.isObject) n.path("name").asText() else n.asText()).trim()
+                if (d.isNotEmpty() && d !in this) add(d)
             }
         }
-        val castNames = meta.path("cast").mapNotNull { it.asText().takeIf { n -> n.isNotBlank() } }
-        val wikiCast = fetchWikidataCast(imdb)
-        val mergedCast = linkedMapOf<String, TvPerson>()
-        wikiCast.forEach { mergedCast.putIfAbsent(it.name.lowercase(), it) }
-        castNames.forEach { mergedCast.putIfAbsent(it.lowercase(), TvPerson(name = it)) }
+        val cast = meta.path("app_extras").path("cast").take(15).mapNotNull { c ->
+            val name = c.path("name").asText().trim().takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            val rawPhoto = c.path("photo").asText().trim()
+            val photo = when {
+                rawPhoto.startsWith("http") -> rawPhoto
+                rawPhoto.startsWith("/") -> "https://image.tmdb.org/t/p/w342$rawPhoto"
+                else -> null
+            }
+            val role = c.path("character").asText().trim().ifBlank { null }
+            TvPerson(name = name, role = role, photo = photo)
+        }
+        return directors to cast
+    }
 
-        TvEnriched(
-            imdbRating = meta.path("imdbRating").asText().takeIf { it.isNotBlank() && it != "0" },
-            directors = meta.path("director").mapNotNull { it.asText().takeIf { d -> d.isNotBlank() } },
-            overview = meta.path("description").asText().takeIf { it.isNotBlank() },
-            background = meta.path("background").asText().takeIf { it.startsWith("http") },
-            logo = meta.path("logo").asText().takeIf { it.startsWith("http") },
-            cast = mergedCast.values.take(14).toList(),
-            episodes = episodes,
-        )
+    private suspend fun fetchTmdbAddonMeta(cinemetaType: String, imdbId: String): Pair<List<String>, List<TvPerson>>? = runCatching {
+        val text = app.get("https://tmdb.elfhosted.com/meta/$cinemetaType/$imdbId.json", headers = headers, timeout = 8).text
+        val meta = tvMapper.readTree(text).path("meta")
+        if (meta.isMissingNode || meta.isNull) null else parseTmdbAddonMeta(meta)
+    }.getOrNull()
+
+    private suspend fun fetchCinemetaEnriched(response: LoadResponse): TvEnriched? = runCatching {
+        val cinemetaType = if (response.type == TvType.TvSeries || response.type == TvType.Anime || response.type == TvType.AsianDrama) "series" else "movie"
+        val imdb = Regex("tt\\d{5,}").find(response.url)?.value ?: run {
+            val q = URLEncoder.encode(cleanTitle(response.name), "UTF-8").replace("+", "%20")
+            val cat = tvMapper.readTree(app.get("https://v3-cinemeta.strem.io/catalog/$cinemetaType/top/search=$q.json", timeout = 12).text)
+            cat.path("metas").firstOrNull()?.path("id")?.asText()?.takeIf { it.startsWith("tt") }
+        } ?: return null
+
+        coroutineScope {
+            val metaDef = async {
+                runCatching { tvMapper.readTree(app.get("https://v3-cinemeta.strem.io/meta/$cinemetaType/$imdb.json", timeout = 12).text).path("meta") }.getOrNull()
+            }
+            val tmdbDef = async { fetchTmdbAddonMeta(cinemetaType, imdb) }
+            val meta = metaDef.await() ?: return@coroutineScope null
+            val tmdbExtra = tmdbDef.await()
+
+            val episodes = mutableMapOf<String, TvEpisodeExtra>()
+            meta.path("videos").forEach { v ->
+                val s = v.path("season").asInt(1)
+                val e = v.path("episode").asInt(v.path("number").asInt(0))
+                if (e > 0) {
+                    episodes["$s:$e"] = TvEpisodeExtra(
+                        title = v.path("name").asText().ifBlank { null },
+                        overview = v.path("overview").asText().ifBlank { v.path("description").asText() }.ifBlank { null },
+                        thumbnail = v.path("thumbnail").asText().takeIf { it.startsWith("http") },
+                    )
+                }
+            }
+            val tmdbCast = tmdbExtra?.second.orEmpty()
+            val castNames = meta.path("cast").mapNotNull { it.asText().takeIf { n -> n.isNotBlank() } }
+            val mergedCast = linkedMapOf<String, TvPerson>()
+            // Principal billed cast from TMDB addon first (15 top-billed stars with high-res portraits!)
+            tmdbCast.forEach { mergedCast.putIfAbsent(it.name.lowercase(), it) }
+            if (mergedCast.size < 6) {
+                fetchWikidataCast(imdb).forEach { mergedCast.putIfAbsent(it.name.lowercase(), it) }
+            }
+            castNames.forEach { mergedCast.putIfAbsent(it.lowercase(), TvPerson(name = it)) }
+
+            val cinemetaDirs = meta.path("director").mapNotNull { it.asText().takeIf { d -> d.isNotBlank() } }
+            val directors = (tmdbExtra?.first.orEmpty() + cinemetaDirs).distinct()
+
+            TvEnriched(
+                imdbId = imdb,
+                imdbRating = meta.path("imdbRating").asText().takeIf { it.isNotBlank() && it != "0" },
+                directors = directors,
+                overview = meta.path("description").asText().takeIf { it.isNotBlank() },
+                background = meta.path("background").asText().takeIf { it.startsWith("http") },
+                logo = meta.path("logo").asText().takeIf { it.startsWith("http") },
+                cast = mergedCast.values.take(15).toList(),
+                episodes = episodes,
+            )
+        }
     }.getOrNull()
 
     private suspend fun fetchTmdbOverlay(response: LoadResponse, base: TvEnriched, apiKey: String): TvEnriched = runCatching {

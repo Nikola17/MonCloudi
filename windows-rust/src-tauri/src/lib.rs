@@ -570,7 +570,7 @@ pub fn run() {
     }));
 
     let http = Client::builder()
-        .user_agent("MonCloudi-Rust/4.6.6")
+        .user_agent("MonCloudi-Rust/4.6.7")
         .pool_max_idle_per_host(12)
         .timeout(Duration::from_secs(25))
         .build()

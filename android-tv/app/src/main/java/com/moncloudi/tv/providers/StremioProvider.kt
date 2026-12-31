@@ -23,6 +23,7 @@ import com.lagradost.cloudstream3.newTvSeriesSearchResponse
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.newExtractorLink
+import com.moncloudi.tv.core.ExternalSubtitle
 import com.moncloudi.tv.core.StremioAddonEntry
 import com.moncloudi.tv.core.TvLogger
 import com.moncloudi.tv.core.TvStore
@@ -216,6 +217,65 @@ object StremioHub {
             runCatching { addon.subtitles(type, id) }.getOrDefault(emptyList()).forEach { results.add(it) }
         }
         return results
+    }
+
+    /**
+     * Free zero-config online subtitle lookup (OpenSubtitles v3 public Stremio addon + enabled Stremio subtitle addons).
+     * Prioritizes user's preferred subtitle languages (FR first by default, then EN).
+     */
+    suspend fun fetchOnlineSubtitles(
+        type: String,
+        imdbId: String,
+        season: Int? = null,
+        episode: Int? = null,
+    ): List<ExternalSubtitle> = withContext(Dispatchers.IO) {
+        val cleanImdb = imdbId.trim()
+        if (!cleanImdb.startsWith("tt")) return@withContext emptyList()
+        val stremioType = if (type == "series" || type == "anime") "series" else "movie"
+        val queryId = if (stremioType == "series" && !cleanImdb.contains(":") && season != null && episode != null) {
+            "$cleanImdb:$season:$episode"
+        } else {
+            cleanImdb
+        }
+        val encoded = URLEncoder.encode(queryId, "UTF-8").replace("+", "%20")
+        val collected = mutableListOf<ExternalSubtitle>()
+
+        // 1. Public OpenSubtitles v3 Stremio endpoint (free, zero API key)
+        runCatching {
+            val text = app.get("https://opensubtitles-v3.strem.io/subtitles/$stremioType/$encoded.json", timeout = 12).text
+            tvMapper.readTree(text).path("subtitles").forEach { s ->
+                val url = s.path("url").asText().takeIf { it.startsWith("http") } ?: return@forEach
+                val lang = s.path("lang").asText("Sous-titre").trim().ifBlank { "Sous-titre" }
+                collected += ExternalSubtitle(label = "$lang · OpenSubtitles", url = url, lang = lang)
+            }
+        }
+
+        // 2. Installed Stremio subtitle addons
+        runCatching {
+            allSubtitlesFor(stremioType, queryId).forEach { s ->
+                val url = s.path("url").asText().takeIf { it.startsWith("http") } ?: return@forEach
+                val lang = s.path("lang").asText("Sous-titre").trim().ifBlank { "Sous-titre" }
+                collected += ExternalSubtitle(label = "$lang · Stremio", url = url, lang = lang)
+            }
+        }
+
+        val prefLangs = TvStore.settings.subtitleLanguages
+            .split(',')
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+            .ifEmpty { listOf("fr", "fre", "fra", "french") }
+
+        collected
+            .distinctBy { it.url }
+            .sortedBy { sub ->
+                val l = sub.lang.lowercase()
+                when {
+                    prefLangs.any { l == it || l.startsWith(it) } -> 0
+                    l == "en" || l == "eng" || l.startsWith("english") -> 1
+                    else -> 2
+                }
+            }
+            .take(30)
     }
 }
 

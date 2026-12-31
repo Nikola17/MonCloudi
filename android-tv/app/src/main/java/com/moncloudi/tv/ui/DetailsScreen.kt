@@ -48,6 +48,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -69,6 +71,7 @@ import com.lagradost.cloudstream3.TvType
 import com.moncloudi.tv.core.ExternalSubtitle
 import com.moncloudi.tv.core.PlaySession
 import com.moncloudi.tv.core.PlayableLink
+import com.moncloudi.tv.core.PlayerEpisode
 import com.moncloudi.tv.core.TvStore
 import com.moncloudi.tv.core.WatchStatus
 import com.moncloudi.tv.core.toSavedItem
@@ -98,41 +101,69 @@ private fun episodesByDubOf(data: LoadResponse): Map<DubStatus?, List<Episode>> 
     else -> emptyMap()
 }
 
+private fun buildPlayerEpisodes(episodes: List<Episode>): List<PlayerEpisode> =
+    episodes.mapIndexed { i, ep ->
+        val s = ep.season
+        val e = ep.episode ?: (i + 1)
+        val code = if (s == 0) "Spécial $e" else "S${s ?: 1}E$e"
+        PlayerEpisode(label = code, title = ep.name?.takeIf { it.isNotBlank() }, season = s, episode = e)
+    }
+
 suspend fun launchBestPlayback(
     api: MainAPI,
     response: LoadResponse,
     onPlaySession: (PlaySession) -> Unit,
     onToast: (String) -> Unit,
+    episodeIndex: Int = 0,
 ) {
     val allEps = episodesByDubOf(response).values.firstOrNull().orEmpty()
+    val playerEps = buildPlayerEpisodes(allEps)
+    val safeEpIdx = if (allEps.isNotEmpty()) episodeIndex.coerceIn(0, allEps.lastIndex) else -1
+    val activeEp = allEps.getOrNull(safeEpIdx)
     val (data, epLabel, isLive) = when {
         response is LiveStreamLoadResponse -> Triple(response.dataUrl, "En direct", true)
         response is MovieLoadResponse -> Triple(response.dataUrl, null, false)
-        allEps.isNotEmpty() -> {
-            val ep = allEps.first()
-            Triple(ep.data, "S${ep.season ?: 1}·E${ep.episode ?: 1}", false)
+        activeEp != null -> {
+            val s = activeEp.season
+            val e = activeEp.episode ?: (safeEpIdx + 1)
+            val prefix = if (s == 0) "Spécial $e" else "S${s ?: 1}·E$e"
+            Triple(activeEp.data, prefix + (activeEp.name?.takeIf { it.isNotBlank() }?.let { " — $it" } ?: ""), false)
         }
         else -> {
             onToast("Aucune source lisible")
             return
         }
     }
-    val (links, subs) = TvLinkResolver.resolve(api, data, isLive, response = response, season = allEps.firstOrNull()?.season, episode = allEps.firstOrNull()?.episode)
+    val (links, subs) = TvLinkResolver.resolve(api, data, isLive, response = response, season = activeEp?.season, episode = activeEp?.episode)
     if (links.isEmpty()) {
         onToast("Aucune source trouvée")
         return
     }
     val skipSegs = if (!isLive) TvLinkResolver.skipSegmentsFor(api, data) else emptyList()
+    val enrichedQuick = if (!isLive) withTimeoutOrNull(1_500) { runCatching { TvEnrichment.of(response) }.getOrNull() } else null
+    val isMovie = response is MovieLoadResponse || (allEps.isEmpty() && !isLive)
+    val director = if (isMovie) enrichedQuick?.directors?.take(2)?.joinToString(", ")?.ifBlank { null } else null
+    val imdbId = enrichedQuick?.imdbId ?: Regex("tt\\d{5,}").find(response.url)?.value ?: Regex("tt\\d{5,}").find(data)?.value
     val preferred = TvStore.preferredSource(api.name, response.url)
     val startIdx = if (preferred != null) links.indexOfFirst { it.name == preferred }.coerceAtLeast(0) else 0
     TvStore.recordHistory(response.toSavedItem(), epLabel, data)
     val resumeSec = if (!isLive && TvStore.settings.resumePlayback) {
         TvStore.progressOf(api.name, data)?.takeIf { !it.finished }?.positionSec ?: 0.0
     } else 0.0
+    val nextEp: Pair<String, () -> Unit>? = allEps.getOrNull(safeEpIdx + 1)?.let { nxt ->
+        val nxtLabel = "S${nxt.season ?: 1}·E${nxt.episode ?: (safeEpIdx + 2)}" + (nxt.name?.let { " · $it" } ?: "")
+        nxtLabel to {
+            TvAppScope.launch { launchBestPlayback(api, response, onPlaySession, onToast, safeEpIdx + 1) }
+        }
+    }
     onPlaySession(
         PlaySession(
             title = response.name,
             subtitle = epLabel,
+            director = director,
+            imdbId = imdbId,
+            season = activeEp?.season,
+            episodeNumber = activeEp?.episode,
             apiName = api.name,
             itemUrl = response.url,
             posterUrl = response.posterUrl,
@@ -143,6 +174,15 @@ suspend fun launchBestPlayback(
             subtitles = subs,
             isLive = isLive,
             resumeFromSec = resumeSec,
+            nextEpisodeTitle = nextEp?.first,
+            nextEpisode = nextEp?.second,
+            episodes = playerEps,
+            currentEpisodeIndex = safeEpIdx,
+            onPickEpisode = if (allEps.size > 1) {
+                { targetIdx ->
+                    TvAppScope.launch { launchBestPlayback(api, response, onPlaySession, onToast, targetIdx) }
+                }
+            } else null,
             skipSegments = skipSegs,
         ),
     )
@@ -224,6 +264,7 @@ fun TvDetailsScreen(
             val episodesByDub = remember(loaded) { episodesByDubOf(loaded) }
             var selectedDub by remember(loaded) { mutableStateOf(episodesByDub.keys.firstOrNull()) }
             val episodes = episodesByDub[selectedDub].orEmpty()
+            val playerEpisodes = remember(episodes) { buildPlayerEpisodes(episodes) }
             val seasons = remember(episodes) { episodes.map { it.season }.distinct().sortedBy { it ?: Int.MAX_VALUE } }
             val lastWatched = TvStore.library.history.firstOrNull { it.item.apiName == loaded.apiName && it.item.url == loaded.url }
             var selectedSeason by remember(loaded, selectedDub) {
@@ -231,6 +272,12 @@ fun TvDetailsScreen(
                     episodes.firstOrNull { it.data == lastWatched?.episodeData }?.season ?: seasons.firstOrNull(),
                 )
             }
+            val playBtnFocus = remember(loaded.url) { FocusRequester() }
+            LaunchedEffect(loaded.url) {
+                runCatching { playBtnFocus.requestFocus() }
+            }
+            val isMovie = loaded is MovieLoadResponse || (episodes.isEmpty() && loaded !is LiveStreamLoadResponse)
+            val currentDirector = if (isMovie) enriched?.directors?.take(2)?.joinToString(", ")?.ifBlank { null } else null
 
             fun startPlay(
                 dataUrl: String,
@@ -239,6 +286,8 @@ fun TvDetailsScreen(
                 nextEp: Pair<String, () -> Unit>? = null,
                 season: Int? = null,
                 episode: Int? = null,
+                episodeIndex: Int = -1,
+                onPickEp: ((Int) -> Unit)? = null,
             ) {
                 if (resolving) return
                 val isLive = loaded is LiveStreamLoadResponse
@@ -261,10 +310,15 @@ fun TvDetailsScreen(
                             val resumeSec = if (!isLive && TvStore.settings.resumePlayback) {
                                 TvStore.progressOf(api.name, dataUrl)?.takeIf { !it.finished }?.positionSec ?: 0.0
                             } else 0.0
+                            val imdb = enriched?.imdbId ?: Regex("tt\\d{5,}").find(loaded.url)?.value ?: Regex("tt\\d{5,}").find(dataUrl)?.value
                             onPlaySession(
                                 PlaySession(
                                     title = loaded.name,
                                     subtitle = epLabel,
+                                    director = if (isMovie) enriched?.directors?.take(2)?.joinToString(", ")?.ifBlank { null } else null,
+                                    imdbId = imdb,
+                                    season = season,
+                                    episodeNumber = episode,
                                     apiName = api.name,
                                     itemUrl = loaded.url,
                                     posterUrl = loaded.posterUrl,
@@ -277,6 +331,9 @@ fun TvDetailsScreen(
                                     resumeFromSec = resumeSec,
                                     nextEpisodeTitle = nextEp?.first,
                                     nextEpisode = nextEp?.second,
+                                    episodes = playerEpisodes,
+                                    currentEpisodeIndex = episodeIndex,
+                                    onPickEpisode = onPickEp,
                                     skipSegments = skipSegs,
                                 ),
                             )
@@ -289,12 +346,19 @@ fun TvDetailsScreen(
 
             fun playEpisodeAt(index: Int, chooseSource: Boolean = false) {
                 val ep = episodes.getOrNull(index) ?: return
-                val epLabel = "S${ep.season ?: 1}·E${ep.episode ?: (index + 1)}" + (ep.name?.let { " — $it" } ?: "")
+                val s = ep.season
+                val epNum = ep.episode ?: (index + 1)
+                val prefix = if (s == 0) "Spécial $epNum" else "S${s ?: 1}·E$epNum"
+                val epLabel = prefix + (ep.name?.takeIf { it.isNotBlank() }?.let { " — $it" } ?: "")
                 val next = episodes.getOrNull(index + 1)?.let { nxt ->
-                    val nxtLabel = "S${nxt.season ?: 1}·E${nxt.episode ?: (index + 2)}" + (nxt.name?.let { " · $it" } ?: "")
+                    val nxtS = nxt.season
+                    val nxtE = nxt.episode ?: (index + 2)
+                    val nxtPrefix = if (nxtS == 0) "Spécial $nxtE" else "S${nxtS ?: 1}·E$nxtE"
+                    val nxtLabel = nxtPrefix + (nxt.name?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: "")
                     nxtLabel to { playEpisodeAt(index + 1, false) }
                 }
-                startPlay(ep.data, epLabel, chooseSource, next, season = ep.season, episode = ep.episode ?: (index + 1))
+                val picker: ((Int) -> Unit)? = if (episodes.size > 1) { targetIdx -> playEpisodeAt(targetIdx, false) } else null
+                startPlay(ep.data, epLabel, chooseSource, next, season = s, episode = epNum, episodeIndex = index, onPickEp = picker)
             }
 
             // Pick smart start target (resume last watched episode or next unwatched, identical to PC PlayQueue.startIndex)
@@ -443,10 +507,15 @@ fun TvDetailsScreen(
                                             mainEpShort != null -> "Lire $mainEpShort"
                                             else -> "Lire"
                                         }
-                                        TvButton(playLabel, primary = true, onClick = {
-                                            if (mainEpIndex >= 0) playEpisodeAt(mainEpIndex, false)
-                                            else startPlay(mainDataUrl, if (loaded is LiveStreamLoadResponse) "En direct" else null, false)
-                                        }) { fg ->
+                                        TvButton(
+                                            label = playLabel,
+                                            whiteHero = true,
+                                            modifier = Modifier.focusRequester(playBtnFocus),
+                                            onClick = {
+                                                if (mainEpIndex >= 0) playEpisodeAt(mainEpIndex, false)
+                                                else startPlay(mainDataUrl, if (loaded is LiveStreamLoadResponse) "En direct" else null, false)
+                                            },
+                                        ) { fg ->
                                             Icon(Icons.Default.PlayArrow, null, tint = fg, modifier = Modifier.size(19.dp))
                                             Spacer(Modifier.width(5.dp))
                                         }
@@ -645,10 +714,16 @@ fun TvDetailsScreen(
                                         onClick = {
                                             TvStore.setPreferredSource(api.name, loaded.url, link.name)
                                             TvStore.recordHistory(saved, mainEpShort, mainDataUrl)
+                                            val curEp = episodes.getOrNull(mainEpIndex)
+                                            val imdb = enriched?.imdbId ?: Regex("tt\\d{5,}").find(loaded.url)?.value ?: Regex("tt\\d{5,}").find(mainDataUrl)?.value
                                             onPlaySession(
                                                 PlaySession(
                                                     title = loaded.name,
                                                     subtitle = mainEpShort,
+                                                    director = currentDirector,
+                                                    imdbId = imdb,
+                                                    season = curEp?.season,
+                                                    episodeNumber = curEp?.episode,
                                                     apiName = api.name,
                                                     itemUrl = loaded.url,
                                                     posterUrl = loaded.posterUrl,
@@ -659,6 +734,9 @@ fun TvDetailsScreen(
                                                     subtitles = subs,
                                                     isLive = loaded is LiveStreamLoadResponse,
                                                     resumeFromSec = mainProgress?.positionSec ?: 0.0,
+                                                    episodes = playerEpisodes,
+                                                    currentEpisodeIndex = mainEpIndex,
+                                                    onPickEpisode = if (episodes.size > 1) { targetIdx -> playEpisodeAt(targetIdx, false) } else null,
                                                 ),
                                             )
                                         },
@@ -716,10 +794,17 @@ fun TvDetailsScreen(
                                         val resumeSec = if (!isLive && TvStore.settings.resumePlayback) {
                                             TvStore.progressOf(api.name, dataUrl)?.takeIf { !it.finished }?.positionSec ?: 0.0
                                         } else 0.0
+                                        val matchEpIdx = episodes.indexOfFirst { it.data == dataUrl }
+                                        val matchEp = episodes.getOrNull(matchEpIdx)
+                                        val imdb = enriched?.imdbId ?: Regex("tt\\d{5,}").find(loaded.url)?.value ?: Regex("tt\\d{5,}").find(dataUrl)?.value
                                         onPlaySession(
                                             PlaySession(
                                                 title = loaded.name,
                                                 subtitle = epLabel,
+                                                director = currentDirector,
+                                                imdbId = imdb,
+                                                season = matchEp?.season,
+                                                episodeNumber = matchEp?.episode,
                                                 apiName = api.name,
                                                 itemUrl = loaded.url,
                                                 posterUrl = loaded.posterUrl,
@@ -730,6 +815,9 @@ fun TvDetailsScreen(
                                                 subtitles = subs,
                                                 isLive = isLive,
                                                 resumeFromSec = resumeSec,
+                                                episodes = playerEpisodes,
+                                                currentEpisodeIndex = matchEpIdx,
+                                                onPickEpisode = if (episodes.size > 1) { targetIdx -> playEpisodeAt(targetIdx, false) } else null,
                                             ),
                                         )
                                     },

@@ -103,7 +103,7 @@ impl MediaServerEngine {
 
     pub async fn jellyfin_login(&self, server_url: &str, username: &str, password: &str) -> Result<Value, String> {
         let base = server_url.trim().trim_end_matches('/');
-        let auth_hdr = "MediaBrowser Client=\"MonCloudi\", Device=\"Windows\", DeviceId=\"moncloudi-rust\", Version=\"4.6.6\"";
+        let auth_hdr = "MediaBrowser Client=\"MonCloudi\", Device=\"Windows\", DeviceId=\"moncloudi-rust\", Version=\"4.6.7\"";
         let resp: Value = self
             .http
             .post(format!("{base}/Users/AuthenticateByName"))

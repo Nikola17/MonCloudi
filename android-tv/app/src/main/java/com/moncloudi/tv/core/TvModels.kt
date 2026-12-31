@@ -143,6 +143,7 @@ data class TvSettings(
     val subtitleOutlineColor: Long = 0xFF000000,
     val subtitleBackground: Int = 0, // 0..100 %
     val subtitleBold: Boolean = false,
+    val subtitleDelaySec: Float = 0.0f,
 
     // Fournisseurs
     val providerLanguages: Set<String> = emptySet(),
@@ -240,9 +241,25 @@ data class ExternalSubtitle(
     val lang: String = "",
 )
 
+data class PlayerEpisode(
+    val label: String,
+    val title: String? = null,
+    val season: Int? = null,
+    val episode: Int? = null,
+)
+
+data class PlayerChannel(
+    val name: String,
+    val group: String? = null,
+)
+
 data class PlaySession(
     val title: String,
     val subtitle: String? = null,
+    val director: String? = null,
+    val imdbId: String? = null,
+    val season: Int? = null,
+    val episodeNumber: Int? = null,
     val apiName: String,
     val itemUrl: String,
     val posterUrl: String? = null,
@@ -255,6 +272,12 @@ data class PlaySession(
     val resumeFromSec: Double = 0.0,
     val nextEpisodeTitle: String? = null,
     val nextEpisode: (() -> Unit)? = null,
+    val episodes: List<PlayerEpisode> = emptyList(),
+    val currentEpisodeIndex: Int = -1,
+    val onPickEpisode: ((Int) -> Unit)? = null,
+    val channels: List<PlayerChannel> = emptyList(),
+    val currentChannelIndex: Int = -1,
+    val onPickChannel: ((Int) -> Unit)? = null,
     val onPrevChannel: (() -> Unit)? = null,
     val onNextChannel: (() -> Unit)? = null,
     val liveProgramLabel: String? = null,

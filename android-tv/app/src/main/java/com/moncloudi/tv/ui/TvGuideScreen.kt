@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.lagradost.cloudstream3.TvType
 import com.moncloudi.tv.core.PlaySession
+import com.moncloudi.tv.core.PlayerChannel
 import com.moncloudi.tv.core.SavedItem
 import com.moncloudi.tv.core.TvStore
 import com.moncloudi.tv.plugins.TvPluginManager
@@ -146,6 +147,7 @@ fun TvGuideScreen(
             val progLabel = nowProg?.let { "${hhmm(it.startMs)}–${hhmm(it.stopMs)} · ${it.title}" }
             val prevIdx = if (list.size > 1) (idx - 1 + list.size) % list.size else -1
             val nextIdx = if (list.size > 1) (idx + 1) % list.size else -1
+            val playerChannels = list.map { PlayerChannel(it.name, it.group) }
             onPlaySession(
                 PlaySession(
                     title = ch.name,
@@ -159,6 +161,9 @@ fun TvGuideScreen(
                     subtitles = subs,
                     isLive = true,
                     liveProgramLabel = progLabel,
+                    channels = playerChannels,
+                    currentChannelIndex = idx,
+                    onPickChannel = if (list.size > 1) { targetIdx -> launchChannel(acc, list, targetIdx) } else null,
                     onPrevChannel = if (prevIdx >= 0) ({ launchChannel(acc, list, prevIdx) }) else null,
                     onNextChannel = if (nextIdx >= 0) ({ launchChannel(acc, list, nextIdx) }) else null,
                 ),
