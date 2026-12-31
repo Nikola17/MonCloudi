@@ -58,10 +58,13 @@ object MediaServerSync {
         "X-Plex-Product" to "MonCloudi",
     )
 
-    private fun jellyfinHeaders(account: MediaServerAccount) = mapOf(
-        "Authorization" to "MediaBrowser Client=\"MonCloudi\", Device=\"PC\", DeviceId=\"${account.clientId}\", Version=\"4.0.0\", Token=\"${account.accessToken}\"",
-        "Content-Type" to "application/json",
-    )
+    private fun jellyfinHeaders(account: MediaServerAccount) = buildMap {
+        val auth = "MediaBrowser Client=\"MonCloudi\", Device=\"PC\", DeviceId=\"${account.clientId}\", Version=\"5.0.0\", Token=\"${account.accessToken}\""
+        put("Authorization", auth)
+        put("X-Emby-Authorization", auth)
+        if (account.accessToken.isNotBlank()) put("X-Emby-Token", account.accessToken)
+        put("Content-Type", "application/json")
+    }
 
     /** Plex timeline: GET /:/timeline?ratingKey=…&key=/library/metadata/…&state=…&time=…&duration=… (ms). */
     private suspend fun reportPlex(account: MediaServerAccount, ratingKey: String, pos: Double?, dur: Double?, state: String) {

@@ -101,6 +101,26 @@ internal fun formatFps(raw: String?): String? {
     return "%.2f fps".format(java.util.Locale.ROOT, fps).replace(".00 fps", " fps")
 }
 
+/**
+ * Cinema Finish Time: estimates real clock end time (« Fini à 22h45 »), subtracting typical end
+ * credits (-5 min for movies, -2 min for series) and accounting for playback speed. Pure (unit tested).
+ */
+fun formatFinishTime(
+    positionSec: Double,
+    durationSec: Double,
+    isSeries: Boolean,
+    speed: Double = 1.0,
+    now: java.time.ZonedDateTime = java.time.ZonedDateTime.now(),
+): String? {
+    if (durationSec <= 0.0 || positionSec < 0.0) return null
+    val effectiveSpeed = speed.coerceIn(0.25, 3.0)
+    val rawRemaining = ((durationSec - positionSec).coerceAtLeast(0.0) / effectiveSpeed).toLong()
+    val creditOffsetSec = if (isSeries) 120L else 300L
+    val adjustedRemaining = if (rawRemaining > creditOffsetSec) rawRemaining - creditOffsetSec else rawRemaining
+    val end = now.plusSeconds(adjustedRemaining)
+    return "Fini à %02dh%02d".format(end.hour, end.minute)
+}
+
 /** The display refresh rate (Hz) of the main screen, null when unavailable (headless…). */
 internal fun currentRefreshRate(): Int? = runCatching {
     java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment()
@@ -130,6 +150,17 @@ object PlayerController {
         private set
     var subScale by mutableDoubleStateOf(1.0)
         private set
+    var audioDelay by mutableDoubleStateOf(0.0)
+        private set
+    /** Last non-null subtitle track id so quick ON/OFF toggle restores the exact track. */
+    @Volatile private var lastSubId: Int? = null
+    /** Active Live DVR stream recording (`stream-record`). */
+    var isRecording by mutableStateOf(false)
+        private set
+    var recordingStartedAt by mutableStateOf<Long?>(null)
+        private set
+    var recordingPath by mutableStateOf<String?>(null)
+        private set
     var speed by mutableDoubleStateOf(1.0)
         private set
     var volume by mutableIntStateOf(100)
@@ -158,7 +189,7 @@ object PlayerController {
     val subtitleTracks: List<MpvTrack> get() = tracks.filter { it.type == "sub" }
 
     val observedProperties = listOf(
-        "track-list", "aid", "sid", "sub-visibility", "sub-delay", "sub-scale",
+        "track-list", "aid", "sid", "sub-visibility", "sub-delay", "sub-scale", "audio-delay",
         "speed", "volume", "mute", "pause", "video-aspect-override", "panscan",
         "user-data/uosc/menu/type", "af",
     ) + STATS_PROPERTIES
@@ -179,6 +210,7 @@ object PlayerController {
 
     private fun resetState() {
         uoscMenuOpen = false
+        lastSubId = null
         ui {
             tracks = emptyList()
             activeAudioId = null
@@ -186,6 +218,10 @@ object PlayerController {
             subVisible = true
             subDelay = 0.0
             subScale = 1.0
+            audioDelay = Store.settings.audioDelaySec
+            isRecording = false
+            recordingStartedAt = null
+            recordingPath = null
             speed = 1.0
             volume = 100
             muted = false
@@ -210,10 +246,15 @@ object PlayerController {
                 ui { tracks = parsed }
             }
             "aid" -> ui { activeAudioId = value.takeIf { it.isInt || it.isLong }?.asInt() }
-            "sid" -> ui { activeSubId = value.takeIf { it.isInt || it.isLong }?.asInt() }
+            "sid" -> ui {
+                val id = value.takeIf { it.isInt || it.isLong }?.asInt()
+                activeSubId = id
+                if (id != null) lastSubId = id
+            }
             "sub-visibility" -> ui { subVisible = value.asBoolean(true) }
             "sub-delay" -> ui { subDelay = (value.asDouble(0.0) * 100.0).roundToInt() / 100.0 }
             "sub-scale" -> ui { subScale = (value.asDouble(1.0) * 100.0).roundToInt() / 100.0 }
+            "audio-delay" -> ui { audioDelay = (value.asDouble(0.0) * 1000.0).roundToInt() / 1000.0 }
             "speed" -> ui { speed = (value.asDouble(1.0) * 100.0).roundToInt() / 100.0 }
             "volume" -> ui { volume = value.asDouble(100.0).roundToInt().coerceIn(0, 150) }
             "mute" -> ui { muted = value.asBoolean(false) }
@@ -282,7 +323,10 @@ object PlayerController {
         val label = if (id == null) "Désactivés" else subtitleTracks.firstOrNull { it.id == id }?.label ?: "Piste $id"
         ui {
             activeSubId = id
-            if (id != null) subVisible = true
+            if (id != null) {
+                lastSubId = id
+                subVisible = true
+            }
         }
         scope.launch {
             if (id == null) {
@@ -295,6 +339,82 @@ object PlayerController {
                 )
             }
             MpvIpc.toScript(path, "status", "Sous-titres : $label")
+        }
+    }
+
+    /** Quick ON/OFF toggle for subtitles (long-press ST button or V shortcut), restoring the last track. */
+    fun toggleSubtitles() {
+        val path = ipc() ?: return
+        if (activeSubId != null && subVisible) {
+            ui { subVisible = false }
+            scope.launch {
+                MpvIpc.send(path, listOf("set_property", "sub-visibility", false))
+                MpvIpc.toScript(path, "status", "Sous-titres : Masqués")
+            }
+            return
+        }
+        val targetId = activeSubId ?: lastSubId ?: run {
+            val wanted = OnlineSubtitles.wantedLanguages()
+            subtitleTracks.firstOrNull { OnlineSubtitles.inferLangCode(it.lang ?: it.title) in wanted }?.id
+                ?: subtitleTracks.firstOrNull()?.id
+        }
+        if (targetId != null) {
+            selectSubtitle(targetId)
+        } else {
+            scope.launch { MpvIpc.toScript(path, "status", "Aucune piste de sous-titres disponible") }
+        }
+    }
+
+    /** Audio lip-sync delay (mpv `audio-delay`, in seconds, persisted across sessions). */
+    fun changeAudioDelay(seconds: Double) {
+        val rounded = (seconds.coerceIn(-5.0, 5.0) * 1000.0).roundToInt() / 1000.0
+        ui { audioDelay = rounded }
+        Store.updateSettings { it.copy(audioDelaySec = rounded) }
+        val path = ipc() ?: return
+        val ms = (rounded * 1000.0).roundToInt()
+        scope.launch {
+            MpvIpc.send(path, listOf("set_property", "audio-delay", rounded))
+            MpvIpc.toScript(path, "status", "Décalage audio : %+d ms".format(ms))
+        }
+    }
+
+    fun adjustAudioDelay(deltaSec: Double) = changeAudioDelay(audioDelay + deltaSec)
+
+    /** Live DVR recording via mpv's `stream-record` IPC property, saving to `AppDirs.downloads/Recordings/`. */
+    fun toggleRecording(channelName: String) {
+        val path = ipc() ?: return
+        if (isRecording) {
+            ui {
+                isRecording = false
+                recordingStartedAt = null
+            }
+            scope.launch {
+                MpvIpc.send(path, listOf("set_property", "stream-record", ""))
+                MpvIpc.toScript(path, "status", "Enregistrement sauvegardé")
+            }
+            return
+        }
+        val safeName = channelName.replace(Regex("[^\\p{L}\\p{N}._-]+"), "_").trim('_').ifBlank { "Live" }.take(50)
+        val stamp = java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"))
+        val dir = com.moncloudi.core.AppDirs.recordings
+        val file = File(dir, "${safeName}_$stamp.ts")
+        ui {
+            isRecording = true
+            recordingStartedAt = System.currentTimeMillis()
+            recordingPath = file.absolutePath
+        }
+        scope.launch {
+            val ok = MpvIpc.send(path, listOf("set_property", "stream-record", file.absolutePath))
+            if (ok) {
+                MpvIpc.toScript(path, "status", "● REC démarré : ${file.name}")
+            } else {
+                ui {
+                    isRecording = false
+                    recordingStartedAt = null
+                    recordingPath = null
+                }
+                MpvIpc.toScript(path, "status", "Impossible de démarrer l'enregistrement")
+            }
         }
     }
 

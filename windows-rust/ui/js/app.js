@@ -29,19 +29,36 @@
     searching: false,
     libraryTab: 'favorites',
     addonsTab: 'all',
-    guideState: { accountId: null, channels: [], epg: {}, group: '', loading: false },
+    guideState: { accountId: null, channels: [], epg: {}, group: '', search: '', loading: false },
+    sportsState: { leagues: [], events: [], league: 'all', loading: false, revealed: {} },
+    calendarState: { view: 'agenda', episodes: [], followedCount: 0, loading: false, year: new Date().getFullYear(), month: new Date().getMonth(), selectedDate: null },
+    cmdPaletteOpen: false,
+    cmdPaletteQuery: '',
+    cmdPaletteIdx: 0,
+    cmdPaletteItems: [],
+    lastBingeGroupBySeries: {},
     qrPollTimer: null,
     plexPollTimer: null,
+    trackerPollTimer: null,
+    reminderInterval: null,
 
     init: async function () {
       await Store.init();
       this.bindGlobalShortcuts();
+      this.startReminderWatcher();
       if (Store.settings.askProfileAtStartup && (Store.settings.profiles || []).length >= 2) {
         this.openProfilesGate(false);
+      }
+      var start = Store.settings.startupScreen || 'home';
+      if (['home', 'search', 'sports', 'calendar', 'library'].indexOf(start) >= 0) {
+        this.tab = start;
       }
       this.render();
       this.startHeroTimer();
       await this.bootstrapData();
+      if (start === 'guide') this.openGuide();
+      else if (start === 'sports') this.loadSports(false);
+      else if (start === 'calendar') this.loadCalendar(false);
     },
 
     bindGlobalShortcuts: function () {
@@ -49,6 +66,21 @@
       document.addEventListener('keydown', function (ev) {
         var tag = document.activeElement ? document.activeElement.tagName : '';
         var isInput = tag === 'INPUT' || tag === 'TEXTAREA';
+
+        // Global Command Palette (Ctrl+K)
+        if ((ev.ctrlKey || ev.metaKey) && (ev.key === 'k' || ev.key === 'K')) {
+          ev.preventDefault();
+          if (self.cmdPaletteOpen) self.closeCommandPalette();
+          else self.openCommandPalette();
+          return;
+        }
+        if (self.cmdPaletteOpen) {
+          if (ev.key === 'Escape') { ev.preventDefault(); self.closeCommandPalette(); return; }
+          if (ev.key === 'ArrowDown') { ev.preventDefault(); self.moveCmdSelection(1); return; }
+          if (ev.key === 'ArrowUp') { ev.preventDefault(); self.moveCmdSelection(-1); return; }
+          if (ev.key === 'Enter') { ev.preventDefault(); self.executeSelectedCmd(); return; }
+          return;
+        }
 
         if (root.MonCloudiPlayer && root.MonCloudiPlayer.active) {
           var P = root.MonCloudiPlayer;
@@ -69,10 +101,19 @@
           if (!isInput && ev.code === 'Space') { ev.preventDefault(); P.togglePlayPause(); return; }
           if (!isInput && (ev.key === 'm' || ev.key === 'M')) { ev.preventDefault(); P.toggleMute(); return; }
           if (!isInput && (ev.key === 'a' || ev.key === 'A')) { ev.preventDefault(); P.cycleAspect(); return; }
+          if (!isInput && (ev.key === 'g' || ev.key === 'G')) {
+            if (P.session && P.session.isLive) { ev.preventDefault(); P.togglePanel('epg'); return; }
+          }
+          if (!isInput && (ev.key === 'l' || ev.key === 'L')) {
+            if (P.session && P.session.isLive) { ev.preventDefault(); P.switchToLastChannel(); return; }
+          }
+          if (!isInput && (ev.key === 's' || ev.key === 'S' || ev.key === 'c' || ev.key === 'C')) {
+            if (P.session && !P.session.isLive) { ev.preventDefault(); P.quickToggleSubtitles(); return; }
+          }
           if (!isInput && (ev.key === 'z' || ev.key === 'Z')) { ev.preventDefault(); P.setSubDelay(P.subDelay - 0.1); self.toast('Décalage sous-titres : ' + (P.subDelay >= 0 ? '+' : '') + P.subDelay.toFixed(1) + ' s'); return; }
           if (!isInput && (ev.key === 'x' || ev.key === 'X')) { ev.preventDefault(); P.setSubDelay(P.subDelay + 0.1); self.toast('Décalage sous-titres : ' + (P.subDelay >= 0 ? '+' : '') + P.subDelay.toFixed(1) + ' s'); return; }
           if (!isInput && (ev.key === 'n' || ev.key === 'N')) {
-            if (P.session && P.session.onNextEpisode) { ev.preventDefault(); P.session.onNextEpisode(); return; }
+            if (P.session && P.session.onNextEpisode) { ev.preventDefault(); P.session.onNextEpisode(false); return; }
           }
           if (!isInput && ev.key === 'ArrowLeft') {
             ev.preventDefault();
@@ -163,8 +204,10 @@
         list.push({ key: 'stremio:account', kind: 'stremio', name: this.stremioProviderName || 'Compte Stremio' });
       }
       (Store.settings.mediaServerAccounts || []).filter(function (a) { return a.enabled !== false && a.accessToken; }).forEach(function (ms) {
-        var k = ms.kind === 'JELLYFIN' ? 'jellyfin' : 'plex';
-        list.push({ key: k + ':' + ms.id, kind: k, name: (k === 'plex' ? 'Plex · ' : 'Jellyfin · ') + ms.name, account: ms });
+        var kindUpper = String(ms.kind || 'PLEX').toUpperCase();
+        var k = kindUpper === 'EMBY' ? 'emby' : (kindUpper === 'JELLYFIN' ? 'jellyfin' : 'plex');
+        var lbl = k === 'plex' ? 'Plex · ' : (k === 'emby' ? 'Emby · ' : 'Jellyfin · ');
+        list.push({ key: k + ':' + ms.id, kind: k, name: lbl + ms.name, account: ms });
       });
       (Store.settings.iptvAccounts || []).filter(function (a) { return a.enabled !== false; }).forEach(function (ip) {
         list.push({ key: 'iptv:' + ip.id, kind: 'iptv', name: ip.name, account: ip });
@@ -206,7 +249,7 @@
       try {
         if (selected.kind === 'stremio') {
           this.homeSections = await Api.invoke('stremio_load_home');
-        } else if (selected.kind === 'plex' || selected.kind === 'jellyfin') {
+        } else if (selected.kind === 'plex' || selected.kind === 'jellyfin' || selected.kind === 'emby') {
           this.homeSections = await Api.invoke('media_server_load_home', { account: selected.account });
         } else if (selected.kind === 'cs3') {
           var rows = await Api.invoke('cs3_home', { provider: selected.cs3Name });
@@ -238,9 +281,20 @@
     openItem: async function (item, autoPlayNow) {
       var self = this;
       if (item.type === 'live') {
-        var liveSrcs = [{ name: item.name, url: item.url }];
+        var liveUrl = item.url;
+        if (item.isStalker && item.stalkerCmd) {
+          var stAcc = (Store.settings.iptvAccounts || []).find(function (a) { return a.id === item.accountId; });
+          if (stAcc) {
+            try {
+              liveUrl = await Api.invoke('iptv_resolve_stalker_link', { account: stAcc, cmd: item.stalkerCmd });
+            } catch (e) {
+              this.toast('Stalker : ' + e);
+            }
+          }
+        }
+        var liveSrcs = [{ name: item.name, url: liveUrl }];
         if (item.fallbackUrl) liveSrcs.push({ name: item.name + ' (TS)', url: item.fallbackUrl });
-        root.MonCloudiPlayer.open({ title: item.name, subtitle: item.group || item.apiName || 'Direct', isLive: true, sources: liveSrcs });
+        root.MonCloudiPlayer.open({ title: item.name, subtitle: item.group || item.apiName || 'Direct', isLive: true, channel: item, sources: liveSrcs });
         return;
       }
 
@@ -341,7 +395,7 @@
           subtitles: []
         };
       }
-      if (item.mediaKind === 'PLEX' || item.mediaKind === 'JELLYFIN') {
+      if (item.mediaKind === 'PLEX' || item.mediaKind === 'JELLYFIN' || item.mediaKind === 'EMBY') {
         var acc = (Store.settings.mediaServerAccounts || []).find(function (a) { return a.id === item.accountId; });
         if (acc) return await Api.invoke('media_server_load_streams', { account: acc, itemId: targetId || item.id });
       }
@@ -352,7 +406,7 @@
       return await Api.invoke('stremio_fetch_streams', { mediaType: item.type || 'movie', id: targetId || item.id });
     },
 
-    playFromDetails: async function (route, mode, epData, epLabel, forcedIdx) {
+    playFromDetails: async function (route, mode, epData, epLabel, forcedIdx, isAutoNext) {
       var self = this;
       var item = route.item;
       var meta = route.meta || {};
@@ -375,14 +429,14 @@
         if (!epLabel) epLabel = 'S' + curSeason + 'E' + curEpisode + (ep.title || ep.name ? (' · ' + (ep.title || ep.name)) : '');
         if (epIdx + 1 < episodes.length) {
           var nxt = episodes[epIdx + 1];
-          nextFn = function () {
-            self.playFromDetails(route, 'auto', nxt.directStreamUrl || nxt.id, 'S' + (nxt.season || 1) + 'E' + (nxt.episode || nxt.number || (epIdx + 2)));
+          nextFn = function (autoFlag) {
+            self.playFromDetails(route, 'auto', nxt.directStreamUrl || nxt.id, 'S' + (nxt.season || 1) + 'E' + (nxt.episode || nxt.number || (epIdx + 2)), null, !!autoFlag);
           };
         }
         pickEpFn = function (idx) {
           var target = episodes[idx];
           if (!target) return;
-          self.playFromDetails(route, 'auto', target.directStreamUrl || target.id, 'S' + (target.season || 1) + 'E' + (target.episode || target.number || (idx + 1)));
+          self.playFromDetails(route, 'auto', target.directStreamUrl || target.id, 'S' + (target.season || 1) + 'E' + (target.episode || target.number || (idx + 1)), null, false);
         };
       }
 
@@ -397,10 +451,20 @@
       }
       var imdbId = (meta.imdb_id || meta.id || item.id || '');
       if (String(imdbId).indexOf('tt') !== 0) imdbId = null;
+
+      var seriesKey = Api.itemKey(item.apiName, item.url);
+      var isMovie = (item.type === 'movie') && episodes.length === 0;
+      var director = '';
+      if (isMovie && meta.director) {
+        director = Array.isArray(meta.director) ? meta.director.filter(Boolean).slice(0, 2).join(', ') : String(meta.director).trim();
+      }
+
       var makeSession = function (idx) {
         return {
           title: meta.name || item.name,
           subtitle: epLabel || item.apiName,
+          director: director || null,
+          isMovie: isMovie,
           item: item,
           episodeData: targetData,
           episodes: episodes,
@@ -408,12 +472,18 @@
           episode: curEpisode,
           imdbId: imdbId,
           isLive: false,
+          _isAutoNext: !!isAutoNext,
           sources: streams,
           initialSourceIndex: idx,
           subtitles: bundle.subtitles || [],
           skipSegments: bundle.skipSegments || [],
           onNextEpisode: nextFn,
-          onPickEpisode: pickEpFn
+          onPickEpisode: pickEpFn,
+          onSourceUsed: function (src) {
+            if (src && src.bingeGroup) {
+              self.lastBingeGroupBySeries[seriesKey] = src.bingeGroup;
+            }
+          }
         };
       };
 
@@ -421,7 +491,17 @@
         root.MonCloudiPlayer.open(makeSession(forcedIdx));
         return;
       }
-      var playableIdx = streams.findIndex(function (s) { return !!s.url; });
+
+      var playableIdx = -1;
+      if (Store.settings.preferBingeGroup !== false && self.lastBingeGroupBySeries[seriesKey]) {
+        var wantedBg = String(self.lastBingeGroupBySeries[seriesKey]).toLowerCase();
+        playableIdx = streams.findIndex(function (s) {
+          return !!s.url && s.bingeGroup && String(s.bingeGroup).toLowerCase() === wantedBg;
+        });
+      }
+      if (playableIdx < 0) {
+        playableIdx = streams.findIndex(function (s) { return !!s.url; });
+      }
       if (mode === 'pick' || Store.settings.autoPlayBestSource === false || playableIdx < 0) {
         this.openSourcesModal(meta.name || item.name, epLabel, streams, makeSession);
       } else {
@@ -528,26 +608,282 @@
       this.render();
     },
 
-    openGuide: async function () {
-      this.stack.push({ kind: 'tvguide' });
+    ensureGuideDataLoaded: async function (force) {
       var accounts = (Store.settings.iptvAccounts || []).filter(function (a) { return a.enabled !== false; });
-      if (!accounts.length) { this.render(); return; }
+      if (!accounts.length) return;
       var acc = accounts[0];
-      this.guideState = { accountId: acc.id, channels: [], epg: {}, group: '', loading: true };
-      this.render();
+      if (!force && this.guideState.channels && this.guideState.channels.length && this.guideState.accountId === acc.id) {
+        return;
+      }
+      this.guideState.accountId = acc.id;
+      this.guideState.loading = true;
       try {
-        var bundle = await Api.invoke('iptv_load_account', { account: acc, force: false });
+        var bundle = await Api.invoke('iptv_load_account', { account: acc, force: !!force });
         this.guideState.channels = bundle.channels || [];
         this.guideState.loading = false;
-        this.render();
         if (bundle.epgUrl) {
-          this.guideState.epg = await Api.invoke('iptv_load_epg', { accountId: acc.id, epgUrl: bundle.epgUrl, force: false });
-          this.render();
+          this.guideState.epg = await Api.invoke('iptv_load_epg', { accountId: acc.id, epgUrl: bundle.epgUrl, force: !!force });
         }
       } catch (e) {
         this.guideState.loading = false;
+      }
+    },
+
+    openGuide: async function (force) {
+      if (!this.stack.length || this.stack[this.stack.length - 1].kind !== 'tvguide') {
+        this.stack.push({ kind: 'tvguide' });
+      }
+      var accounts = (Store.settings.iptvAccounts || []).filter(function (a) { return a.enabled !== false; });
+      if (!accounts.length) { this.render(); return; }
+      this.guideState.loading = true;
+      this.render();
+      await this.ensureGuideDataLoaded(!!force);
+      this.render();
+    },
+
+    loadSports: async function (force) {
+      this.sportsState.loading = true;
+      this.render();
+      try {
+        if (!this.sportsState.leagues.length) {
+          this.sportsState.leagues = await Api.invoke('sports_get_leagues');
+        }
+        var lg = (this.sportsState.league && this.sportsState.league !== 'all' && this.sportsState.league !== 'favorites') ? this.sportsState.league : null;
+        this.sportsState.events = await Api.invoke('sports_get_scoreboard', { league: lg, force: !!force });
+      } catch (e) {
+        this.toast('Sports ESPN : ' + e);
+      } finally {
+        this.sportsState.loading = false;
         this.render();
       }
+    },
+
+    loadCalendar: async function (force) {
+      this.calendarState.loading = true;
+      this.render();
+      try {
+        var res = await Api.invoke('calendar_get_upcoming', {
+          profileId: Store.settings.currentProfile || 'default',
+          daysBack: 7,
+          daysAhead: 60,
+          force: !!force
+        });
+        this.calendarState.episodes = (res && res.episodes) || [];
+        this.calendarState.followedCount = (res && res.followedCount) || 0;
+      } catch (e) {
+        this.toast('Calendrier : ' + e);
+      } finally {
+        this.calendarState.loading = false;
+        this.render();
+      }
+    },
+
+    startReminderWatcher: function () {
+      var self = this;
+      if (this.reminderInterval) clearInterval(this.reminderInterval);
+      this.reminderInterval = setInterval(function () {
+        var now = Date.now();
+        var rems = Store.settings.programReminders || [];
+        for (var i = 0; i < rems.length; i++) {
+          var r = rems[i];
+          if (!r || r.notified) continue;
+          if (r.startMs && r.startMs <= now + 60000 && r.startMs >= now - 15 * 60000) {
+            Store.markReminderNotified(r.id);
+            self.showReminderAlert(r);
+            break;
+          }
+        }
+      }, 30000);
+    },
+
+    showReminderAlert: function (rem) {
+      var self = this;
+      var existing = document.getElementById('active-reminder-banner');
+      if (existing) existing.remove();
+      var div = document.createElement('div');
+      div.id = 'active-reminder-banner';
+      div.className = 'reminder-banner';
+      div.innerHTML =
+        '<div style="font-weight:700;font-size:15px;margin-bottom:4px;">🔔 Rappel : ' + esc(rem.title) + '</div>' +
+        '<div class="muted" style="font-size:13px;margin-bottom:12px;">' + esc(rem.channelName || 'En direct') + ' commence maintenant !</div>' +
+        '<div class="row-gap">' +
+          (rem.channelUrl ? '<button class="btn-primary btn-sm" id="rem-watch-now">▶ Regarder</button>' : '') +
+          '<button class="btn-glass btn-sm" id="rem-dismiss">Fermer</button>' +
+        '</div>';
+      document.body.appendChild(div);
+      var w = div.querySelector('#rem-watch-now');
+      if (w) {
+        w.onclick = function () {
+          div.remove();
+          self.openItem({ type: 'live', name: rem.channelName || rem.title, group: rem.title, url: rem.channelUrl }, true);
+        };
+      }
+      div.querySelector('#rem-dismiss').onclick = function () { div.remove(); };
+      setTimeout(function () { if (div.parentNode) div.remove(); }, 20000);
+    },
+
+    // =========================================================================
+    // Command Palette (Ctrl+K) — Fuzzy search across views, settings, library, recent, IPTV & global search
+    // =========================================================================
+    openCommandPalette: function () {
+      this.cmdPaletteOpen = true;
+      this.cmdPaletteQuery = '';
+      this.cmdPaletteIdx = 0;
+      if (root.MonCloudiPlayer && root.MonCloudiPlayer.active) root.MonCloudiPlayer.syncMpvBounds();
+      this.renderCommandPalette(true);
+    },
+
+    closeCommandPalette: function () {
+      this.cmdPaletteOpen = false;
+      var rootEl = document.getElementById('cmd-palette-root');
+      if (rootEl) { rootEl.classList.add('hidden'); rootEl.innerHTML = ''; }
+      if (root.MonCloudiPlayer && root.MonCloudiPlayer.active) root.MonCloudiPlayer.syncMpvBounds();
+    },
+
+    buildCommandPaletteCandidates: function (query) {
+      var self = this;
+      var q = String(query || '').trim();
+      var ql = q.toLowerCase();
+      var items = [];
+
+      var fuzzyScore = function (text) {
+        if (!ql) return 1;
+        var t = String(text || '').toLowerCase();
+        var idx = t.indexOf(ql);
+        if (idx === 0) return 120;
+        if (idx > 0) return 90 - Math.min(40, idx);
+        // Subsequence match
+        var qi = 0;
+        for (var i = 0; i < t.length && qi < ql.length; i++) {
+          if (t[i] === ql[qi]) qi++;
+        }
+        return qi === ql.length ? 45 : 0;
+      };
+
+      var push = function (cat, title, sub, run) {
+        var sc = fuzzyScore(title + ' ' + (sub || '') + ' ' + cat);
+        if (sc > 0) items.push({ cat: cat, title: title, sub: sub || '', score: sc, run: run });
+      };
+
+      // Views
+      push('Vue', 'Accueil', 'Catalogues & Hero', function () { self.stack = []; self.tab = 'home'; self.render(); });
+      push('Vue', 'Sports Mode', 'Scores ESPN en direct & chaînes IPTV', function () { self.stack = []; self.tab = 'sports'; self.loadSports(false); });
+      push('Vue', 'Calendrier des sorties', 'Prochains épisodes de vos séries suivies', function () { self.stack = []; self.tab = 'calendar'; self.loadCalendar(false); });
+      push('Vue', 'Guide TV Pro', 'Chaînes IPTV, EPG, Replay & Radio', function () { self.openGuide(false); });
+      push('Vue', 'Recherche', 'Recherche unifiée addons + IPTV', function () { self.stack = []; self.tab = 'search'; self.render(); });
+      push('Vue', 'Bibliothèque', 'Favoris, Historique, Collections, Stats', function () { self.stack = []; self.tab = 'library'; self.render(); });
+      push('Vue', 'Addons', 'Stremio, IPTV, Plex, Jellyfin, Emby, .cs3', function () { self.stack = []; self.tab = 'addons'; self.render(); });
+      push('Paramètres', 'Paramètres · Général', 'Langue, Écran de démarrage, Caches', function () { self.stack = [{ kind: 'settings-sub', page: 'general' }]; self.render(); });
+      push('Paramètres', 'Paramètres · Lecteur', 'Tampon réseau, Binge Group, Shaders, Qualité', function () { self.stack = [{ kind: 'settings-sub', page: 'player' }]; self.render(); });
+      push('Paramètres', 'Paramètres · Sous-titres et Audio', 'Apparence, Langues, OpenSubtitles', function () { self.stack = [{ kind: 'settings-sub', page: 'subtitles' }]; self.render(); });
+      push('Paramètres', 'Paramètres · Disposition', 'Thèmes AMOLED, Couleurs, Hero', function () { self.stack = [{ kind: 'settings-sub', page: 'layout' }]; self.render(); });
+      push('Paramètres', 'Paramètres · Mises à jour & Synchro LAN', 'Canal Stable/Bêta, Code 6 chiffres, QR Web Setup', function () { self.stack = [{ kind: 'settings-sub', page: 'updates' }]; self.render(); });
+      push('Paramètres', 'Paramètres · Comptes & Trackers', 'Profils, Trakt, Simkl, TMDB', function () { self.stack = [{ kind: 'settings-sub', page: 'accounts' }]; self.render(); });
+
+      // Quick actions
+      push('Action', 'Générer un code de synchro LAN (6 chiffres)', 'Partager vos comptes sur le Wi-Fi local', function () { self.openLanCreateCodeModal(); });
+      push('Action', 'Configuration Web Mobile (QR /setup)', 'Éditer vos playlists depuis votre téléphone', function () { self.openLanWebSetupModal(); });
+      push('Action', 'Basculer Anti-spoiler Sports', Store.settings.sportsAntiSpoiler ? 'Actuellement actif' : 'Actuellement désactivé', async function () { await Store.updateSettings({ sportsAntiSpoiler: !Store.settings.sportsAntiSpoiler }); self.toast('Anti-spoiler ' + (Store.settings.sportsAntiSpoiler ? 'activé' : 'désactivé')); self.render(); });
+      push('Action', 'Basculer Mode nuit audio', 'Compresse les pics sonores', async function () { await Store.updateSettings({ nightAudioMode: !Store.settings.nightAudioMode }); self.toast('Mode nuit audio ' + (Store.settings.nightAudioMode ? 'activé' : 'désactivé')); self.render(); });
+      push('Action', 'Changer de profil (« Qui regarde ? »)', Store.getProfile().name, function () { self.openProfilesGate(true); });
+
+      // Library (Favorites & History)
+      (Store.library.favorites || []).slice(0, 40).forEach(function (it) {
+        push('Favori', it.name, it.apiName || it.type, function () { self.openItem(it, false); });
+      });
+      (Store.library.history || []).slice(0, 25).forEach(function (h) {
+        if (h && h.item) push('Récent', h.item.name, h.episodeLabel || h.item.apiName, function () { self.openItem(h.item, false); });
+      });
+
+      // Home catalog items
+      var seenHome = {};
+      (this.homeSections || []).forEach(function (sec) {
+        (sec.items || []).slice(0, 20).forEach(function (it) {
+          if (it && it.name && !seenHome[it.url]) {
+            seenHome[it.url] = true;
+            push('Catalogue', it.name, sec.title, function () { self.openItem(it, false); });
+          }
+        });
+      });
+
+      // Loaded IPTV channels
+      (this.guideState.channels || []).slice(0, 300).forEach(function (ch) {
+        if (ch && ch.name) {
+          push(ch.isRadio ? 'Radio' : 'TV Direct', ch.name, ch.group || ch.apiName, function () { self.openItem(ch, true); });
+        }
+      });
+
+      items.sort(function (a, b) { return b.score - a.score; });
+      items = items.slice(0, 24);
+
+      if (q) {
+        items.push({
+          cat: 'Recherche globale',
+          title: 'Rechercher « ' + q + ' » dans tous les addons',
+          sub: 'Stremio + IPTV + CloudStream',
+          score: 1,
+          run: function () { self.stack = []; self.tab = 'search'; self.runSearch(q); }
+        });
+      }
+      return items;
+    },
+
+    renderCommandPalette: function (focusInput) {
+      var self = this;
+      var rootEl = document.getElementById('cmd-palette-root');
+      if (!rootEl) return;
+      rootEl.classList.remove('hidden');
+      this.cmdPaletteItems = this.buildCommandPaletteCandidates(this.cmdPaletteQuery);
+      if (this.cmdPaletteIdx >= this.cmdPaletteItems.length) this.cmdPaletteIdx = 0;
+
+      rootEl.innerHTML =
+        '<div class="cmd-palette-box">' +
+          '<div class="cmd-palette-head">' +
+            '<span style="font-size:18px;opacity:0.75;">⌘</span>' +
+            '<input id="cmd-palette-in" class="cmd-palette-input" type="text" placeholder="Aller à une vue, chaîne IPTV, favori, paramètre ou rechercher…" value="' + esc(this.cmdPaletteQuery) + '"/>' +
+            '<span class="cmd-kbd-hint">ESC</span>' +
+          '</div>' +
+          '<div class="cmd-palette-list">' +
+            (this.cmdPaletteItems.length
+              ? this.cmdPaletteItems.map(function (it, idx) {
+                  return '<button class="cmd-palette-item' + (idx === self.cmdPaletteIdx ? ' selected' : '') + '" data-cmd-idx="' + idx + '">' +
+                    '<div style="min-width:0;"><div style="font-weight:600;font-size:14.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(it.title) + '</div>' +
+                    (it.sub ? '<div class="muted" style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(it.sub) + '</div>' : '') + '</div>' +
+                    '<span class="cmd-palette-cat">' + esc(it.cat) + '</span>' +
+                  '</button>';
+                }).join('')
+              : '<p class="muted" style="padding:20px;text-align:center;">Aucun résultat</p>') +
+          '</div>' +
+        '</div>';
+
+      rootEl.onclick = function (ev) { if (ev.target === rootEl) self.closeCommandPalette(); };
+      var inp = rootEl.querySelector('#cmd-palette-in');
+      if (inp) {
+        if (focusInput) { inp.focus(); inp.selectionStart = inp.selectionEnd = inp.value.length; }
+        inp.oninput = function () {
+          self.cmdPaletteQuery = this.value;
+          self.cmdPaletteIdx = 0;
+          self.renderCommandPalette(true);
+        };
+      }
+      rootEl.querySelectorAll('[data-cmd-idx]').forEach(function (b) {
+        b.onclick = function () {
+          self.cmdPaletteIdx = parseInt(this.getAttribute('data-cmd-idx'), 10) || 0;
+          self.executeSelectedCmd();
+        };
+      });
+    },
+
+    moveCmdSelection: function (delta) {
+      if (!this.cmdPaletteItems.length) return;
+      this.cmdPaletteIdx = (this.cmdPaletteIdx + delta + this.cmdPaletteItems.length) % this.cmdPaletteItems.length;
+      this.renderCommandPalette(true);
+    },
+
+    executeSelectedCmd: function () {
+      var target = this.cmdPaletteItems[this.cmdPaletteIdx];
+      this.closeCommandPalette();
+      if (target && target.run) target.run();
     },
 
     openProviderPickerModal: function () {
@@ -557,8 +893,8 @@
       var html = '<h2>Fournisseur</h2>' +
         providers.map(function (pr) {
           var isSel = selected && pr.key === selected.key;
-          var cls = pr.kind === 'iptv' ? 'tag-iptv' : (pr.kind === 'plex' ? 'tag-plex' : (pr.kind === 'jellyfin' ? 'tag-jf' : (pr.kind === 'cs3' ? 'tag-bridge' : 'tag-stremio')));
-          var lbl = pr.kind === 'iptv' ? 'IPTV' : (pr.kind === 'plex' ? 'Plex' : (pr.kind === 'jellyfin' ? 'Jellyfin' : (pr.kind === 'cs3' ? 'CloudStream' : 'Stremio')));
+          var cls = pr.kind === 'iptv' ? 'tag-iptv' : (pr.kind === 'plex' ? 'tag-plex' : ((pr.kind === 'jellyfin' || pr.kind === 'emby') ? 'tag-jf' : (pr.kind === 'cs3' ? 'tag-bridge' : 'tag-stremio')));
+          var lbl = pr.kind === 'iptv' ? 'IPTV' : (pr.kind === 'plex' ? 'Plex' : (pr.kind === 'emby' ? 'Emby' : (pr.kind === 'jellyfin' ? 'Jellyfin' : (pr.kind === 'cs3' ? 'CloudStream' : 'Stremio'))));
           return '<button class="stream-item" style="' + (isSel ? 'border-color:var(--primary);background:var(--primary-soft);' : '') + '" data-pick-prov="' + esc(pr.key) + '"><span style="font-weight:' + (isSel ? '700' : '500') + ';">' + esc(pr.name) + '</span><span class="tag-pill ' + cls + '">' + lbl + '</span></button>';
         }).join('') +
         '<div style="text-align:right;margin-top:12px;"><button class="btn-tonal btn-sm" data-modal-close="1">Fermer</button></div>';
@@ -662,19 +998,28 @@
       var self = this;
       this.openModal(
         '<h2>Ajouter un compte IPTV</h2>' +
+        '<select id="ip-kind" class="tv-input" style="width:100%;margin-bottom:8px;">' +
+          '<option value="XTREAM">Xtream Codes (Serveur + Identifiants)</option>' +
+          '<option value="M3U">Playlist M3U / M3U8</option>' +
+          '<option value="STALKER">Portail Stalker / Ministra (Adresse MAC)</option>' +
+        '</select>' +
         '<input id="ip-name" class="tv-input" style="width:100%;margin-bottom:8px;" placeholder="Nom (ex. Mon IPTV)" />' +
-        '<input id="ip-url" class="tv-input" style="width:100%;margin-bottom:8px;" placeholder="Serveur Xtream (http://...) ou lien M3U" />' +
-        '<input id="ip-user" class="tv-input" style="width:100%;margin-bottom:8px;" placeholder="Identifiant (vide pour M3U)" />' +
-        '<input id="ip-pass" class="tv-input" style="width:100%;margin-bottom:16px;" type="password" placeholder="Mot de passe (vide pour M3U)" />' +
+        '<input id="ip-url" class="tv-input" style="width:100%;margin-bottom:8px;" placeholder="Serveur Xtream, lien M3U ou portail Stalker (/c/)" />' +
+        '<input id="ip-user" class="tv-input" style="width:100%;margin-bottom:8px;" placeholder="Identifiant (Xtream)" />' +
+        '<input id="ip-pass" class="tv-input" style="width:100%;margin-bottom:8px;" type="password" placeholder="Mot de passe (Xtream)" />' +
+        '<input id="ip-mac" class="tv-input" style="width:100%;margin-bottom:16px;" placeholder="Adresse MAC (Stalker, ex. 00:1A:79:12:34:56)" />' +
         '<div class="row-gap" style="justify-content:flex-end;"><button class="btn-tonal btn-sm" data-modal-close="1">Annuler</button><button class="btn-primary btn-sm" id="ip-save">Enregistrer</button></div>',
         function (m) {
           m.querySelector('#ip-save').onclick = async function () {
+            var kind = m.querySelector('#ip-kind').value || 'XTREAM';
             var u = m.querySelector('#ip-user').value.trim();
-            var acc = { id: 'iptv_' + Date.now(), name: m.querySelector('#ip-name').value.trim() || 'IPTV', kind: u ? 'XTREAM' : 'M3U', url: m.querySelector('#ip-url').value.trim(), username: u, password: m.querySelector('#ip-pass').value.trim(), epgUrl: '', hiddenKeywords: '', enabled: true };
+            var mac = m.querySelector('#ip-mac').value.trim();
+            if (kind === 'STALKER' && !mac) { self.toast('Indiquez une adresse MAC pour Stalker'); return; }
+            var acc = { id: 'iptv_' + Date.now(), name: m.querySelector('#ip-name').value.trim() || ('IPTV ' + kind), kind: kind, url: m.querySelector('#ip-url').value.trim(), username: u, password: m.querySelector('#ip-pass').value.trim(), macAddress: mac, epgUrl: '', hiddenKeywords: '', enabled: true };
             var next = (Store.settings.iptvAccounts || []).concat([acc]);
             await Store.updateSettings({ iptvAccounts: next });
             self.closeModal();
-            self.toast('Compte IPTV ajouté');
+            self.toast('Compte IPTV (' + kind + ') ajouté');
             self.render();
           };
         }
@@ -707,6 +1052,10 @@
       var self = this;
       this.openModal(
         '<h2>Connexion Jellyfin / Emby</h2>' +
+        '<select id="jf-kind" class="tv-input" style="width:100%;margin-bottom:8px;">' +
+          '<option value="JELLYFIN">Jellyfin</option>' +
+          '<option value="EMBY">Emby</option>' +
+        '</select>' +
         '<input id="jf-url" class="tv-input" style="width:100%;margin-bottom:8px;" placeholder="http://192.168.1.x:8096" />' +
         '<input id="jf-user" class="tv-input" style="width:100%;margin-bottom:8px;" placeholder="Nom d’utilisateur" />' +
         '<input id="jf-pass" class="tv-input" style="width:100%;margin-bottom:16px;" type="password" placeholder="Mot de passe" />' +
@@ -714,15 +1063,268 @@
         function (m) {
           m.querySelector('#jf-go').onclick = async function () {
             try {
-              var acc = await Api.invoke('jellyfin_login', { serverUrl: m.querySelector('#jf-url').value, username: m.querySelector('#jf-user').value, password: m.querySelector('#jf-pass').value });
+              var kind = m.querySelector('#jf-kind').value || 'JELLYFIN';
+              var cmd = kind === 'EMBY' ? 'emby_login' : 'jellyfin_login';
+              var acc = await Api.invoke(cmd, { serverUrl: m.querySelector('#jf-url').value, username: m.querySelector('#jf-user').value, password: m.querySelector('#jf-pass').value });
               await Store.updateSettings({ mediaServerAccounts: (Store.settings.mediaServerAccounts || []).concat([acc]) });
               self.closeModal();
-              self.toast('Jellyfin connecté !');
+              self.toast((kind === 'EMBY' ? 'Emby' : 'Jellyfin') + ' connecté !');
               self.render();
             } catch (e) { self.toast('Erreur : ' + e); }
           };
         }
       );
+    },
+
+    openTrackerPairModal: async function (provider) {
+      var self = this;
+      var label = provider === 'simkl' ? 'Simkl' : 'Trakt.tv';
+      if (this.trackerPollTimer) { clearInterval(this.trackerPollTimer); this.trackerPollTimer = null; }
+      this.openModal('<h2>Associer ' + label + '</h2><div class="message-box" style="padding:20px 0;"><div class="spinner"></div><p style="margin-top:12px;">Création du code d’appareil…</p></div>');
+      try {
+        var sess = await Api.invoke(provider === 'simkl' ? 'simkl_device_code' : 'trakt_device_code');
+        this.openModal(
+          '<h2>Associer ' + label + '</h2><div style="text-align:center;">' +
+            '<div class="qr-code-box">' + sess.qrSvg + '</div><br/>' +
+            '<div class="link-code-big">' + esc(sess.userCode) + '</div>' +
+            '<p class="muted" style="margin:10px 0 16px 0;">Ouvrez <strong>' + esc(sess.verificationUrl) + '</strong> et saisissez ce code.</p>' +
+            '<button class="btn-tonal btn-sm" data-modal-close="1">Annuler</button>' +
+          '</div>'
+        );
+        var intervalMs = Math.max(3, sess.interval || 5) * 1000;
+        this.trackerPollTimer = setInterval(async function () {
+          try {
+            var acc = provider === 'simkl'
+              ? await Api.invoke('simkl_device_poll', { userCode: sess.userCode })
+              : await Api.invoke('trakt_device_poll', { deviceCode: sess.deviceCode });
+            if (acc && acc.accessToken) {
+              clearInterval(self.trackerPollTimer); self.trackerPollTimer = null;
+              Store.settings = await Api.invoke('get_settings');
+              self.closeModal();
+              self.toast(label + ' connecté (' + (acc.username || label) + ') !');
+              self.render();
+            }
+          } catch (e) {
+            clearInterval(self.trackerPollTimer); self.trackerPollTimer = null;
+            self.toast(label + ' : ' + e);
+            self.closeModal();
+          }
+        }, intervalMs);
+      } catch (e) {
+        this.toast(label + ' : ' + e);
+        this.closeModal();
+      }
+    },
+
+    openLanCreateCodeModal: async function () {
+      var self = this;
+      this.openModal('<h2>Code de synchro LAN</h2><div class="message-box" style="padding:20px 0;"><div class="spinner"></div></div>');
+      try {
+        var res = await Api.invoke('companion_create_sync_code');
+        this.openModal(
+          '<h2>Synchronisation LAN chiffrée</h2><div style="text-align:center;">' +
+            '<div class="qr-code-box">' + res.qrSvg + '</div><br/>' +
+            '<div class="link-code-big">' + esc(res.code) + '</div>' +
+            '<p class="muted" style="margin:10px 0 6px 0;">Adresse LAN : <strong>' + esc(res.host) + '</strong></p>' +
+            '<p class="muted" style="font-size:12.5px;margin-bottom:16px;">Code à usage unique valable 10 minutes (chiffré HMAC-SHA256 sur réseau local uniquement).</p>' +
+            '<button class="btn-tonal btn-sm" data-modal-close="1">Fermer</button>' +
+          '</div>'
+        );
+      } catch (e) {
+        this.toast('Synchro LAN : ' + e);
+        this.closeModal();
+      }
+    },
+
+    openLanRedeemCodeModal: function () {
+      var self = this;
+      this.openModal(
+        '<h2>Importer via code LAN (6 chiffres)</h2>' +
+        '<p class="muted" style="margin-bottom:12px;">Saisissez l’adresse IP:port et le code à 6 chiffres affichés sur l’autre appareil MonCloudi.</p>' +
+        '<input id="lan-host" class="tv-input" style="width:100%;margin-bottom:8px;" placeholder="192.168.1.25:8787" />' +
+        '<input id="lan-code" class="tv-input" style="width:100%;margin-bottom:16px;" maxlength="6" placeholder="Code à 6 chiffres (ex. 482915)" />' +
+        '<div class="row-gap" style="justify-content:flex-end;"><button class="btn-tonal btn-sm" data-modal-close="1">Annuler</button><button class="btn-primary btn-sm" id="lan-go">Synchroniser</button></div>',
+        function (m) {
+          m.querySelector('#lan-go').onclick = async function () {
+            try {
+              var res = await Api.invoke('companion_redeem_sync_code', { host: m.querySelector('#lan-host').value, code: m.querySelector('#lan-code').value });
+              if (res && res.settings) Store.settings = res.settings;
+              Store.applyTheme();
+              self.closeModal();
+              self.toast('Comptes & réglages synchronisés via LAN !');
+              await self.bootstrapData();
+            } catch (e) { self.toast('Erreur LAN : ' + e); }
+          };
+        }
+      );
+    },
+
+    openLanWebSetupModal: async function () {
+      this.openModal('<h2>Configuration Web Mobile</h2><div class="message-box" style="padding:20px 0;"><div class="spinner"></div></div>');
+      try {
+        var info = await Api.invoke('companion_info');
+        this.openModal(
+          '<h2>Configuration Web sur téléphone (/setup)</h2><div style="text-align:center;">' +
+            '<div class="qr-code-box">' + info.setupQrSvg + '</div>' +
+            '<p style="margin:10px 0 6px 0;word-break:break-all;font-size:13.5px;"><strong>' + esc(info.setupUrl) + '</strong></p>' +
+            '<p class="muted" style="font-size:12.5px;margin-bottom:16px;">Scannez ce QR code avec votre smartphone connecté au même Wi-Fi pour ajouter vos playlists IPTV (Xtream/M3U/Stalker) et addons Stremio.</p>' +
+            '<button class="btn-tonal btn-sm" data-modal-close="1">Fermer</button>' +
+          '</div>'
+        );
+      } catch (e) {
+        this.toast('Serveur Web Setup : ' + e);
+        this.closeModal();
+      }
+    },
+
+    openFavoriteTeamsModal: function () {
+      var self = this;
+      var renderInner = function () {
+        var teams = Store.settings.favoriteTeams || [];
+        return '<h2>★ Mes Équipes Favorites</h2>' +
+          '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px;">' +
+            (teams.length
+              ? teams.map(function (t) { return '<button class="pill active" data-rm-team="' + esc(t) + '">' + esc(t) + ' ✕</button>'; }).join('')
+              : '<p class="muted">Aucune équipe enregistrée.</p>') +
+          '</div>' +
+          '<div style="display:flex;gap:8px;margin-bottom:14px;">' +
+            '<input id="team-add-in" class="tv-input" style="padding:8px 12px;font-size:14px;" placeholder="Ex. PSG, Real Madrid, Lakers, Ferrari…"/>' +
+            '<button class="btn-primary btn-sm" id="team-add-btn">Ajouter</button>' +
+          '</div>' +
+          '<div style="text-align:right;"><button class="btn-tonal btn-sm" data-modal-close="1">Fermer</button></div>';
+      };
+      var mount = function (m) {
+        m.querySelectorAll('[data-rm-team]').forEach(function (b) {
+          b.onclick = async function () {
+            await Store.toggleFavoriteTeam(this.getAttribute('data-rm-team'));
+            self.openModal(renderInner(), mount);
+            self.render();
+          };
+        });
+        m.querySelector('#team-add-btn').onclick = async function () {
+          var v = m.querySelector('#team-add-in').value.trim();
+          if (!v) return;
+          await Store.toggleFavoriteTeam(v);
+          self.openModal(renderInner(), mount);
+          self.render();
+        };
+      };
+      this.openModal(renderInner(), mount);
+    },
+
+    openManageIptvCategoriesModal: function () {
+      var self = this;
+      var allGroups = [];
+      (this.guideState.channels || []).forEach(function (c) {
+        if (!c.isRadio && c.group && allGroups.indexOf(c.group) < 0) allGroups.push(c.group);
+      });
+      var renderInner = function () {
+        var pinned = Store.settings.pinnedIptvCategories || [];
+        var hidden = Store.settings.hiddenIptvCategories || [];
+        var custom = Store.settings.customChannelGroups || {};
+        var cNames = Object.keys(custom);
+        return '<h2>Catégories IPTV & Groupes personnalisés</h2>' +
+          '<h4 style="margin:8px 0;">Groupes personnalisés</h4>' +
+          '<div style="margin-bottom:10px;">' +
+            (cNames.length
+              ? cNames.map(function (n) {
+                  return '<div class="stream-item" style="padding:8px 12px;"><span>📁 ' + esc(n) + ' (' + (custom[n] || []).length + ' chaîne(s))</span><button class="btn-danger btn-sm" data-del-cg="' + esc(n) + '">Supprimer</button></div>';
+                }).join('')
+              : '<p class="muted" style="font-size:13px;margin-bottom:8px;">Aucun groupe personnalisé.</p>') +
+          '</div>' +
+          '<div style="display:flex;gap:8px;margin-bottom:16px;"><input id="new-cg-in" class="tv-input" style="padding:8px 12px;font-size:14px;" placeholder="Nouveau groupe (ex. Soirée Foot)"/><button class="btn-primary btn-sm" id="new-cg-btn">Créer</button></div>' +
+          '<h4 style="margin:8px 0;">Épingler ou masquer des catégories</h4>' +
+          '<div style="max-height:240px;overflow-y:auto;">' +
+            allGroups.slice(0, 80).map(function (g) {
+              var isP = pinned.indexOf(g) >= 0;
+              var isH = hidden.indexOf(g) >= 0;
+              return '<div class="stream-item" style="padding:7px 10px;"><span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(g) + '</span><div class="row-gap">' +
+                '<button class="btn-tonal btn-sm" style="padding:4px 9px;font-size:12px;' + (isP ? 'background:var(--primary);' : '') + '" data-pin-cat="' + esc(g) + '">' + (isP ? '📌 Épinglée' : 'Épingler') + '</button>' +
+                '<button class="btn-tonal btn-sm" style="padding:4px 9px;font-size:12px;' + (isH ? 'background:rgba(229,72,77,0.3);' : '') + '" data-hide-cat="' + esc(g) + '">' + (isH ? 'Masquée' : 'Masquer') + '</button>' +
+              '</div></div>';
+            }).join('') +
+          '</div>' +
+          '<div style="text-align:right;margin-top:12px;"><button class="btn-tonal btn-sm" data-modal-close="1">Fermer</button></div>';
+      };
+      var mount = function (m) {
+        m.querySelector('#new-cg-btn').onclick = async function () {
+          var v = m.querySelector('#new-cg-in').value.trim();
+          if (!v) return;
+          await Store.createCustomChannelGroup(v);
+          self.openModal(renderInner(), mount);
+          self.render();
+        };
+        m.querySelectorAll('[data-del-cg]').forEach(function (b) {
+          b.onclick = async function () { await Store.deleteCustomChannelGroup(this.getAttribute('data-del-cg')); self.openModal(renderInner(), mount); self.render(); };
+        });
+        m.querySelectorAll('[data-pin-cat]').forEach(function (b) {
+          b.onclick = async function () { await Store.togglePinnedCategory(this.getAttribute('data-pin-cat')); self.openModal(renderInner(), mount); self.render(); };
+        });
+        m.querySelectorAll('[data-hide-cat]').forEach(function (b) {
+          b.onclick = async function () { await Store.toggleHiddenCategory(this.getAttribute('data-hide-cat')); self.openModal(renderInner(), mount); self.render(); };
+        });
+      };
+      this.openModal(renderInner(), mount);
+    },
+
+    openChannelGroupPickerModal: function (channelUrl, channelName) {
+      var self = this;
+      var renderInner = function () {
+        var custom = Store.settings.customChannelGroups || {};
+        var names = Object.keys(custom);
+        return '<h2>Groupes — ' + esc(channelName) + '</h2>' +
+          (names.length
+            ? names.map(function (n) {
+                var inside = (custom[n] || []).indexOf(channelUrl) >= 0;
+                return '<button class="stream-item" style="' + (inside ? 'border-color:var(--primary);background:var(--primary-soft);' : '') + '" data-tog-ch-cg="' + esc(n) + '"><span>📁 ' + esc(n) + '</span><span>' + (inside ? '✓ Inclus' : '+ Ajouter') + '</span></button>';
+              }).join('')
+            : '<p class="muted" style="margin-bottom:10px;">Créez un groupe personnalisé ci-dessous.</p>') +
+          '<div style="display:flex;gap:8px;margin-top:12px;"><input id="q-cg-name" class="tv-input" style="padding:8px 12px;font-size:14px;" placeholder="Nouveau groupe…"/><button class="btn-primary btn-sm" id="q-cg-add">Créer</button></div>' +
+          '<div style="text-align:right;margin-top:12px;"><button class="btn-tonal btn-sm" data-modal-close="1">Fermer</button></div>';
+      };
+      var mount = function (m) {
+        m.querySelectorAll('[data-tog-ch-cg]').forEach(function (b) {
+          b.onclick = async function () {
+            await Store.toggleChannelInGroup(this.getAttribute('data-tog-ch-cg'), channelUrl);
+            self.openModal(renderInner(), mount);
+            self.render();
+          };
+        });
+        m.querySelector('#q-cg-add').onclick = async function () {
+          var n = m.querySelector('#q-cg-name').value.trim();
+          if (!n) return;
+          await Store.createCustomChannelGroup(n);
+          await Store.toggleChannelInGroup(n, channelUrl);
+          self.openModal(renderInner(), mount);
+          self.render();
+        };
+      };
+      this.openModal(renderInner(), mount);
+    },
+
+    openRemindersModal: function () {
+      var self = this;
+      var renderInner = function () {
+        var list = Store.settings.programReminders || [];
+        return '<h2>🔔 Rappels programmés (' + list.length + ')</h2>' +
+          (list.length
+            ? list.map(function (r) {
+                var dt = r.startMs ? new Date(r.startMs).toLocaleString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+                return '<div class="stream-item"><div><div style="font-weight:600;">' + esc(r.title) + '</div><div class="muted" style="font-size:12px;">' + esc(r.channelName) + ' · ' + esc(dt) + '</div></div><button class="btn-danger btn-sm" data-del-rem="' + esc(r.id) + '">Retirer</button></div>';
+              }).join('')
+            : '<p class="muted" style="margin-bottom:14px;">Aucun rappel actif. Cliquez sur un programme à venir dans le Guide TV ou Sports Mode pour créer un rappel.</p>') +
+          '<div style="text-align:right;margin-top:12px;"><button class="btn-tonal btn-sm" data-modal-close="1">Fermer</button></div>';
+      };
+      var mount = function (m) {
+        m.querySelectorAll('[data-del-rem]').forEach(function (b) {
+          b.onclick = async function () {
+            await Store.toggleReminder({ id: this.getAttribute('data-del-rem') });
+            self.openModal(renderInner(), mount);
+            self.render();
+          };
+        });
+      };
+      this.openModal(renderInner(), mount);
     },
 
     openProfileEditorModal: function (existing) {
@@ -850,6 +1452,7 @@
     closeModal: function () {
       if (this.qrPollTimer) { clearInterval(this.qrPollTimer); this.qrPollTimer = null; }
       if (this.plexPollTimer) { clearInterval(this.plexPollTimer); this.plexPollTimer = null; }
+      if (this.trackerPollTimer) { clearInterval(this.trackerPollTimer); this.trackerPollTimer = null; }
       var rootEl = document.getElementById('modal-root');
       rootEl.classList.add('hidden');
       rootEl.innerHTML = '';
@@ -926,6 +1529,8 @@
       } else {
         if (this.tab === 'home') stageHtml = UI.renderHome(this);
         else if (this.tab === 'search') stageHtml = UI.renderSearch(this);
+        else if (this.tab === 'sports') stageHtml = UI.renderSports(this);
+        else if (this.tab === 'calendar') stageHtml = UI.renderCalendar(this);
         else if (this.tab === 'library') stageHtml = UI.renderLibrary(this);
         else if (this.tab === 'addons') stageHtml = UI.renderAddons(this);
         else if (this.tab === 'settings') stageHtml = UI.renderSettings(this);
@@ -949,7 +1554,14 @@
       this.bindHeroHandlers(appEl);
 
       appEl.querySelectorAll('[data-tab]').forEach(function (el) {
-        el.onclick = function () { self.stack = []; self.tab = this.getAttribute('data-tab'); self.render(); };
+        el.onclick = function () {
+          var nextTab = this.getAttribute('data-tab');
+          self.stack = [];
+          self.tab = nextTab;
+          if (nextTab === 'sports') self.loadSports(false);
+          else if (nextTab === 'calendar') self.loadCalendar(false);
+          else self.render();
+        };
       });
       appEl.querySelectorAll('[data-open-item]').forEach(function (el) {
         el.onclick = function () { try { self.openItem(JSON.parse(this.getAttribute('data-open-item')), false); } catch (e) {} };
@@ -1095,12 +1707,116 @@
         };
       });
       appEl.querySelectorAll('[data-guide-group]').forEach(function (el) { el.onclick = function () { self.guideState.group = this.getAttribute('data-guide-group'); self.render(); }; });
+      var gsi = appEl.querySelector('#guide-search-input');
+      if (gsi) {
+        gsi.oninput = function () {
+          self.guideState.search = this.value;
+          self.render();
+          var again = document.getElementById('guide-search-input');
+          if (again) { again.focus(); again.selectionStart = again.selectionEnd = again.value.length; }
+        };
+      }
       appEl.querySelectorAll('[data-play-channel]').forEach(function (el) {
         el.onclick = function () {
-          var filtered = (self.guideState.channels || []).filter(function (c) { return !self.guideState.group || c.group === self.guideState.group; });
+          var filtered = self._lastFilteredChannels || [];
           var ch = filtered[parseInt(this.getAttribute('data-play-channel'), 10) || 0];
           if (ch) self.openItem(ch, true);
         };
+      });
+      appEl.querySelectorAll('[data-ch-fav]').forEach(function (el) {
+        el.onclick = function (ev) {
+          ev.stopPropagation();
+          var added = Store.toggleChannelFavorite(this.getAttribute('data-ch-fav'));
+          self.toast(added ? 'Chaîne ajoutée aux favoris' : 'Chaîne retirée des favoris');
+          self.render();
+        };
+      });
+      appEl.querySelectorAll('[data-ch-group-pick]').forEach(function (el) {
+        el.onclick = function (ev) {
+          ev.stopPropagation();
+          self.openChannelGroupPickerModal(this.getAttribute('data-ch-group-pick'), this.getAttribute('data-ch-name'));
+        };
+      });
+      appEl.querySelectorAll('[data-catchup]').forEach(function (el) {
+        el.onclick = async function () {
+          try {
+            var info = JSON.parse(this.getAttribute('data-catchup'));
+            var acc = (Store.settings.iptvAccounts || []).find(function (a) { return a.id === info.accountId; });
+            if (!acc) return;
+            var url = await Api.invoke('iptv_build_catchup_url', { account: acc, streamId: String(info.streamId), startMs: info.startMs, durationMin: info.durationMin });
+            root.MonCloudiPlayer.open({ title: info.title || info.channelName, subtitle: 'Replay · ' + info.channelName, isLive: false, isMovie: false, sources: [{ name: 'Replay · ' + info.channelName, url: url }] });
+          } catch (e) { self.toast('Replay : ' + e); }
+        };
+      });
+      appEl.querySelectorAll('[data-epg-rem]').forEach(function (el) {
+        el.onclick = async function () {
+          try {
+            var rem = JSON.parse(this.getAttribute('data-epg-rem'));
+            var added = await Store.toggleReminder(rem);
+            self.toast(added ? ('🔔 Rappel activé : ' + rem.title) : 'Rappel supprimé');
+            self.render();
+          } catch (e) {}
+        };
+      });
+
+      // Sports Mode handlers
+      appEl.querySelectorAll('[data-sport-league]').forEach(function (el) {
+        el.onclick = function () {
+          self.sportsState.league = this.getAttribute('data-sport-league');
+          self.loadSports(false);
+        };
+      });
+      appEl.querySelectorAll('[data-toggle-team]').forEach(function (el) {
+        el.onclick = async function (ev) {
+          ev.stopPropagation();
+          var t = this.getAttribute('data-toggle-team');
+          var added = await Store.toggleFavoriteTeam(t);
+          self.toast(added ? ('★ ' + t + ' ajoutée à Mes Équipes') : (t + ' retirée de Mes Équipes'));
+          self.render();
+        };
+      });
+      appEl.querySelectorAll('[data-reveal-sport]').forEach(function (el) {
+        el.onclick = function () {
+          var id = this.getAttribute('data-reveal-sport');
+          self.sportsState.revealed[id] = !self.sportsState.revealed[id];
+          self.render();
+        };
+      });
+      appEl.querySelectorAll('[data-sport-play]').forEach(function (el) {
+        el.onclick = function () {
+          try {
+            var ch = JSON.parse(this.getAttribute('data-sport-play'));
+            self.openItem({ type: 'live', id: ch.id, name: ch.name, group: ch.group, url: ch.url, fallbackUrl: ch.fallbackUrl, accountId: ch.accountId, apiName: ch.apiName }, true);
+          } catch (e) {}
+        };
+      });
+      appEl.querySelectorAll('[data-sport-rem]').forEach(function (el) {
+        el.onclick = async function () {
+          try {
+            var rem = JSON.parse(this.getAttribute('data-sport-rem'));
+            var added = await Store.toggleReminder(rem);
+            self.toast(added ? ('🔔 Rappel match activé : ' + rem.title) : 'Rappel retiré');
+            self.render();
+          } catch (e) {}
+        };
+      });
+
+      // Calendar handlers
+      appEl.querySelectorAll('[data-cal-view]').forEach(function (el) {
+        el.onclick = function () { self.calendarState.view = this.getAttribute('data-cal-view'); self.render(); };
+      });
+      appEl.querySelectorAll('[data-cal-month-step]').forEach(function (el) {
+        el.onclick = function () {
+          var step = parseInt(this.getAttribute('data-cal-month-step'), 10) || 0;
+          var dt = new Date(self.calendarState.year, self.calendarState.month + step, 1);
+          self.calendarState.year = dt.getFullYear();
+          self.calendarState.month = dt.getMonth();
+          self.calendarState.selectedDate = null;
+          self.render();
+        };
+      });
+      appEl.querySelectorAll('[data-cal-day]').forEach(function (el) {
+        el.onclick = function () { self.calendarState.selectedDate = this.getAttribute('data-cal-day'); self.render(); };
       });
 
       appEl.querySelectorAll('[data-action]').forEach(function (el) {
@@ -1120,7 +1836,31 @@
           else if (act === 'add-iptv') self.openIptvModal();
           else if (act === 'add-plex-qr') self.openPlexQrModal();
           else if (act === 'add-jellyfin') self.openJellyfinModal();
-          else if (act === 'reload-guide') self.openGuide();
+          else if (act === 'reload-guide') self.openGuide(true);
+          else if (act === 'open-cmd-palette') self.openCommandPalette();
+          else if (act === 'reload-sports') self.loadSports(true);
+          else if (act === 'manage-fav-teams') self.openFavoriteTeamsModal();
+          else if (act === 'reload-calendar') self.loadCalendar(true);
+          else if (act === 'manage-iptv-cats') self.openManageIptvCategoriesModal();
+          else if (act === 'view-reminders') self.openRemindersModal();
+          else if (act === 'lan-create-code') self.openLanCreateCodeModal();
+          else if (act === 'lan-redeem-code') self.openLanRedeemCodeModal();
+          else if (act === 'lan-web-setup') self.openLanWebSetupModal();
+          else if (act === 'pair-trakt') self.openTrackerPairModal('trakt');
+          else if (act === 'pair-simkl') self.openTrackerPairModal('simkl');
+          else if (act === 'sync-trakt' || act === 'sync-simkl') {
+            var prov = act === 'sync-simkl' ? 'simkl' : 'trakt';
+            self.toast('Synchronisation ' + prov + '…');
+            try {
+              var sres = await Api.invoke('tracker_sync', { provider: prov, profileId: Store.settings.currentProfile || 'default' });
+              self.toast(prov.toUpperCase() + ' synchronisé : ' + (sres.pulledMovies || 0) + ' films, ' + (sres.pulledEpisodes || 0) + ' épisodes, ' + (sres.pushedItems || 0) + ' envoyés');
+            } catch (e) { self.toast('Erreur sync : ' + e); }
+          } else if (act === 'disconnect-trakt' || act === 'disconnect-simkl') {
+            var dp = act === 'disconnect-simkl' ? 'simkl' : 'trakt';
+            Store.settings = await Api.invoke('tracker_disconnect', { provider: dp });
+            self.toast(dp.toUpperCase() + ' déconnecté');
+            self.render();
+          }
           else if (act === 'reset-sub-style') {
             await Store.updateSettings({ subtitleSize: 55, subtitleColor: '#FFFFFF', subtitleOutlineColor: '#000000', subtitleOutlineSize: 3.0, subtitleBackground: 0, subtitlePosition: 100, subtitleBold: false, subtitleDelay: 0.0 });
             self.toast('Style des sous-titres réinitialisé');
@@ -1169,8 +1909,8 @@
             self.render();
           } else if (act === 'check-updates') {
             try {
-              var up = await Api.invoke('check_github_update');
-              self.toast(up.hasUpdate ? ('Nouvelle version disponible : v' + up.latestVersion) : ('Vous êtes à jour (v' + up.currentVersion + ')'));
+              var up = await Api.invoke('check_app_update', { channel: Store.settings.updateChannel || 'stable' });
+              self.toast(up.hasUpdate ? ('Nouvelle version (' + up.channel + ') : v' + up.latestVersion) : ('Vous êtes à jour (v' + up.currentVersion + ' · canal ' + up.channel + ')'));
             } catch (e) { self.toast('Vérification échouée : ' + e); }
           } else if (act === 'export-backup') {
             var jsonTxt = await Api.invoke('export_backup');

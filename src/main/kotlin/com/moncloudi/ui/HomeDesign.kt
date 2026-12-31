@@ -57,6 +57,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -823,12 +824,16 @@ fun HomeTabs(
     selected: HomeTab,
     modifier: Modifier = Modifier,
     onGuide: (() -> Unit)? = null,
+    onSports: (() -> Unit)? = null,
+    onCalendar: (() -> Unit)? = null,
+    onPalette: (() -> Unit)? = null,
     onCinema: (() -> Unit)? = null,
     onSelect: (HomeTab) -> Unit,
 ) {
-    if (available.size < 2 && onGuide == null) return
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(26.dp), verticalAlignment = Alignment.CenterVertically) {
-        available.forEach { tab ->
+    val shownTabs = if (onCalendar != null) available.filterNot { it == HomeTab.Calendar } else available
+    if (shownTabs.size < 2 && onGuide == null && onSports == null && onCalendar == null) return
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(22.dp), verticalAlignment = Alignment.CenterVertically) {
+        shownTabs.forEach { tab ->
             val interaction = remember { MutableInteractionSource() }
             val hovered by interaction.collectIsActiveAsState()
             Column(
@@ -849,36 +854,38 @@ fun HomeTabs(
                 Box(Modifier.width(22.dp).height(2.dp).background(if (tab == selected) CsColors.Primary else Color.Transparent))
             }
         }
-        if (onCinema != null) {
-            val interaction = remember { MutableInteractionSource() }
-            val hovered by interaction.collectIsActiveAsState()
-            Row(
-                Modifier.padding(bottom = 7.dp).clip(RoundedCornerShape(50)).hoverable(interaction)
-                    .background(Color.White.copy(alpha = if (hovered) 0.22f else 0.12f))
-                    .clickable(interaction, indication = null, onClick = onCinema)
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(AppIcons.Fullscreen, null, tint = Color.White, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Mode cinéma", style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp), fontWeight = FontWeight.SemiBold, color = Color.White)
-            }
+        if (onSports != null) {
+            HomeTopPill(AppIcons.Sports, "Sport", onSports)
+        }
+        if (onCalendar != null) {
+            HomeTopPill(AppIcons.CalendarMonth, "Calendrier", onCalendar)
         }
         if (onGuide != null) {
-            val interaction = remember { MutableInteractionSource() }
-            val hovered by interaction.collectIsActiveAsState()
-            Row(
-                Modifier.padding(bottom = 7.dp).clip(RoundedCornerShape(50)).hoverable(interaction)
-                    .background(Color.White.copy(alpha = if (hovered) 0.22f else 0.12f))
-                    .clickable(interaction, indication = null, onClick = onGuide)
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(AppIcons.Tv, null, tint = Color.White, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Guide TV", style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp), fontWeight = FontWeight.SemiBold, color = Color.White)
-            }
+            HomeTopPill(AppIcons.Tv, "Guide TV", onGuide)
         }
+        if (onCinema != null) {
+            HomeTopPill(AppIcons.Fullscreen, "Mode cinéma", onCinema)
+        }
+        if (onPalette != null) {
+            HomeTopPill(Icons.Default.Search, "Ctrl+K", onPalette)
+        }
+    }
+}
+
+@Composable
+private fun HomeTopPill(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsActiveAsState()
+    Row(
+        Modifier.padding(bottom = 7.dp).clip(RoundedCornerShape(50)).hoverable(interaction)
+            .background(Color.White.copy(alpha = if (hovered) 0.22f else 0.12f))
+            .clickable(interaction, indication = null, onClick = onClick)
+            .padding(horizontal = 13.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, null, tint = Color.White, modifier = Modifier.size(17.dp))
+        Spacer(Modifier.width(7.dp))
+        Text(label, style = MaterialTheme.typography.titleMedium.copy(fontSize = 13.sp), fontWeight = FontWeight.SemiBold, color = Color.White)
     }
 }
 

@@ -15,6 +15,7 @@ object Updates {
         /** Installer for this computer's system, when the release has one. */
         val installer: Asset? = null,
         val checksums: Asset? = null,
+        val isPrerelease: Boolean = false,
     )
 
     data class DownloadProgress(
@@ -36,6 +37,7 @@ object Updates {
     )
 
     internal var api = "https://api.github.com/repos/Nikola17/MonCloudi/releases/latest"
+    internal var releasesApi = "https://api.github.com/repos/Nikola17/MonCloudi/releases?per_page=10"
     internal var webLatestUrl = "https://github.com/Nikola17/MonCloudi/releases/latest"
 
     private val os = System.getProperty("os.name").lowercase()
@@ -46,43 +48,64 @@ object Updates {
     val supportsAutoRestart: Boolean get() = isWindows
 
     /** Latest MonCloudi release on GitHub, if newer than [current]. */
-    suspend fun check(current: String): Release? = checkStatus(current).update
+    suspend fun check(current: String, channel: String = Store.settings.updateChannel): Release? =
+        checkStatus(current, channel).update
 
     /**
      * Checks GitHub for the latest release with explicit `User-Agent`, no-cache headers, HTTP status
-     * verification, and automatic redirect fallback if the GitHub REST API is rate-limited (HTTP 403).
+     * verification, beta prerelease channel support, and automatic redirect fallback if rate-limited (HTTP 403).
      */
-    suspend fun checkStatus(current: String): CheckResult {
+    suspend fun checkStatus(current: String, channel: String = Store.settings.updateChannel): CheckResult {
+        val beta = channel.equals("beta", ignoreCase = true)
+        val endpoint = if (beta) releasesApi else api
         val request = Request.Builder()
-            .url(api)
+            .url(endpoint)
             .header("User-Agent", "MonCloudi")
             .header("Accept", "application/vnd.github+json")
             .header("Cache-Control", "no-cache")
             .build()
         val response = app.baseClient.newCall(request).execute()
         response.use { res ->
-            if (res.code == 403 && api.contains("api.github.com")) {
+            if (res.code == 403 && endpoint.contains("api.github.com") && !beta) {
                 return checkViaWebRedirect(current)
             }
             if (!res.isSuccessful) error("HTTP ${res.code}")
             val body = res.body.string()
-            val node = mapper.readTree(body)
-            val tag = node.get("tag_name")?.asText()?.removePrefix("v")?.trim()
-                ?.takeIf { it.isNotEmpty() }
-                ?: error("Réponse GitHub invalide")
-            if (!isNewer(tag, current)) return CheckResult(tag, null)
-            val assets = node.path("assets").map {
-                Asset(it.path("name").asText(), it.path("browser_download_url").asText(), it.path("size").asLong())
-            }
-            val release = Release(
-                version = tag,
-                url = node.get("html_url")?.asText().orEmpty(),
-                notes = node.get("body")?.asText(),
-                installer = installerNames(tag).firstNotNullOfOrNull { name -> assets.firstOrNull { it.name == name } },
-                checksums = assets.firstOrNull { it.name == "SHA256SUMS.txt" },
-            )
-            return CheckResult(tag, release)
+            return parseReleaseFromJson(body, current, beta)
         }
+    }
+
+    /** Parses either a single GitHub release object (stable) or a releases array (beta channel). Pure (unit tested). */
+    internal fun parseReleaseFromJson(body: String, current: String, beta: Boolean): CheckResult {
+        val root = mapper.readTree(body)
+        val node = if (root.isArray) {
+            val candidates = root.filter { !it.path("draft").asBoolean(false) }
+                .filter { beta || !it.path("prerelease").asBoolean(false) }
+            candidates.maxWithOrNull { a, b ->
+                compareVersions(
+                    a.path("tag_name").asText().removePrefix("v").trim(),
+                    b.path("tag_name").asText().removePrefix("v").trim(),
+                )
+            } ?: error("Aucune version publiée sur GitHub")
+        } else {
+            root
+        }
+        val tag = node.get("tag_name")?.asText()?.removePrefix("v")?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: error("Réponse GitHub invalide")
+        if (!isNewer(tag, current)) return CheckResult(tag, null)
+        val assets = node.path("assets").map {
+            Asset(it.path("name").asText(), it.path("browser_download_url").asText(), it.path("size").asLong())
+        }
+        val release = Release(
+            version = tag,
+            url = node.get("html_url")?.asText().orEmpty(),
+            notes = node.get("body")?.asText(),
+            installer = installerNames(tag).firstNotNullOfOrNull { name -> assets.firstOrNull { it.name == name } },
+            checksums = assets.firstOrNull { it.name == "SHA256SUMS.txt" },
+            isPrerelease = node.path("prerelease").asBoolean(false) || "-" in tag,
+        )
+        return CheckResult(tag, release)
     }
 
     /** Fallback when `api.github.com` is rate-limited: follows `/releases/latest` redirect to `/releases/tag/vX.Y.Z`. */
@@ -241,14 +264,36 @@ object Updates {
         else -> "${(bytes / 1_000L).coerceAtLeast(1)} Ko"
     }
 
-    fun isNewer(candidate: String, current: String): Boolean {
-        val a = candidate.split(".").map { it.toIntOrNull() ?: 0 }
-        val b = current.split(".").map { it.toIntOrNull() ?: 0 }
-        for (i in 0 until maxOf(a.size, b.size)) {
-            val x = a.getOrElse(i) { 0 }
-            val y = b.getOrElse(i) { 0 }
-            if (x != y) return x > y
+    /** Semver comparison supporting optional prerelease suffixes (`5.0.0 > 5.0.0-beta.2 > 5.0.0-beta.1 > 4.6.7`). */
+    fun compareVersions(candidate: String, current: String): Int {
+        fun split(v: String): Pair<List<Int>, String?> {
+            val clean = v.removePrefix("v").trim()
+            val core = clean.substringBefore('-')
+            val pre = clean.substringAfter('-', "").ifBlank { null }
+            return core.split('.').map { it.toIntOrNull() ?: 0 } to pre
         }
-        return false
+        val (aCore, aPre) = split(candidate)
+        val (bCore, bPre) = split(current)
+        for (i in 0 until maxOf(aCore.size, bCore.size)) {
+            val x = aCore.getOrElse(i) { 0 }
+            val y = bCore.getOrElse(i) { 0 }
+            if (x != y) return x.compareTo(y)
+        }
+        if (aPre == bPre) return 0
+        if (aPre == null) return 1 // stable > prerelease of same version
+        if (bPre == null) return -1
+        val aParts = aPre.split('.', '-')
+        val bParts = bPre.split('.', '-')
+        for (i in 0 until maxOf(aParts.size, bParts.size)) {
+            val x = aParts.getOrNull(i) ?: return -1
+            val y = bParts.getOrNull(i) ?: return 1
+            val xi = x.toIntOrNull()
+            val yi = y.toIntOrNull()
+            val cmp = if (xi != null && yi != null) xi.compareTo(yi) else x.compareTo(y, ignoreCase = true)
+            if (cmp != 0) return cmp
+        }
+        return 0
     }
+
+    fun isNewer(candidate: String, current: String): Boolean = compareVersions(candidate, current) > 0
 }

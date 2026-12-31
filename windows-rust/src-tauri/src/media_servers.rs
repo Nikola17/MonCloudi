@@ -102,37 +102,83 @@ impl MediaServerEngine {
     }
 
     pub async fn jellyfin_login(&self, server_url: &str, username: &str, password: &str) -> Result<Value, String> {
+        self.authenticate_jellyfin_or_emby(server_url, username, password, "JELLYFIN").await
+    }
+
+    pub async fn emby_login(&self, server_url: &str, username: &str, password: &str) -> Result<Value, String> {
+        self.authenticate_jellyfin_or_emby(server_url, username, password, "EMBY").await
+    }
+
+    async fn authenticate_jellyfin_or_emby(
+        &self,
+        server_url: &str,
+        username: &str,
+        password: &str,
+        kind: &str,
+    ) -> Result<Value, String> {
+        let is_emby = kind.eq_ignore_ascii_case("EMBY");
+        let label = if is_emby { "Emby" } else { "Jellyfin" };
         let base = server_url.trim().trim_end_matches('/');
-        let auth_hdr = "MediaBrowser Client=\"MonCloudi\", Device=\"Windows\", DeviceId=\"moncloudi-rust\", Version=\"4.6.7\"";
-        let resp: Value = self
-            .http
-            .post(format!("{base}/Users/AuthenticateByName"))
-            .header("X-Emby-Authorization", auth_hdr)
-            .json(&json!({ "Username": username.trim(), "Pw": password }))
-            .timeout(Duration::from_secs(15))
-            .send()
-            .await
-            .map_err(|e| e.to_string())?
-            .json()
-            .await
-            .map_err(|e| e.to_string())?;
-        let token = resp["AccessToken"].as_str().ok_or("Identifiants Jellyfin incorrects")?;
-        let uid = resp["User"]["Id"].as_str().unwrap_or("");
-        let uname = resp["User"]["Name"].as_str().unwrap_or(username);
-        Ok(json!({
-            "id": format!("jf_{}", uid.chars().take(8).collect::<String>()),
-            "name": format!("Jellyfin · {uname}"),
-            "kind": "JELLYFIN",
-            "serverUrl": base,
-            "accessToken": token,
-            "userId": uid,
-            "userName": uname,
-            "enabled": true
-        }))
+        let auth_hdr = "MediaBrowser Client=\"MonCloudi\", Device=\"Windows\", DeviceId=\"moncloudi-rust\", Version=\"5.0.0\"";
+
+        // Emby supports /emby/Users/AuthenticateByName and /Users/AuthenticateByName
+        let endpoints: Vec<String> = if is_emby && !base.to_lowercase().ends_with("/emby") {
+            vec![
+                format!("{base}/emby/Users/AuthenticateByName"),
+                format!("{base}/Users/AuthenticateByName"),
+            ]
+        } else {
+            vec![format!("{base}/Users/AuthenticateByName")]
+        };
+
+        let mut last_err = format!("Identifiants {label} incorrects");
+        for ep in endpoints {
+            let res = self
+                .http
+                .post(&ep)
+                .header("X-Emby-Authorization", auth_hdr)
+                .json(&json!({ "Username": username.trim(), "Pw": password }))
+                .timeout(Duration::from_secs(15))
+                .send()
+                .await;
+            match res {
+                Ok(r) if r.status().is_success() => {
+                    if let Ok(resp) = r.json::<Value>().await {
+                        if let Some(token) = resp["AccessToken"].as_str().filter(|s| !s.is_empty()) {
+                            let uid = resp["User"]["Id"].as_str().unwrap_or("");
+                            let uname = resp["User"]["Name"].as_str().unwrap_or(username);
+                            let prefix = if is_emby { "emby" } else { "jf" };
+                            let resolved_base = if ep.contains("/emby/Users/") {
+                                format!("{base}/emby")
+                            } else {
+                                base.to_string()
+                            };
+                            return Ok(json!({
+                                "id": format!("{prefix}_{}", uid.chars().take(8).collect::<String>()),
+                                "name": format!("{label} · {uname}"),
+                                "kind": if is_emby { "EMBY" } else { "JELLYFIN" },
+                                "serverUrl": resolved_base,
+                                "accessToken": token,
+                                "userId": uid,
+                                "userName": uname,
+                                "enabled": true
+                            }));
+                        }
+                    }
+                }
+                Ok(r) => {
+                    last_err = format!("{label} HTTP {}", r.status());
+                }
+                Err(e) => {
+                    last_err = e.to_string();
+                }
+            }
+        }
+        Err(last_err)
     }
 
     pub async fn load_home(&self, account: &MediaServerAccount) -> Result<Vec<Value>, String> {
-        if account.kind.eq_ignore_ascii_case("JELLYFIN") {
+        if account.is_jellyfin_or_emby() {
             self.jellyfin_home(account).await
         } else {
             self.plex_home(account).await
@@ -230,13 +276,14 @@ impl MediaServerEngine {
     pub async fn load_streams(&self, account: &MediaServerAccount, item_id: &str) -> Result<Value, String> {
         let base = account.server_url.trim().trim_end_matches('/');
         let tok = account.access_token.trim();
-        if account.kind.eq_ignore_ascii_case("JELLYFIN") {
-            let direct = format!("{base}/Videos/{item_id}/stream?static=true&api_key={}", urlencoding::encode(tok));
+        if account.is_jellyfin_or_emby() {
+            let direct = build_emby_or_jellyfin_stream_url(account, item_id);
+            let label = if account.is_emby() { "Emby" } else { "Jellyfin" };
             return Ok(json!({
                 "streams": [{
-                    "addonName": format!("Jellyfin · {}", account.name),
+                    "addonName": format!("{label} · {}", account.name),
                     "name": "Direct Play",
-                    "label": format!("Jellyfin · {} · Direct Play", account.name),
+                    "label": format!("{label} · {} · Direct Play", account.name),
                     "url": direct,
                     "quality": 2160,
                     "isLocalServer": true,
@@ -338,6 +385,12 @@ fn plex_to_item(account: &MediaServerAccount, m: &Value) -> Option<Value> {
     }))
 }
 
+pub fn build_emby_or_jellyfin_stream_url(account: &MediaServerAccount, item_id: &str) -> String {
+    let base = account.server_url.trim().trim_end_matches('/');
+    let tok = urlencoding::encode(account.access_token.trim());
+    format!("{base}/Videos/{item_id}/stream?static=true&api_key={tok}")
+}
+
 fn jf_to_item(account: &MediaServerAccount, m: &Value) -> Option<Value> {
     let base = account.server_url.trim().trim_end_matches('/');
     let id = m["Id"].as_str()?;
@@ -346,6 +399,10 @@ fn jf_to_item(account: &MediaServerAccount, m: &Value) -> Option<Value> {
     let media_type = if jtype.eq_ignore_ascii_case("Series") { "series" } else { "movie" };
     let poster = format!("{base}/Items/{id}/Images/Primary?maxHeight=500");
     let backdrop = format!("{base}/Items/{id}/Images/Backdrop/0?maxWidth=1280");
+    let is_emby = account.is_emby();
+    let label = if is_emby { "Emby" } else { "Jellyfin" };
+    let scheme = if is_emby { "emby" } else { "jellyfin" };
+    let kind_str = if is_emby { "EMBY" } else { "JELLYFIN" };
     Some(json!({
         "id": id,
         "type": media_type,
@@ -355,9 +412,43 @@ fn jf_to_item(account: &MediaServerAccount, m: &Value) -> Option<Value> {
         "year": m["ProductionYear"].as_i64(),
         "rating": m["CommunityRating"].as_f64(),
         "description": m["Overview"].as_str().unwrap_or(""),
-        "apiName": format!("Jellyfin · {}", account.name),
+        "apiName": format!("{label} · {}", account.name),
         "accountId": account.id,
-        "mediaKind": "JELLYFIN",
-        "url": format!("jellyfin://{}/{id}", account.id)
+        "mediaKind": kind_str,
+        "url": format!("{scheme}://{}/{id}", account.id)
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[test]
+    fn emby_item_and_stream_url_generation() {
+        let acc = MediaServerAccount {
+            id: "emby_1".into(),
+            name: "Salon".into(),
+            kind: "EMBY".into(),
+            server_url: "http://192.168.1.50:8096/emby/".into(),
+            access_token: "tok123".into(),
+            user_id: "u1".into(),
+            user_name: "Nico".into(),
+            enabled: true,
+            extra: HashMap::new(),
+        };
+        let item = jf_to_item(&acc, &json!({
+            "Id": "42",
+            "Name": "Interstellar",
+            "Type": "Movie",
+            "ProductionYear": 2014
+        })).unwrap();
+        assert_eq!(item["mediaKind"], "EMBY");
+        assert_eq!(item["url"], "emby://emby_1/42");
+        assert_eq!(item["apiName"], "Emby · Salon");
+        assert_eq!(
+            build_emby_or_jellyfin_stream_url(&acc, "42"),
+            "http://192.168.1.50:8096/emby/Videos/42/stream?static=true&api_key=tok123"
+        );
+    }
 }

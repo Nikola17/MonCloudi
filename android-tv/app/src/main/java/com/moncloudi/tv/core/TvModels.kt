@@ -39,7 +39,7 @@ data class Profile(
     val hiddenProviders: Set<String> = emptySet(),
 )
 
-enum class IptvType { XTREAM, M3U }
+enum class IptvType { XTREAM, M3U, STALKER }
 
 data class IptvAccount(
     val id: String = "",
@@ -54,6 +54,7 @@ data class IptvAccount(
     val showMovies: Boolean = true,
     val showSeries: Boolean = true,
     val hiddenKeywords: String = "",
+    val macAddress: String = "",
 ) {
     val hiddenKeywordList: List<String>
         get() = hiddenKeywords.split(',', ';').map { it.trim().lowercase() }.filter { it.isNotEmpty() }
@@ -75,7 +76,55 @@ data class StremioAddonEntry(
     val fromAccount: Boolean = false,
 )
 
-enum class MediaServerKind { PLEX, JELLYFIN }
+enum class MediaServerKind { PLEX, JELLYFIN, EMBY }
+
+data class TvTrackerAccount(
+    val clientId: String = "",
+    val clientSecret: String = "",
+    val accessToken: String? = null,
+    val refreshToken: String? = null,
+    val expiresAt: Long = 0L,
+    val userName: String? = null,
+) {
+    val connected: Boolean get() = !accessToken.isNullOrBlank()
+}
+
+data class TvProgramReminder(
+    val id: String = "",
+    val apiName: String = "",
+    val channelId: String = "",
+    val channelName: String = "",
+    val channelLogo: String? = null,
+    val streamUrl: String = "",
+    val programTitle: String = "",
+    val startMs: Long = 0L,
+    val stopMs: Long = 0L,
+)
+
+data class OfflineDownloadEntry(
+    val id: String = "",
+    val title: String = "",
+    val subtitle: String? = null,
+    val posterUrl: String? = null,
+    val filePath: String = "",
+    val sourceUrl: String = "",
+    val isRecording: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis(),
+    val sizeBytes: Long = 0L,
+    val durationSec: Double = 0.0,
+    val status: String = "COMPLETED",
+)
+
+data class LiveEpgSlot(
+    val channelIndex: Int,
+    val channelName: String,
+    val group: String,
+    val logo: String? = null,
+    val currentTitle: String? = null,
+    val currentTime: String? = null,
+    val nextTitle: String? = null,
+    val progress: Float = 0f,
+)
 
 data class MediaServerAccount(
     val id: String = "",
@@ -164,6 +213,24 @@ data class TvSettings(
     val profiles: List<Profile> = listOf(Profile()),
     val currentProfile: String = "default",
     val askProfileAtStartup: Boolean = true,
+
+    // v5.0 Trackers, Navigation, Lecteur Pro, Sports, IPTV Pro & Hors-ligne
+    val traktAccount: TvTrackerAccount? = null,
+    val simklAccount: TvTrackerAccount? = null,
+    val updateChannel: String = "stable", // "stable" | "beta"
+    val startupScreen: String = "home", // "home" | "guide" | "sports" | "calendar" | "library" | "downloads" | "search"
+    val preferBingeGroup: Boolean = true,
+    val stillWatchingEpisodes: Int = 0, // 0 = off, 2..6
+    val networkBufferPreset: String = "balanced", // "low" | "balanced" | "large"
+    val audioDelayMs: Long = 0L,
+    val autoSkipDeadChannels: Boolean = true,
+    val favoriteTeams: Set<String> = emptySet(),
+    val sportsAntiSpoiler: Boolean = false,
+    val pinnedIptvCategories: Set<String> = emptySet(),
+    val hiddenIptvCategories: Set<String> = emptySet(),
+    val customChannelGroups: Map<String, List<String>> = emptyMap(),
+    val programReminders: List<TvProgramReminder> = emptyList(),
+    val offlineDownloads: List<OfflineDownloadEntry> = emptyList(),
 )
 
 data class SavedItem(
@@ -282,6 +349,13 @@ data class PlaySession(
     val onNextChannel: (() -> Unit)? = null,
     val liveProgramLabel: String? = null,
     val skipSegments: List<SkipSegment> = emptyList(),
+    val bingeGroupHint: String? = null,
+    val consecutiveAutoPlayCount: Int = 0,
+    val onAutoNextEpisode: ((Int) -> Unit)? = null,
+    val onPrefetchNextEpisode: (suspend () -> Unit)? = null,
+    val onLastChannel: (() -> Unit)? = null,
+    val liveEpgSlots: List<LiveEpgSlot> = emptyList(),
+    val onRefreshLiveEpg: (suspend () -> List<LiveEpgSlot>)? = null,
 )
 
 data class ProfileStats(

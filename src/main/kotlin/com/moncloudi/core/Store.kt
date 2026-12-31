@@ -42,9 +42,9 @@ data class Profile(
     val hiddenProviders: Set<String> = emptySet(),
 )
 
-enum class IptvType { XTREAM, M3U }
+enum class IptvType { XTREAM, M3U, STALKER }
 
-enum class MediaServerKind { PLEX, JELLYFIN }
+enum class MediaServerKind { PLEX, JELLYFIN, EMBY }
 
 /**
  * Rules of the Smart Source Picker: how MonCloudi scores the available sources of a title
@@ -86,15 +86,27 @@ data class MediaServerAccount(
     val enabled: Boolean = true,
 )
 
-/** An IPTV subscription: Xtream Codes (server + username + password) or an M3U playlist. */
+/** A scheduled reminder for an upcoming TV programme or sports event. */
+data class ProgramReminder(
+    val id: String = "",
+    val channelName: String = "",
+    val channelUrl: String = "",
+    val apiName: String = "",
+    val title: String = "",
+    val startMs: Long = 0L,
+)
+
+/** An IPTV subscription: Xtream Codes (server + username + password), M3U playlist, or Stalker/Ministra portal. */
 data class IptvAccount(
     val id: String = "",
     val name: String = "",
     val type: IptvType = IptvType.XTREAM,
-    /** Xtream server (http://host:port) or M3U playlist URL. */
+    /** Xtream server (http://host:port), M3U playlist URL, or Stalker portal URL. */
     val url: String = "",
     val username: String = "",
     val password: String = "",
+    /** MAC address for Stalker / Ministra portals (e.g. 00:1A:79:XX:XX:XX). */
+    val macAddress: String = "",
     val enabled: Boolean = true,
     /** User-Agent sent to this provider; empty = the app's default. */
     val userAgent: String = "",
@@ -315,6 +327,34 @@ data class Settings(
     val backupDir: String? = null,
     val lastBackup: Long = 0,
     val checkAppUpdates: Boolean = true,
+    /** Release update channel: "stable" (default) or "beta" (includes prereleases). */
+    val updateChannel: String = "stable",
+    /** Screen shown at app launch: "home", "guide", "sports", "calendar", "library", "search". */
+    val startupScreen: String = "home",
+
+    // Cinema & Live Player Pro (v5)
+    /** Prefer matching source/addon/release group when auto-playing the next episode. */
+    val preferBingeGroup: Boolean = true,
+    /** Prompt "Vous regardez toujours ?" after N consecutive auto-played episodes (0 = off, or 2..6). */
+    val stillWatchingEpisodes: Int = 0,
+    /** VOD network buffer preset: "low", "balanced", "large". */
+    val networkBufferPreset: String = "balanced",
+    /** Default audio lip-sync delay in seconds (mpv audio-delay). */
+    val audioDelaySec: Double = 0.0,
+
+    // Sports Trak & IPTV Pro (v5)
+    /** Followed team names (boosted to the top in Sports Trak). */
+    val favoriteTeams: Set<String> = emptySet(),
+    /** Hide live & final scores in Sports Trak to avoid spoilers. */
+    val sportsAntiSpoiler: Boolean = false,
+    /** Pinned IPTV categories shown first in TV Guide. */
+    val pinnedIptvCategories: Set<String> = emptySet(),
+    /** Hidden IPTV categories excluded from TV Guide. */
+    val hiddenIptvCategories: Set<String> = emptySet(),
+    /** Custom user-defined IPTV channel groups (group name -> list of channel URLs). */
+    val customChannelGroups: Map<String, List<String>> = emptyMap(),
+    /** Scheduled TV / Sports programme reminders. */
+    val programReminders: List<ProgramReminder> = emptyList(),
 
     // Comptes et sécurité
     /** Code that unlocks the settings and the other profiles from a child profile. */
@@ -674,8 +714,9 @@ object Store {
 
     fun isWatched(apiName: String, episodeData: String) = watchedKey(apiName, episodeData) in library.watched
 
-    /** Saves a resume position; past 90 % the movie/episode counts as watched and restarts from zero. */
+    /** Saves a resume position; past 90 % (and >= 60 s real duration) the movie/episode counts as watched. */
     fun saveProgress(apiName: String, episodeData: String, position: Double, duration: Double) = updateLibrary { lib ->
+        if (duration < 60.0 || position < 0.0) return@updateLibrary lib
         val key = watchedKey(apiName, episodeData)
         val progress = WatchProgress(position, duration, System.currentTimeMillis())
         if (progress.finished) {
@@ -685,6 +726,44 @@ object Store {
             val updated = (lib.progress + (key to progress)).entries
                 .sortedByDescending { it.value.updatedAt }.take(500).associate { it.key to it.value }
             lib.copy(progress = updated)
+        }
+    }
+
+    fun toggleFavoriteTeam(team: String) {
+        val clean = team.trim()
+        if (clean.isEmpty()) return
+        updateSettings { st ->
+            val exists = st.favoriteTeams.any { it.equals(clean, ignoreCase = true) }
+            val next = if (exists) st.favoriteTeams.filterNot { it.equals(clean, ignoreCase = true) }.toSet()
+            else st.favoriteTeams + clean
+            st.copy(favoriteTeams = next)
+        }
+    }
+
+    fun addReminder(reminder: ProgramReminder) {
+        updateSettings { st ->
+            val filtered = st.programReminders.filterNot { it.id == reminder.id }
+            st.copy(programReminders = (filtered + reminder).sortedBy { it.startMs })
+        }
+    }
+
+    fun removeReminder(id: String) {
+        updateSettings { st ->
+            st.copy(programReminders = st.programReminders.filterNot { it.id == id })
+        }
+    }
+
+    fun togglePinnedIptvCategory(category: String) {
+        updateSettings { st ->
+            val next = if (category in st.pinnedIptvCategories) st.pinnedIptvCategories - category else st.pinnedIptvCategories + category
+            st.copy(pinnedIptvCategories = next, hiddenIptvCategories = st.hiddenIptvCategories - category)
+        }
+    }
+
+    fun toggleHiddenIptvCategory(category: String) {
+        updateSettings { st ->
+            val next = if (category in st.hiddenIptvCategories) st.hiddenIptvCategories - category else st.hiddenIptvCategories + category
+            st.copy(hiddenIptvCategories = next, pinnedIptvCategories = st.pinnedIptvCategories - category)
         }
     }
 

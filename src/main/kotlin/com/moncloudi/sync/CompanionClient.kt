@@ -74,4 +74,103 @@ object CompanionClient {
             mapper.readValue(response.text, WatchParty.RoomState::class.java)
         }.onFailure { Logger.info("Watch Party : salon illisible (${it.message})") }.getOrNull()
     }
+
+    /**
+     * Redeems a one-time 6-digit encrypted LAN sync code from [peerUrl], decrypts the AES-256-GCM
+     * envelope using [code], imports accounts/profiles/settings, and merges the library.
+     */
+    suspend fun importWithSyncCode(peerUrl: String, code: String): String = withContext(Dispatchers.IO) {
+        val cleanCode = code.filter(Char::isDigit)
+        if (cleanCode.length != 6) return@withContext "Le code doit contenir exactement 6 chiffres."
+        val base = peerUrl.trim().trimEnd('/').let { if (!it.startsWith("http")) "http://$it" else it }
+        val envelope = runCatching {
+            val res = app.get("$base/api/sync/code/$cleanCode", timeout = 15, cacheTime = 0)
+            if (res.code == 404) {
+                runCatching { res.body.close() }
+                return@withContext "Code invalide ou expiré."
+            }
+            if (res.code == 429) {
+                runCatching { res.body.close() }
+                return@withContext "Trop de tentatives : générez un nouveau code."
+            }
+            if (res.code != 200) {
+                runCatching { res.body.close() }
+                error("HTTP ${res.code}")
+            }
+            mapper.readValue(res.text, CompanionServer.EncryptedSyncEnvelope::class.java)
+        }.getOrElse { return@withContext "Impossible de joindre $base : ${it.message}" }
+
+        val decrypted = runCatching { CompanionServer.decryptWithCode(envelope, cleanCode) }
+            .getOrElse { return@withContext "Déchiffrement refusé : code incorrect." }
+        val root = runCatching { mapper.readTree(decrypted) }
+            .getOrElse { return@withContext "Contenu synchronisé illisible." }
+
+        // Merge accounts, profiles, IPTV, Stremio, media servers, and custom groups.
+        val accountsNode = root.get("accounts")
+        if (accountsNode != null && accountsNode.isObject) {
+            applyAccountsNode(accountsNode)
+        }
+        // Merge library & taste snapshot.
+        val snapshotNode = root.get("snapshot")
+        if (snapshotNode != null && snapshotNode.isObject) {
+            runCatching {
+                val snap = mapper.treeToValue(snapshotNode, SyncSnapshot::class.java)
+                FolderSync.mergeFrom(snap)
+            }
+        }
+        runCatching { com.moncloudi.providers.BuiltinProviders.sync() }
+        "Configuration et bibliothèque importées avec succès !"
+    }
+
+    internal fun applyAccountsNode(accounts: com.fasterxml.jackson.databind.JsonNode) {
+        val refIptv = object : com.fasterxml.jackson.core.type.TypeReference<List<com.moncloudi.core.IptvAccount>>() {}
+        val refStremio = object : com.fasterxml.jackson.core.type.TypeReference<List<com.moncloudi.core.StremioAddonEntry>>() {}
+        val refMedia = object : com.fasterxml.jackson.core.type.TypeReference<List<com.moncloudi.core.MediaServerAccount>>() {}
+        val refNuvio = object : com.fasterxml.jackson.core.type.TypeReference<List<com.moncloudi.core.NuvioRepoEntry>>() {}
+        val refProfiles = object : com.fasterxml.jackson.core.type.TypeReference<List<com.moncloudi.core.Profile>>() {}
+        val refTeams = object : com.fasterxml.jackson.core.type.TypeReference<Set<String>>() {}
+        val refGroups = object : com.fasterxml.jackson.core.type.TypeReference<Map<String, List<String>>>() {}
+
+        com.moncloudi.core.Store.updateSettings { st ->
+            var next = st
+            accounts.get("iptvAccounts")?.takeIf { it.isArray }?.let { node ->
+                val incoming = mapper.convertValue(node, refIptv)
+                val merged = (st.iptvAccounts + incoming).distinctBy { it.id.ifBlank { it.url } }
+                next = next.copy(iptvAccounts = merged)
+            }
+            accounts.get("stremioAddons")?.takeIf { it.isArray }?.let { node ->
+                val incoming = mapper.convertValue(node, refStremio)
+                val merged = (st.stremioAddons + incoming).distinctBy { it.manifestUrl }
+                next = next.copy(stremioAddons = merged)
+            }
+            accounts.get("mediaServerAccounts")?.takeIf { it.isArray }?.let { node ->
+                val incoming = mapper.convertValue(node, refMedia)
+                val merged = (st.mediaServerAccounts + incoming).distinctBy { it.id.ifBlank { it.serverUrl } }
+                next = next.copy(mediaServerAccounts = merged)
+            }
+            accounts.get("nuvioRepos")?.takeIf { it.isArray }?.let { node ->
+                val incoming = mapper.convertValue(node, refNuvio)
+                val merged = (st.nuvioRepos + incoming).distinctBy { it.url }
+                next = next.copy(nuvioRepos = merged)
+            }
+            accounts.get("profiles")?.takeIf { it.isArray && it.size() > 0 }?.let { node ->
+                val incoming = mapper.convertValue(node, refProfiles)
+                val merged = (st.profiles + incoming).distinctBy { it.id }
+                next = next.copy(profiles = merged)
+            }
+            accounts.get("favoriteTeams")?.takeIf { it.isArray }?.let { node ->
+                next = next.copy(favoriteTeams = st.favoriteTeams + mapper.convertValue(node, refTeams))
+            }
+            accounts.get("pinnedIptvCategories")?.takeIf { it.isArray }?.let { node ->
+                next = next.copy(pinnedIptvCategories = st.pinnedIptvCategories + mapper.convertValue(node, refTeams))
+            }
+            accounts.get("hiddenIptvCategories")?.takeIf { it.isArray }?.let { node ->
+                next = next.copy(hiddenIptvCategories = st.hiddenIptvCategories + mapper.convertValue(node, refTeams))
+            }
+            accounts.get("customChannelGroups")?.takeIf { it.isObject }?.let { node ->
+                next = next.copy(customChannelGroups = st.customChannelGroups + mapper.convertValue(node, refGroups))
+            }
+            next
+        }
+    }
 }

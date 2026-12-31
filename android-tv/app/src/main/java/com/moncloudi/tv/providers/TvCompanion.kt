@@ -134,6 +134,44 @@ object TvCompanionClient {
         BuiltinProviders.reload()
         "Synchronisé avec MonCloudi PC (comptes, profils et bibliothèque)"
     }
+
+    /**
+     * Pulls an AES-256-GCM encrypted config bundle from a Desktop PC (`GET /api/sync/code/{code}` with `{salt, iv, ciphertext}`)
+     * or another Android TV peer (`GET /api/sync/export?code={code}`) using its 6-digit sync code.
+     */
+    suspend fun syncWithSixDigitCode(hostUrl: String, sixDigitCode: String): String = withContext(Dispatchers.IO) {
+        val base = hostUrl.trim().trimEnd('/')
+        val code = sixDigitCode.trim()
+        require(base.startsWith("http")) { "Adresse invalide (ex : http://192.168.1.20:8787)" }
+        require(code.length == 6 && code.all(Char::isDigit)) { "Entrez un code à 6 chiffres" }
+
+        // 1. Try Desktop CompanionServer & Android TV unified `/api/sync/code/{code}` envelope endpoint first
+        val envResp = runCatching { app.get("$base/api/sync/code/$code", timeout = 10, cacheTime = 0) }.getOrNull()
+        val plain = if (envResp != null && envResp.code == 200) {
+            val node = tvMapper.readTree(envResp.text)
+            if (node.has("salt") && node.has("iv") && node.has("ciphertext")) {
+                TvLanSyncCrypto.decryptEnvelope(
+                    TvLanSyncCrypto.EncryptedEnvelope(
+                        salt = node.path("salt").asText(),
+                        iv = node.path("iv").asText(),
+                        ciphertext = node.path("ciphertext").asText(),
+                    ),
+                    code,
+                )
+            } else {
+                TvLanSyncCrypto.decrypt(node.path("payload").asText(), code)
+            }
+        } else {
+            val resp = app.get("$base/api/sync/export?code=$code", timeout = 10, cacheTime = 0)
+            if (resp.code == 401) error("Code à 6 chiffres incorrect")
+            if (resp.code != 200) error("Réponse HTTP ${resp.code}")
+            val payload = tvMapper.readTree(resp.text).path("payload").asText().ifBlank { error("Charge utile absente") }
+            TvLanSyncCrypto.decrypt(payload, code)
+        }
+        val msg = TvLanSyncCrypto.mergeConfigJson(plain)
+        BuiltinProviders.reload()
+        msg
+    }
 }
 
 /** Exposes a remote PC provider (.cs3 / torrent) natively inside Android TV via the PC Bridge. */

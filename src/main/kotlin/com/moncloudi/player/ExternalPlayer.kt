@@ -67,6 +67,7 @@ object ExternalPlayer {
                 )
                 command += if (live) liveArgs() else vodArgs()
                 if (settings.nightAudioMode) command += "--af=$NIGHT_AUDIO_FILTER"
+                if (settings.audioDelaySec != 0.0) command += "--audio-delay=${settings.audioDelaySec}"
                 if (settings.autoFrameRate) currentRefreshRate()?.let { command += "--display-fps=$it" }
                 ShaderPresets.cliValue(settings.videoShaderPreset)?.let { command += "--glsl-shaders=$it" }
                 settings.subtitleLanguages.takeIf { it.isNotBlank() }?.let { command += "--slang=$it" }
@@ -131,28 +132,53 @@ object ExternalPlayer {
     }
 
     /**
-     * Movies & series: fast 1.5 s start, generous 128 MiB cache with a controlled 30 s readahead
-     * (prevents buffering AND avoids aggressive HLS burst requests that trigger host 403 limits),
+     * Network buffer preset arguments passed to mpv:
+     * - `"low"` -> `--cache=no --demuxer-readahead-secs=2` (instant start / low RAM)
+     * - `"balanced"` -> default 128 MiB cache + 30 s readahead
+     * - `"large"` -> `--cache=yes --demuxer-max-bytes=150MiB --demuxer-readahead-secs=30` (heavy 4K/unstable lines)
+     */
+    fun networkBufferArgs(preset: String = Store.settings.networkBufferPreset): List<String> = when (preset.lowercase()) {
+        "low" -> listOf(
+            "--cache=no",
+            "--demuxer-readahead-secs=2",
+        )
+        "large" -> listOf(
+            "--cache=yes",
+            "--cache-secs=90",
+            "--cache-pause=yes",
+            "--cache-pause-initial=yes",
+            "--cache-pause-wait=2.5",
+            "--demuxer-max-bytes=150MiB",
+            "--demuxer-max-back-bytes=48MiB",
+            "--demuxer-readahead-secs=30",
+        )
+        else -> listOf(
+            "--cache=yes",
+            "--cache-secs=45",
+            "--cache-pause=yes",
+            "--cache-pause-initial=yes",
+            "--cache-pause-wait=1.5",
+            "--demuxer-max-bytes=128MiB",
+            "--demuxer-max-back-bytes=32MiB",
+            "--demuxer-readahead-secs=30",
+        )
+    }
+
+    /**
+     * Movies & series: respects [Settings.networkBufferPreset] (`low`, `balanced`, `large`),
      * plus automatic network reconnection on hiccups.
      */
-    fun vodArgs(): List<String> = listOf(
-        "--cache=yes",
-        "--cache-secs=45",
-        "--cache-pause=yes",
-        "--cache-pause-initial=yes",
-        "--cache-pause-wait=1.5",
-        "--demuxer-max-bytes=128MiB",
-        "--demuxer-max-back-bytes=32MiB",
-        "--demuxer-readahead-secs=30",
-        "--network-timeout=20",
-        "--hls-bitrate=max",
-        "--demuxer-lavf-o-append=fflags=+discardcorrupt",
-        "--stream-lavf-o-append=reconnect=1",
-        "--stream-lavf-o-append=reconnect_streamed=1",
-        "--stream-lavf-o-append=reconnect_on_network_error=1",
-        "--stream-lavf-o-append=reconnect_delay_max=3",
-        "--stream-lavf-o-append=rw_timeout=15000000",
-    )
+    fun vodArgs(preset: String = Store.settings.networkBufferPreset): List<String> =
+        networkBufferArgs(preset) + listOf(
+            "--network-timeout=20",
+            "--hls-bitrate=max",
+            "--demuxer-lavf-o-append=fflags=+discardcorrupt",
+            "--stream-lavf-o-append=reconnect=1",
+            "--stream-lavf-o-append=reconnect_streamed=1",
+            "--stream-lavf-o-append=reconnect_on_network_error=1",
+            "--stream-lavf-o-append=reconnect_delay_max=3",
+            "--stream-lavf-o-append=rw_timeout=15000000",
+        )
 
     /**
      * Modern controls (uosc) plus our "Passer l'intro" / "Épisode suivant" buttons,
@@ -189,11 +215,21 @@ object ExternalPlayer {
         )
     }
 
-    /** VOD episode/source switch: keep fast 1.5 s start and controlled 30 s readahead. */
-    fun vodBufferCommands(): List<List<Any>> = listOf(
-        listOf("set_property", "cache-pause-wait", 1.5),
-        listOf("set_property", "demuxer-readahead-secs", 30),
-    )
+    /** VOD episode/source switch: keep configured VOD buffer settings. */
+    fun vodBufferCommands(): List<List<Any>> = when (Store.settings.networkBufferPreset.lowercase()) {
+        "low" -> listOf(
+            listOf("set_property", "cache-pause-wait", 0.5),
+            listOf("set_property", "demuxer-readahead-secs", 2),
+        )
+        "large" -> listOf(
+            listOf("set_property", "cache-pause-wait", 2.5),
+            listOf("set_property", "demuxer-readahead-secs", 30),
+        )
+        else -> listOf(
+            listOf("set_property", "cache-pause-wait", 1.5),
+            listOf("set_property", "demuxer-readahead-secs", 30),
+        )
+    }
 
     fun liveArgs(): List<String> {
         val buffer = Store.settings.liveBuffer.coerceIn(2, 60)

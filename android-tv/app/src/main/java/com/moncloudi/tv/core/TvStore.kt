@@ -30,6 +30,9 @@ object TvStore {
         private set
     lateinit var cacheDir: File
         private set
+    @Volatile
+    var appContext: Context? = null
+        private set
 
     var settings by mutableStateOf(TvSettings())
         private set
@@ -43,6 +46,7 @@ object TvStore {
             ?: Profile()
 
     fun init(context: Context) {
+        appContext = context.applicationContext
         initWithDirs(
             File(context.filesDir, "moncloudi"),
             File(context.cacheDir, "moncloudi"),
@@ -340,6 +344,100 @@ object TvStore {
         map[key] = wp
         val watchedSet = if (wp.finished) library.watched + key else library.watched
         saveLibrary(library.copy(progress = map, watched = watchedSet))
+    }
+
+    // ---- v5.0 Sports, IPTV Pro, Reminders & Offline Downloads helpers ----
+    @Synchronized
+    fun toggleFavoriteTeam(teamName: String) {
+        val clean = teamName.trim()
+        if (clean.isEmpty()) return
+        updateSettings { s ->
+            val exists = s.favoriteTeams.any { it.equals(clean, ignoreCase = true) }
+            val next = if (exists) s.favoriteTeams.filterNot { it.equals(clean, ignoreCase = true) }.toSet()
+            else s.favoriteTeams + clean
+            s.copy(favoriteTeams = next)
+        }
+    }
+
+    @Synchronized
+    fun togglePinnedIptvCategory(category: String) {
+        val clean = category.trim()
+        if (clean.isEmpty()) return
+        updateSettings { s ->
+            val next = if (clean in s.pinnedIptvCategories) s.pinnedIptvCategories - clean else s.pinnedIptvCategories + clean
+            s.copy(pinnedIptvCategories = next, hiddenIptvCategories = s.hiddenIptvCategories - clean)
+        }
+    }
+
+    @Synchronized
+    fun toggleHiddenIptvCategory(category: String) {
+        val clean = category.trim()
+        if (clean.isEmpty()) return
+        updateSettings { s ->
+            val next = if (clean in s.hiddenIptvCategories) s.hiddenIptvCategories - clean else s.hiddenIptvCategories + clean
+            s.copy(hiddenIptvCategories = next, pinnedIptvCategories = s.pinnedIptvCategories - clean)
+        }
+    }
+
+    @Synchronized
+    fun saveCustomChannelGroup(groupName: String, channelIds: List<String>) {
+        val clean = groupName.trim()
+        if (clean.isEmpty()) return
+        updateSettings { s ->
+            s.copy(customChannelGroups = s.customChannelGroups + (clean to channelIds.distinct()))
+        }
+    }
+
+    @Synchronized
+    fun toggleChannelInCustomGroup(groupName: String, channelId: String) {
+        val clean = groupName.trim()
+        if (clean.isEmpty()) return
+        updateSettings { s ->
+            val current = s.customChannelGroups[clean].orEmpty()
+            val next = if (channelId in current) current - channelId else current + channelId
+            s.copy(customChannelGroups = s.customChannelGroups + (clean to next))
+        }
+    }
+
+    @Synchronized
+    fun deleteCustomChannelGroup(groupName: String) {
+        updateSettings { s -> s.copy(customChannelGroups = s.customChannelGroups - groupName) }
+    }
+
+    fun hasProgramReminder(channelId: String, startMs: Long): Boolean =
+        settings.programReminders.any { it.channelId == channelId && it.startMs == startMs }
+
+    @Synchronized
+    fun toggleProgramReminder(reminder: TvProgramReminder): Boolean {
+        val exists = settings.programReminders.any { it.channelId == reminder.channelId && it.startMs == reminder.startMs }
+        updateSettings { s ->
+            val pruned = s.programReminders.filter { it.stopMs > System.currentTimeMillis() - 3600_000L }
+            val next = if (exists) {
+                pruned.filterNot { it.channelId == reminder.channelId && it.startMs == reminder.startMs }
+            } else {
+                pruned + reminder.copy(id = reminder.id.ifBlank { UUID.randomUUID().toString().take(8) })
+            }
+            s.copy(programReminders = next.sortedBy { it.startMs })
+        }
+        return !exists
+    }
+
+    @Synchronized
+    fun removeProgramReminder(id: String) {
+        updateSettings { s -> s.copy(programReminders = s.programReminders.filterNot { it.id == id }) }
+    }
+
+    @Synchronized
+    fun upsertOfflineDownload(entry: OfflineDownloadEntry) {
+        updateSettings { s ->
+            val next = listOf(entry) + s.offlineDownloads.filterNot { it.id == entry.id }
+            s.copy(offlineDownloads = next)
+        }
+    }
+
+    @Synchronized
+    fun removeOfflineDownload(id: String) {
+        updateSettings { s -> s.copy(offlineDownloads = s.offlineDownloads.filterNot { it.id == id }) }
     }
 
     fun preferredSource(apiName: String, url: String): String? =

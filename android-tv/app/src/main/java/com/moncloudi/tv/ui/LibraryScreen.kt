@@ -51,6 +51,8 @@ private enum class TvTypeFilter(val label: String, val types: Set<TvType>?) {
 fun TvLibraryScreen(
     onOpenDetails: (SavedItem) -> Unit,
     onOpenStats: () -> Unit,
+    onOpenCalendar: () -> Unit = {},
+    onOpenDownloads: () -> Unit = {},
     onToast: (String) -> Unit,
 ) {
     val lib = TvStore.library
@@ -77,6 +79,8 @@ fun TvLibraryScreen(
 
     Column(Modifier.fillMaxSize()) {
         ScreenHeader("Bibliothèque") {
+            TvButton("Calendrier", onClick = onOpenCalendar, padding = PaddingValues(horizontal = 12.dp, vertical = 8.dp))
+            TvButton("Téléch. / DVR", onClick = onOpenDownloads, padding = PaddingValues(horizontal = 12.dp, vertical = 8.dp))
             TvButton("Statistiques", onClick = onOpenStats, padding = PaddingValues(horizontal = 14.dp, vertical = 8.dp))
             if (section == "history" && lib.history.isNotEmpty()) {
                 TvButton("Effacer l'historique", onClick = {

@@ -61,6 +61,23 @@ fun GeneralSettings() {
     SettingsChoice("Langue de l'application", I18n.languages, s.language) { v ->
         Store.updateSettings { it.copy(language = v) }
     }
+    SettingsChoice(
+        "Écran de démarrage",
+        listOf(
+            "home" to "Accueil",
+            "guide" to "Guide TV",
+            "sports" to "Sports Trak",
+            "calendar" to "Calendrier des sorties",
+            "library" to "Bibliothèque",
+            "search" to "Recherche",
+        ),
+        s.startupScreen,
+    ) { v -> Store.updateSettings { it.copy(startupScreen = v) } }
+    SettingsSwitch(
+        "Sports Trak — Mode Anti-Spoiler",
+        "Masque les scores en direct et terminés sur la page Sport (clic pour révéler)",
+        s.sportsAntiSpoiler,
+    ) { v -> Store.updateSettings { it.copy(sportsAntiSpoiler = v) } }
     SettingsItem("Mention légale", "MonCloudi n'héberge aucun contenu") { legal = true }
 
     SettingsCategory("Accueil et bandes-annonces")
@@ -225,6 +242,40 @@ fun PlayerSettings() {
         Store.updateSettings { it.copy(autoPlayBestSource = v) }
     }
     SettingsSwitch("Lecture automatique de l'épisode suivant", null, s.autoPlayNextEpisode) { v -> Store.updateSettings { it.copy(autoPlayNextEpisode = v) } }
+    SettingsSwitch(
+        "Préférer le même groupe de source (Binge Group)",
+        "Privilégie automatiquement le même addon / équipe / langue lors de l'enchaînement des épisodes",
+        s.preferBingeGroup,
+    ) { v -> Store.updateSettings { it.copy(preferBingeGroup = v) } }
+    SettingsChoice(
+        "« Vous regardez toujours ? »",
+        listOf(
+            0 to "Désactivé",
+            2 to "Après 2 épisodes d'affilée",
+            3 to "Après 3 épisodes d'affilée",
+            4 to "Après 4 épisodes d'affilée",
+            5 to "Après 5 épisodes d'affilée",
+            6 to "Après 6 épisodes d'affilée",
+        ),
+        s.stillWatchingEpisodes,
+    ) { v -> Store.updateSettings { it.copy(stillWatchingEpisodes = v) } }
+    SettingsChoice(
+        "Tampon réseau vidéo (VOD)",
+        listOf(
+            "low" to "Faible latence (sans cache, 2 s)",
+            "balanced" to "Équilibré (défaut, 128 Mo)",
+            "large" to "Grand tampon (150 Mo, 30 s — idéal 4K)",
+        ),
+        s.networkBufferPreset,
+    ) { v -> Store.updateSettings { it.copy(networkBufferPreset = v) } }
+    SettingsChoice(
+        "Décalage audio par défaut (Lip-Sync)",
+        listOf(-0.20, -0.15, -0.10, -0.05, 0.0, 0.05, 0.10, 0.15, 0.20).map { sec ->
+            val ms = (sec * 1000).toInt()
+            sec to if (ms == 0) "0 ms (synchronisé)" else "%+d ms".format(ms)
+        },
+        s.audioDelaySec,
+    ) { v -> Store.updateSettings { it.copy(audioDelaySec = v) } }
     SettingsSwitch("Mettre à jour la progression", "Reprendre là où vous vous êtes arrêté", s.resumePlayback) { v -> Store.updateSettings { it.copy(resumePlayback = v) } }
     SettingsSwitch("Plein écran", null, s.fullscreen) { v -> Store.updateSettings { it.copy(fullscreen = v) } }
     if (com.moncloudi.player.PlayerSurface.supported && s.player == com.moncloudi.core.PlayerKind.MPV) {

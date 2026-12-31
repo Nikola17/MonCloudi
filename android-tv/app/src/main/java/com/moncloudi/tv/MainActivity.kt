@@ -18,8 +18,13 @@ class MainActivity : ComponentActivity() {
             hide(WindowInsetsCompat.Type.systemBars())
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
+        val deepLink: Pair<String, String>? = intent?.data?.takeIf { it.scheme == "moncloudi" && it.host == "open" }?.let { uri ->
+            val api = uri.getQueryParameter("api")?.takeIf { it.isNotBlank() }
+            val url = uri.getQueryParameter("url")?.takeIf { it.isNotBlank() }
+            if (api != null && url != null) api to url else null
+        }
         setContent {
-            MonCloudiTvRoot()
+            MonCloudiTvRoot(initialDeepLink = deepLink)
         }
     }
 }

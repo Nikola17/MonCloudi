@@ -1,5 +1,6 @@
 #![recursion_limit = "256"]
 
+pub mod calendar;
 pub mod companion;
 pub mod cs3_bridge;
 pub mod enrichment;
@@ -7,9 +8,11 @@ pub mod iptv;
 pub mod media_servers;
 pub mod mpv_player;
 pub mod shaders;
+pub mod sports;
 pub mod storage;
 pub mod stremio;
 pub mod subtitles;
+pub mod trackers;
 
 use reqwest::Client;
 use serde_json::{json, Value};
@@ -18,13 +21,17 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 
+use crate::calendar::CalendarEngine;
+use crate::companion::CompanionServer;
 use crate::cs3_bridge::Cs3Bridge;
 use crate::enrichment::EnrichmentEngine;
 use crate::iptv::IptvEngine;
 use crate::media_servers::MediaServerEngine;
 use crate::mpv_player::{MpvController, MpvLaunchRequest};
-use crate::storage::{IptvAccount, MediaServerAccount, Storage, StremioAccount, StremioAddonEntry};
+use crate::sports::SportsEngine;
+use crate::storage::{IptvAccount, MediaServerAccount, Storage, StremioAccount, StremioAddonEntry, TrackerAccount};
 use crate::stremio::{StremioCatalog, StremioEngine};
+use crate::trackers::TrackerEngine;
 
 pub struct AppState {
     pub storage: Arc<Storage>,
@@ -34,6 +41,10 @@ pub struct AppState {
     pub media_servers: Arc<MediaServerEngine>,
     pub mpv: Arc<MpvController>,
     pub cs3: Arc<Cs3Bridge>,
+    pub sports: Arc<SportsEngine>,
+    pub calendar: Arc<CalendarEngine>,
+    pub trackers: Arc<TrackerEngine>,
+    pub companion: Arc<CompanionServer>,
 }
 
 #[tauri::command]
@@ -329,6 +340,26 @@ async fn iptv_clear_cache(state: State<'_, AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn iptv_resolve_stalker_link(
+    state: State<'_, AppState>,
+    account: IptvAccount,
+    cmd: String,
+) -> Result<String, String> {
+    state.iptv.resolve_stalker_link(&account, &cmd).await
+}
+
+#[tauri::command]
+async fn iptv_build_catchup_url(
+    account: IptvAccount,
+    stream_id: String,
+    start_ms: i64,
+    duration_min: i64,
+) -> Result<String, String> {
+    iptv::build_xtream_catchup_url(&account, &stream_id, start_ms, duration_min)
+        .ok_or_else(|| "Replay / Catch-up indisponible pour cette chaîne".to_string())
+}
+
+#[tauri::command]
 async fn plex_create_pin(state: State<'_, AppState>) -> Result<Value, String> {
     state.media_servers.plex_create_pin().await
 }
@@ -341,6 +372,11 @@ async fn plex_poll_pin(state: State<'_, AppState>, pin_id: i64) -> Result<Value,
 #[tauri::command]
 async fn jellyfin_login(state: State<'_, AppState>, server_url: String, username: String, password: String) -> Result<Value, String> {
     state.media_servers.jellyfin_login(&server_url, &username, &password).await
+}
+
+#[tauri::command]
+async fn emby_login(state: State<'_, AppState>, server_url: String, username: String, password: String) -> Result<Value, String> {
+    state.media_servers.emby_login(&server_url, &username, &password).await
 }
 
 #[tauri::command]
@@ -475,6 +511,18 @@ async fn mpv_set_afr(state: State<'_, AppState>, enabled: bool) -> Result<(), St
 }
 
 #[tauri::command]
+async fn mpv_set_audio_delay(state: State<'_, AppState>, delay_sec: f64) -> Result<f64, String> {
+    let applied = state.mpv.set_audio_delay(delay_sec).await?;
+    let _ = state.storage.save_settings(json!({ "audioDelaySec": applied }), true).await;
+    Ok(applied)
+}
+
+#[tauri::command]
+async fn mpv_toggle_record(state: State<'_, AppState>, label: Option<String>) -> Result<Value, String> {
+    state.mpv.toggle_record(label).await
+}
+
+#[tauri::command]
 async fn mpv_set_shader(state: State<'_, AppState>, preset_id: String) -> Result<(), String> {
     let _ = state.storage.save_settings(json!({ "videoShaderPreset": preset_id }), true).await;
     state.mpv.set_shader_preset(&preset_id).await
@@ -516,33 +564,265 @@ async fn fetch_skip_segments(
     Ok(shaders::fetch_aniskip_segments(&state.stremio.http, &title, season, episode).await)
 }
 
+// =========================================================================
+// Sports Mode, Release Calendar, Trackers (Trakt/Simkl), LAN Sync & Updates
+// =========================================================================
+
 #[tauri::command]
-async fn check_github_update(state: State<'_, AppState>) -> Result<Value, String> {
-    let resp: Value = state
-        .stremio
-        .http
-        .get("https://api.github.com/repos/Nikola17/MonCloudi/releases/latest")
-        .header("Accept", "application/vnd.github+json")
-        .timeout(Duration::from_secs(12))
-        .send()
+async fn sports_get_leagues() -> Result<Value, String> {
+    Ok(SportsEngine::leagues_json())
+}
+
+#[tauri::command]
+async fn sports_get_scoreboard(
+    state: State<'_, AppState>,
+    league: Option<String>,
+    force: Option<bool>,
+) -> Result<Value, String> {
+    let settings = state.storage.get_settings().await;
+    let iptv_accounts: Vec<IptvAccount> =
+        serde_json::from_value(settings["iptvAccounts"].clone()).unwrap_or_default();
+    let channels = state.iptv.get_cached_channels_for_accounts(&iptv_accounts).await;
+    let events = state
+        .sports
+        .fetch_scoreboard(league.as_deref(), &channels, force.unwrap_or(false))
+        .await;
+    serde_json::to_value(events).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn calendar_get_upcoming(
+    state: State<'_, AppState>,
+    profile_id: Option<String>,
+    days_back: Option<i64>,
+    days_ahead: Option<i64>,
+    force: Option<bool>,
+) -> Result<Value, String> {
+    let settings = state.storage.get_settings().await;
+    let pid = profile_id
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| settings["currentProfile"].as_str().unwrap_or("default").to_string());
+    let library = state.storage.load_library(&pid);
+    Ok(state
+        .calendar
+        .get_upcoming_calendar(&library, days_back.unwrap_or(7), days_ahead.unwrap_or(60), force.unwrap_or(false))
+        .await)
+}
+
+#[tauri::command]
+async fn trakt_device_code(state: State<'_, AppState>, client_id: Option<String>) -> Result<Value, String> {
+    state.trackers.trakt_create_device_code(client_id.as_deref()).await
+}
+
+#[tauri::command]
+async fn trakt_device_poll(
+    state: State<'_, AppState>,
+    device_code: String,
+    client_id: Option<String>,
+    client_secret: Option<String>,
+) -> Result<Value, String> {
+    match state
+        .trackers
+        .trakt_poll_device_code(&device_code, client_id.as_deref(), client_secret.as_deref())
+        .await?
+    {
+        Some(acc) => {
+            let val = serde_json::to_value(&acc).unwrap_or(Value::Null);
+            let _ = state.storage.save_settings(json!({ "traktAccount": val }), true).await;
+            Ok(val)
+        }
+        None => Ok(Value::Null),
+    }
+}
+
+#[tauri::command]
+async fn simkl_device_code(state: State<'_, AppState>, client_id: Option<String>) -> Result<Value, String> {
+    state.trackers.simkl_create_device_code(client_id.as_deref()).await
+}
+
+#[tauri::command]
+async fn simkl_device_poll(
+    state: State<'_, AppState>,
+    user_code: String,
+    client_id: Option<String>,
+) -> Result<Value, String> {
+    match state
+        .trackers
+        .simkl_poll_device_code(&user_code, client_id.as_deref())
+        .await?
+    {
+        Some(acc) => {
+            let val = serde_json::to_value(&acc).unwrap_or(Value::Null);
+            let _ = state.storage.save_settings(json!({ "simklAccount": val }), true).await;
+            Ok(val)
+        }
+        None => Ok(Value::Null),
+    }
+}
+
+#[tauri::command]
+async fn tracker_scrobble(
+    state: State<'_, AppState>,
+    action: String,
+    media_type: String,
+    imdb_id: String,
+    title: String,
+    season: Option<i32>,
+    episode: Option<i32>,
+    progress_pct: f64,
+) -> Result<Value, String> {
+    let settings = state.storage.get_settings().await;
+    let trakt: Option<TrackerAccount> = serde_json::from_value(settings["traktAccount"].clone()).ok();
+    let simkl: Option<TrackerAccount> = serde_json::from_value(settings["simklAccount"].clone()).ok();
+    Ok(state
+        .trackers
+        .scrobble(
+            trakt.as_ref(),
+            simkl.as_ref(),
+            &action,
+            &media_type,
+            &imdb_id,
+            &title,
+            season,
+            episode,
+            progress_pct,
+        )
+        .await)
+}
+
+#[tauri::command]
+async fn tracker_sync(
+    state: State<'_, AppState>,
+    provider: String,
+    profile_id: Option<String>,
+) -> Result<Value, String> {
+    let settings = state.storage.get_settings().await;
+    let pid = profile_id
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| settings["currentProfile"].as_str().unwrap_or("default").to_string());
+    let library = state.storage.load_library(&pid);
+    let key = if provider.eq_ignore_ascii_case("simkl") { "simklAccount" } else { "traktAccount" };
+    let mut acc: TrackerAccount = serde_json::from_value(settings[key].clone())
+        .map_err(|_| format!("Compte {provider} non connecté"))?;
+    let res = state.trackers.sync_account(&acc, &library).await?;
+    acc.last_sync_at = res["lastSyncAt"].as_i64().unwrap_or(0);
+    let mut patch = serde_json::Map::new();
+    patch.insert(key.to_string(), serde_json::to_value(&acc).unwrap_or(Value::Null));
+    let _ = state.storage.save_settings(Value::Object(patch), true).await;
+    Ok(res)
+}
+
+#[tauri::command]
+async fn tracker_disconnect(state: State<'_, AppState>, provider: String) -> Result<Value, String> {
+    let key = if provider.eq_ignore_ascii_case("simkl") { "simklAccount" } else { "traktAccount" };
+    let mut patch = serde_json::Map::new();
+    patch.insert(key.to_string(), Value::Null);
+    state.storage.save_settings(Value::Object(patch), true).await
+}
+
+#[tauri::command]
+async fn companion_info(state: State<'_, AppState>) -> Result<Value, String> {
+    state.companion.info_json().await
+}
+
+#[tauri::command]
+async fn companion_create_sync_code(state: State<'_, AppState>) -> Result<Value, String> {
+    state.companion.create_sync_code().await
+}
+
+#[tauri::command]
+async fn companion_redeem_sync_code(
+    state: State<'_, AppState>,
+    host: String,
+    code: String,
+) -> Result<Value, String> {
+    state
+        .companion
+        .redeem_remote_sync_code(&state.stremio.http, &host, &code)
         .await
-        .map_err(|e| e.to_string())?
-        .json()
-        .await
-        .map_err(|e| e.to_string())?;
-    let latest = resp["tag_name"].as_str().unwrap_or("").trim_start_matches(['v', 'V']).to_string();
-    let release_url = resp["html_url"].as_str().unwrap_or("https://github.com/Nikola17/MonCloudi/releases/latest");
+}
+
+#[tauri::command]
+async fn check_app_update(state: State<'_, AppState>, channel: Option<String>) -> Result<Value, String> {
+    let settings = state.storage.get_settings().await;
+    let effective_channel = channel
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| settings["updateChannel"].as_str().unwrap_or("stable").to_string())
+        .to_lowercase();
+
+    let (latest, release_url, is_prerelease, release_notes) = if effective_channel == "beta" {
+        let list: Value = state
+            .stremio
+            .http
+            .get("https://api.github.com/repos/Nikola17/MonCloudi/releases?per_page=15")
+            .header("Accept", "application/vnd.github+json")
+            .timeout(Duration::from_secs(12))
+            .send()
+            .await
+            .map_err(|e| e.to_string())?
+            .json()
+            .await
+            .map_err(|e| e.to_string())?;
+        let picked = list
+            .as_array()
+            .and_then(|arr| arr.iter().find(|r| !r["draft"].as_bool().unwrap_or(false)))
+            .cloned()
+            .unwrap_or(Value::Null);
+        (
+            picked["tag_name"].as_str().unwrap_or("").trim_start_matches(['v', 'V']).to_string(),
+            picked["html_url"].as_str().unwrap_or("https://github.com/Nikola17/MonCloudi/releases").to_string(),
+            picked["prerelease"].as_bool().unwrap_or(false),
+            picked["body"].as_str().unwrap_or("").chars().take(400).collect::<String>(),
+        )
+    } else {
+        let resp: Value = state
+            .stremio
+            .http
+            .get("https://api.github.com/repos/Nikola17/MonCloudi/releases/latest")
+            .header("Accept", "application/vnd.github+json")
+            .timeout(Duration::from_secs(12))
+            .send()
+            .await
+            .map_err(|e| e.to_string())?
+            .json()
+            .await
+            .map_err(|e| e.to_string())?;
+        (
+            resp["tag_name"].as_str().unwrap_or("").trim_start_matches(['v', 'V']).to_string(),
+            resp["html_url"].as_str().unwrap_or("https://github.com/Nikola17/MonCloudi/releases/latest").to_string(),
+            false,
+            resp["body"].as_str().unwrap_or("").chars().take(400).collect::<String>(),
+        )
+    };
+
     Ok(json!({
+        "channel": effective_channel,
         "currentVersion": storage::APP_VERSION,
         "latestVersion": latest,
+        "isPrerelease": is_prerelease,
         "hasUpdate": is_newer_version(&latest, storage::APP_VERSION),
-        "releaseUrl": release_url
+        "releaseUrl": release_url,
+        "releaseNotes": release_notes
     }))
 }
 
+#[tauri::command]
+async fn check_github_update(state: State<'_, AppState>) -> Result<Value, String> {
+    check_app_update(state, None).await
+}
+
 pub fn is_newer_version(remote: &str, current: &str) -> bool {
-    let a: Vec<u32> = remote.trim_start_matches(['v', 'V']).split('.').map(|s| s.parse().unwrap_or(0)).collect();
-    let b: Vec<u32> = current.trim_start_matches(['v', 'V']).split('.').map(|s| s.parse().unwrap_or(0)).collect();
+    let split_ver = |s: &str| -> (Vec<u32>, Option<String>) {
+        let clean = s.trim().trim_start_matches(['v', 'V']);
+        let (core, pre) = match clean.split_once('-') {
+            Some((c, p)) => (c, Some(p.to_lowercase())),
+            None => (clean, None),
+        };
+        let nums = core.split('.').map(|x| x.parse::<u32>().unwrap_or(0)).collect();
+        (nums, pre)
+    };
+    let (a, a_pre) = split_ver(remote);
+    let (b, b_pre) = split_ver(current);
     for i in 0..a.len().max(b.len()) {
         let x = *a.get(i).unwrap_or(&0);
         let y = *b.get(i).unwrap_or(&0);
@@ -550,7 +830,12 @@ pub fn is_newer_version(remote: &str, current: &str) -> bool {
             return x > y;
         }
     }
-    false
+    match (a_pre, b_pre) {
+        (None, Some(_)) => true,  // Stable 5.0.0 > 5.0.0-beta.1
+        (Some(_), None) => false, // 5.0.0-beta.1 < 5.0.0
+        (Some(ap), Some(bp)) => ap > bp,
+        (None, None) => false,
+    }
 }
 
 pub fn run() {
@@ -570,7 +855,7 @@ pub fn run() {
     }));
 
     let http = Client::builder()
-        .user_agent("MonCloudi-Rust/4.6.7")
+        .user_agent("MonCloudi-Rust/5.0.0")
         .pool_max_idle_per_host(12)
         .timeout(Duration::from_secs(25))
         .build()
@@ -582,7 +867,11 @@ pub fn run() {
     let iptv = IptvEngine::new(http.clone());
     let media_servers = MediaServerEngine::new(http.clone());
     let mpv = MpvController::new(http.clone());
-    let cs3 = Cs3Bridge::new(http, storage.clone());
+    let cs3 = Cs3Bridge::new(http.clone(), storage.clone());
+    let sports = SportsEngine::new(http.clone());
+    let calendar = CalendarEngine::new(http.clone());
+    let trackers = TrackerEngine::new(http);
+    let companion = CompanionServer::new(storage.clone());
 
     let app_state = AppState {
         storage: storage.clone(),
@@ -592,13 +881,17 @@ pub fn run() {
         media_servers,
         mpv: mpv.clone(),
         cs3: cs3.clone(),
+        sports,
+        calendar,
+        trackers,
+        companion: companion.clone(),
     };
 
     tauri::Builder::default()
         .manage(app_state)
         .setup(move |app| {
             mpv.register_app(app.handle().clone());
-            companion::spawn_if_enabled(storage.clone());
+            companion.spawn_if_enabled();
             if let Some(win) = app.get_webview_window("main") {
                 let mpv_c = mpv.clone();
                 let cs3_c = cs3.clone();
@@ -643,9 +936,12 @@ pub fn run() {
             iptv_load_epg,
             iptv_test_account,
             iptv_clear_cache,
+            iptv_resolve_stalker_link,
+            iptv_build_catchup_url,
             plex_create_pin,
             plex_poll_pin,
             jellyfin_login,
+            emby_login,
             media_server_load_home,
             media_server_load_streams,
             cs3_status,
@@ -665,6 +961,8 @@ pub fn run() {
             mpv_set_aspect,
             mpv_set_night_mode,
             mpv_set_afr,
+            mpv_set_audio_delay,
+            mpv_toggle_record,
             mpv_set_shader,
             mpv_set_fullscreen,
             mpv_set_pip,
@@ -672,8 +970,37 @@ pub fn run() {
             mpv_status,
             mpv_stop,
             fetch_skip_segments,
+            sports_get_leagues,
+            sports_get_scoreboard,
+            calendar_get_upcoming,
+            trakt_device_code,
+            trakt_device_poll,
+            simkl_device_code,
+            simkl_device_poll,
+            tracker_scrobble,
+            tracker_sync,
+            tracker_disconnect,
+            companion_info,
+            companion_create_sync_code,
+            companion_redeem_sync_code,
+            check_app_update,
             check_github_update
         ])
         .run(tauri::generate_context!())
         .expect("Erreur au lancement de MonCloudi (Rust/Tauri)");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compares_stable_and_beta_versions_accurately() {
+        assert!(is_newer_version("5.0.0", "4.6.7"));
+        assert!(is_newer_version("5.0.0-beta.1", "4.6.7"));
+        assert!(is_newer_version("5.0.0-beta.2", "5.0.0-beta.1"));
+        assert!(is_newer_version("5.0.0", "5.0.0-beta.2"));
+        assert!(!is_newer_version("5.0.0-beta.1", "5.0.0"));
+        assert!(!is_newer_version("4.6.7", "4.6.7"));
+    }
 }

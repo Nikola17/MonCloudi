@@ -153,10 +153,16 @@ fun LinksDialog(request: PlayRequest, onDismiss: () -> Unit) {
             delay(100)
         }
         if (!loading && links.isNotEmpty()) delay(150)
-        PlaybackManager.bestLink(links, request.failedSources, remembered)?.let { play(it) }
+        val binge = if (Store.settings.preferBingeGroup && request.queue.size > 1) {
+            com.moncloudi.player.PlayQueue.activeBingeFor("${request.response.apiName}|${request.response.url}")
+        } else null
+        PlaybackManager.bestLink(links, request.failedSources, remembered, binge)?.let { play(it) }
     }
 
-    val best = PlaybackManager.bestLink(links, request.failedSources, PlaybackManager.rememberedSource(request))
+    val binge = if (Store.settings.preferBingeGroup && request.queue.size > 1) {
+        com.moncloudi.player.PlayQueue.activeBingeFor("${request.response.apiName}|${request.response.url}")
+    } else null
+    val best = PlaybackManager.bestLink(links, request.failedSources, PlaybackManager.rememberedSource(request), binge)
     val sorted = links.sortedWith(compareByDescending<ExtractorLink> { it == best }.thenByDescending { it.quality }.thenBy { it.name })
 
     AlertDialog(

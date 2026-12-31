@@ -48,6 +48,8 @@ sealed interface Route {
     data object TvGuide : Route
     data object MultiLive : Route
     data object Stats : Route
+    data object Sports : Route
+    data object Calendar : Route
 }
 
 class Navigator(private val scope: CoroutineScope) {

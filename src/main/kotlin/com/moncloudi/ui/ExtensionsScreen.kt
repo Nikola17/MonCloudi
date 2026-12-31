@@ -294,7 +294,11 @@ fun ExtensionsScreen(onBack: (() -> Unit)? = null) {
                         items(settings.iptvAccounts, key = { "all-iptv:${it.id}" }) { account ->
                             UnifiedAddonCard(
                                 title = account.name,
-                                subtitle = (if (account.type == IptvType.XTREAM) "Xtream Codes · TV, Films & Séries · " else "Playlist M3U · ") + account.url,
+                                subtitle = when (account.type) {
+                                    IptvType.XTREAM -> "Xtream Codes · TV, Films & Séries · "
+                                    IptvType.M3U -> "Playlist M3U · "
+                                    IptvType.STALKER -> "Stalker / Ministra · ${account.macAddress} · "
+                                } + account.url,
                                 badge = "IPTV",
                                 badgeColor = Color(0xFF009688),
                                 statusText = if (account.enabled) "Actif et synchronisé" else "Désactivé",

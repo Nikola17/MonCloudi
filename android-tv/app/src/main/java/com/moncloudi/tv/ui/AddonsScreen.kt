@@ -72,6 +72,7 @@ import com.moncloudi.tv.providers.IptvProvider
 import com.moncloudi.tv.providers.StremioHub
 import com.moncloudi.tv.providers.TvCompanionClient
 import com.moncloudi.tv.providers.TvJellyfinClient
+import com.moncloudi.tv.providers.TvLanSetupServer
 import com.moncloudi.tv.providers.TvNuvioRepository
 import com.moncloudi.tv.providers.TvPlexClient
 import com.moncloudi.tv.providers.TvStremioAccountClient
@@ -89,7 +90,7 @@ private enum class TvAddonTab(val label: String) {
     CloudStream("CloudStream"),
     Stremio("Stremio"),
     Nuvio("Nuvio JS"),
-    Servers("Plex / Jellyfin"),
+    Servers("Plex / Jellyfin / Emby"),
     Iptv("IPTV"),
     Bridge("Pont PC & Sync"),
 }
@@ -179,7 +180,7 @@ fun TvAddonsScreen(onToast: (String) -> Unit) {
             TvFilterPill("CloudStream (${s.installedPlugins.size})", selected = activeTab == TvAddonTab.CloudStream, onClick = { activeTab = TvAddonTab.CloudStream })
             TvFilterPill("Stremio (${s.stremioAddons.size})", selected = activeTab == TvAddonTab.Stremio, onClick = { activeTab = TvAddonTab.Stremio })
             TvFilterPill("Nuvio JS (${s.nuvioRepos.size})", selected = activeTab == TvAddonTab.Nuvio, onClick = { activeTab = TvAddonTab.Nuvio })
-            TvFilterPill("Plex / Jellyfin (${s.mediaServerAccounts.size})", selected = activeTab == TvAddonTab.Servers, onClick = { activeTab = TvAddonTab.Servers })
+            TvFilterPill("Plex / Jellyfin / Emby (${s.mediaServerAccounts.size})", selected = activeTab == TvAddonTab.Servers, onClick = { activeTab = TvAddonTab.Servers })
             TvFilterPill("IPTV (${s.iptvAccounts.size})", selected = activeTab == TvAddonTab.Iptv, onClick = { activeTab = TvAddonTab.Iptv })
             TvFilterPill("Pont PC & Sync", selected = activeTab == TvAddonTab.Bridge, onClick = { activeTab = TvAddonTab.Bridge })
         }
@@ -237,9 +238,14 @@ fun TvAddonsScreen(onToast: (String) -> Unit) {
                         }
                     } else {
                         items(s.iptvAccounts, key = { "all-iptv:${it.id}" }) { acc ->
+                            val typeDesc = when (acc.type) {
+                                IptvType.XTREAM -> "Xtream Codes · TV, Films & Séries · "
+                                IptvType.M3U -> "Playlist M3U · "
+                                IptvType.STALKER -> "Portail Stalker (${acc.macAddress}) · "
+                            }
                             UnifiedAddonCard(
                                 title = acc.name,
-                                subtitle = (if (acc.type == IptvType.XTREAM) "Xtream Codes · TV, Films & Séries · " else "Playlist M3U · ") + acc.url,
+                                subtitle = typeDesc + acc.url,
                                 badge = "IPTV",
                                 badgeColor = Color(0xFF009688),
                                 statusText = if (acc.enabled) "Actif et synchronisé" else "Désactivé",
@@ -530,7 +536,11 @@ fun TvAddonsScreen(onToast: (String) -> Unit) {
                         item { MessageBox("Aucun serveur personnel connecté", "Connectez votre serveur Plex (code PIN + QR) ou Jellyfin (découverte LAN + Quick Connect) pour lire vos films en Direct Play.", Modifier.fillMaxWidth().padding(top = 14.dp)) }
                     } else {
                         items(s.mediaServerAccounts, key = { "ms:${it.id}" }) { acc ->
-                            val accent = if (acc.kind == MediaServerKind.PLEX) Color(0xFFE5A00D) else Color(0xFF00A4DC)
+                            val accent = when (acc.kind) {
+                                MediaServerKind.PLEX -> Color(0xFFE5A00D)
+                                MediaServerKind.EMBY -> Color(0xFF52B54B)
+                                MediaServerKind.JELLYFIN -> Color(0xFF00A4DC)
+                            }
                             UnifiedAddonCard(
                                 title = acc.name,
                                 subtitle = "${acc.kind.name} · ${acc.userName} · ${acc.serverUrl}",
@@ -556,6 +566,79 @@ fun TvAddonsScreen(onToast: (String) -> Unit) {
                 }
 
                 TvAddonTab.Bridge -> {
+                    item(key = "tv-qr-setup") {
+                        var serverUrl by remember { mutableStateOf(TvLanSetupServer.webUrl()) }
+                        var syncCode by remember { mutableStateOf(TvLanSetupServer.syncCode) }
+                        var peerUrlInput by remember { mutableStateOf("") }
+                        var peerCodeInput by remember { mutableStateOf("") }
+                        var codeSyncing by remember { mutableStateOf(false) }
+
+                        Column(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(CsColors.Surface).padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text("Configuration Rapide Téléphone (QR Code) & Code Sync 6 chiffres", style = MaterialTheme.typography.titleMedium, color = Color.White)
+                            Text(
+                                "Démarrez le serveur LAN directement sur cette TV, puis scannez le QR code avec votre téléphone pour saisir vos comptes IPTV (Xtream / M3U / Stalker), Stremio, Plex/Jellyfin/Emby ou transférer une config chiffrée AES-GCM.",
+                                color = CsColors.TextMuted,
+                                fontSize = 13.sp,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                TvButton(
+                                    label = if (serverUrl != null) "Arrêter le serveur TV" else "Démarrer le serveur QR LAN",
+                                    primary = serverUrl == null,
+                                    onClick = {
+                                        if (serverUrl != null) {
+                                            TvLanSetupServer.stop()
+                                            serverUrl = null
+                                            onToast("Serveur Setup TV arrêté")
+                                        } else {
+                                            serverUrl = TvLanSetupServer.start()
+                                            syncCode = TvLanSetupServer.syncCode
+                                            onToast(if (serverUrl != null) "Serveur prêt sur $serverUrl" else "Impossible de démarrer le serveur LAN")
+                                        }
+                                    },
+                                )
+                                if (serverUrl != null) {
+                                    TvButton("Nouveau code", onClick = {
+                                        syncCode = TvLanSetupServer.regenerateCode()
+                                        onToast("Nouveau code généré : $syncCode")
+                                    })
+                                }
+                            }
+                            if (serverUrl != null) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    TvQrImage(serverUrl!!, Modifier.size(160.dp))
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text("Adresse à ouvrir sur le téléphone :", color = CsColors.TextMuted, fontSize = 12.sp)
+                                        Text(serverUrl!!, color = CsColors.Primary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                        Text("Code de synchro chiffré AES-GCM :", color = CsColors.TextMuted, fontSize = 12.sp)
+                                        Box(
+                                            Modifier.clip(RoundedCornerShape(10.dp)).background(CsColors.SurfaceHigh)
+                                                .padding(horizontal = 20.dp, vertical = 8.dp),
+                                        ) {
+                                            Text(syncCode, fontSize = 28.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 6.sp, color = Color.White)
+                                        }
+                                    }
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedTextField(peerUrlInput, { peerUrlInput = it }, label = { Text("URL pair LAN (http://192.168.x.x:8788)") }, singleLine = true, modifier = Modifier.weight(1.4f))
+                                OutlinedTextField(peerCodeInput, { peerCodeInput = it.filter(Char::isDigit).take(6) }, label = { Text("Code 6 chiffres") }, singleLine = true, modifier = Modifier.weight(0.7f))
+                                TvButton(if (codeSyncing) "Sync…" else "Importer", primary = true, onClick = {
+                                    if (codeSyncing) return@TvButton
+                                    codeSyncing = true
+                                    scope.launch {
+                                        runCatching { TvCompanionClient.syncWithSixDigitCode(peerUrlInput, peerCodeInput) }
+                                            .onSuccess { msg -> TvHomeState.reset(); onToast(msg) }
+                                            .onFailure { onToast("Échec : ${it.message}") }
+                                        codeSyncing = false
+                                    }
+                                })
+                            }
+                        }
+                    }
+
                     item(key = "pc-bridge") {
                         Column(
                             Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(CsColors.Surface).padding(18.dp),
@@ -742,13 +825,14 @@ fun TvAddonsScreen(onToast: (String) -> Unit) {
         )
     }
 
-    // Add / Edit IPTV account dialog (full PC fields: type, URL, creds, Live/Films/Séries, hiddenKeywords)
+    // Add / Edit IPTV account dialog (full PC fields + Stalker/Ministra MAC support)
     editingIptv?.let { target ->
         var type by remember(target) { mutableStateOf(target.type) }
         var name by remember(target) { mutableStateOf(target.name) }
         var url by remember(target) { mutableStateOf(target.url) }
         var user by remember(target) { mutableStateOf(target.username) }
         var pass by remember(target) { mutableStateOf(target.password) }
+        var mac by remember(target) { mutableStateOf(target.macAddress) }
         var showLive by remember(target) { mutableStateOf(target.showLive) }
         var showMovies by remember(target) { mutableStateOf(target.showMovies) }
         var showSeries by remember(target) { mutableStateOf(target.showSeries) }
@@ -758,16 +842,25 @@ fun TvAddonsScreen(onToast: (String) -> Unit) {
             onDismissRequest = { editingIptv = null },
             title = { Text(if (editingIptvIsNew) "Ajouter un compte IPTV" else "Modifier ${target.name}") },
             text = {
-                Column(Modifier.width(480.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.width(500.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TvFilterPill("Xtream Codes", selected = type == IptvType.XTREAM, onClick = { type = IptvType.XTREAM })
                         TvFilterPill("Playlist M3U", selected = type == IptvType.M3U, onClick = { type = IptvType.M3U })
+                        TvFilterPill("Stalker / Ministra", selected = type == IptvType.STALKER, onClick = { type = IptvType.STALKER })
                     }
                     OutlinedTextField(name, { name = it }, label = { Text("Nom (ex : Mon IPTV)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(
                         url,
                         { url = it },
-                        label = { Text(if (type == IptvType.XTREAM) "Serveur (http://serveur:port)" else "URL de la playlist .m3u") },
+                        label = {
+                            Text(
+                                when (type) {
+                                    IptvType.XTREAM -> "Serveur (http://serveur:port)"
+                                    IptvType.M3U -> "URL de la playlist .m3u"
+                                    IptvType.STALKER -> "Portail Stalker (http://portail/c/ ou portal.php)"
+                                },
+                            )
+                        },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -776,6 +869,8 @@ fun TvAddonsScreen(onToast: (String) -> Unit) {
                             OutlinedTextField(user, { user = it }, label = { Text("Identifiant") }, singleLine = true, modifier = Modifier.weight(1f))
                             OutlinedTextField(pass, { pass = it }, label = { Text("Mot de passe") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.weight(1f))
                         }
+                    } else if (type == IptvType.STALKER) {
+                        OutlinedTextField(mac, { mac = it }, label = { Text("Adresse MAC (ex : 00:1A:79:XX:XX:XX)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(showLive, { showLive = it }); Text("Direct", fontSize = 13.sp) }
@@ -793,6 +888,7 @@ fun TvAddonsScreen(onToast: (String) -> Unit) {
                         url = url.trim(),
                         username = user.trim(),
                         password = pass.trim(),
+                        macAddress = mac.trim().uppercase(),
                         showLive = showLive,
                         showMovies = showMovies,
                         showSeries = showSeries,
@@ -1080,6 +1176,7 @@ private fun TvPlexLinkDialog(onDismiss: () -> Unit, onSaved: (MediaServerAccount
 private fun TvJellyfinDialog(onDismiss: () -> Unit, onSaved: (MediaServerAccount) -> Unit) {
     val scope = rememberCoroutineScope()
     val clientId = remember { UUID.randomUUID().toString() }
+    var serverKind by remember { mutableStateOf(MediaServerKind.JELLYFIN) }
     var url by remember { mutableStateOf("http://") }
     var mode by remember { mutableStateOf("quickconnect") }
     var user by remember { mutableStateOf("") }
@@ -1093,7 +1190,7 @@ private fun TvJellyfinDialog(onDismiss: () -> Unit, onSaved: (MediaServerAccount
         onSaved(
             MediaServerAccount(
                 id = UUID.randomUUID().toString().take(8),
-                kind = MediaServerKind.JELLYFIN,
+                kind = serverKind,
                 name = listOf(auth.serverName, auth.userName).filter { it.isNotBlank() }.joinToString(" · "),
                 serverUrl = url.trim().trimEnd('/'),
                 accessToken = auth.token,
@@ -1126,6 +1223,14 @@ private fun TvJellyfinDialog(onDismiss: () -> Unit, onSaved: (MediaServerAccount
         title = { Text("Connecter Jellyfin / Emby") },
         text = {
             Column(Modifier.width(480.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TvFilterPill("Jellyfin", selected = serverKind == MediaServerKind.JELLYFIN, onClick = { serverKind = MediaServerKind.JELLYFIN })
+                    TvFilterPill("Emby Server", selected = serverKind == MediaServerKind.EMBY, onClick = {
+                        serverKind = MediaServerKind.EMBY
+                        mode = "password"
+                        qc = null
+                    })
+                }
                 OutlinedTextField(url, { url = it; qc = null }, label = { Text("Adresse (http://192.168.x.x:8096)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 if (discovered.isNotEmpty()) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1180,7 +1285,7 @@ private fun TvJellyfinDialog(onDismiss: () -> Unit, onSaved: (MediaServerAccount
 }
 
 @Composable
-private fun TvQrImage(text: String, modifier: Modifier = Modifier) {
+internal fun TvQrImage(text: String, modifier: Modifier = Modifier) {
     val qr = remember(text) { QrCode.encodeText(text, QrCode.Ecc.MEDIUM) }
     Canvas(modifier.clip(RoundedCornerShape(10.dp)).background(Color.White).padding(10.dp)) {
         val cell = size.minDimension / qr.size

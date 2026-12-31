@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::RwLock;
 
-pub const APP_VERSION: &str = "4.6.7";
+pub const APP_VERSION: &str = "5.0.0";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -52,6 +52,8 @@ pub struct IptvAccount {
     pub username: String,
     #[serde(default)]
     pub password: String,
+    #[serde(default, alias = "mac")]
+    pub mac_address: String,
     #[serde(default)]
     pub epg_url: String,
     #[serde(default)]
@@ -72,7 +74,98 @@ impl IptvAccount {
         if !self.kind.is_empty() {
             return self.kind.as_str();
         }
+        if !self.mac_address.trim().is_empty() {
+            return "STALKER";
+        }
         "XTREAM"
+    }
+
+    pub fn is_stalker(&self) -> bool {
+        let t = self.effective_type();
+        t.eq_ignore_ascii_case("STALKER") || t.eq_ignore_ascii_case("MINISTRA") || t.eq_ignore_ascii_case("MAG")
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProgramReminder {
+    pub id: String,
+    pub title: String,
+    pub channel_name: String,
+    pub channel_url: String,
+    pub start_ms: i64,
+    pub stop_ms: i64,
+    pub sport_event_id: Option<String>,
+    pub notified: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TrackerAccount {
+    pub provider: String,
+    pub access_token: String,
+    pub refresh_token: String,
+    pub expires_at: i64,
+    pub username: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub last_sync_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AppSettingsV5 {
+    #[serde(default = "default_stable")]
+    pub update_channel: String,
+    #[serde(default = "default_home")]
+    pub startup_screen: String,
+    #[serde(default = "default_true")]
+    pub prefer_binge_group: bool,
+    #[serde(default)]
+    pub still_watching_episodes: u32,
+    #[serde(default = "default_balanced")]
+    pub network_buffer_preset: String,
+    #[serde(default)]
+    pub audio_delay_sec: f64,
+    #[serde(default)]
+    pub favorite_teams: Vec<String>,
+    #[serde(default)]
+    pub sports_anti_spoiler: bool,
+    #[serde(default)]
+    pub pinned_iptv_categories: Vec<String>,
+    #[serde(default)]
+    pub hidden_iptv_categories: Vec<String>,
+    #[serde(default)]
+    pub custom_channel_groups: HashMap<String, Vec<String>>,
+    #[serde(default)]
+    pub program_reminders: Vec<ProgramReminder>,
+    #[serde(default)]
+    pub trakt_account: Option<TrackerAccount>,
+    #[serde(default)]
+    pub simkl_account: Option<TrackerAccount>,
+    #[serde(flatten)]
+    pub extra: HashMap<String, Value>,
+}
+
+impl Default for AppSettingsV5 {
+    fn default() -> Self {
+        Self {
+            update_channel: default_stable(),
+            startup_screen: default_home(),
+            prefer_binge_group: true,
+            still_watching_episodes: 0,
+            network_buffer_preset: default_balanced(),
+            audio_delay_sec: 0.0,
+            favorite_teams: Vec::new(),
+            sports_anti_spoiler: false,
+            pinned_iptv_categories: Vec::new(),
+            hidden_iptv_categories: Vec::new(),
+            custom_channel_groups: HashMap::new(),
+            program_reminders: Vec::new(),
+            trakt_account: None,
+            simkl_account: None,
+            extra: HashMap::new(),
+        }
     }
 }
 
@@ -94,6 +187,20 @@ pub struct MediaServerAccount {
     pub enabled: bool,
     #[serde(flatten)]
     pub extra: HashMap<String, Value>,
+}
+
+impl MediaServerAccount {
+    pub fn is_emby(&self) -> bool {
+        self.kind.eq_ignore_ascii_case("EMBY")
+    }
+
+    pub fn is_jellyfin(&self) -> bool {
+        self.kind.eq_ignore_ascii_case("JELLYFIN")
+    }
+
+    pub fn is_jellyfin_or_emby(&self) -> bool {
+        self.is_jellyfin() || self.is_emby()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -123,6 +230,15 @@ fn default_xtream() -> String {
 fn default_plex() -> String {
     "PLEX".to_string()
 }
+fn default_stable() -> String {
+    "stable".to_string()
+}
+fn default_home() -> String {
+    "home".to_string()
+}
+fn default_balanced() -> String {
+    "balanced".to_string()
+}
 
 pub fn app_data_dir() -> PathBuf {
     if let Ok(custom) = std::env::var("MONCLOUDI_HOME") {
@@ -151,6 +267,20 @@ pub fn default_settings_value() -> Value {
         "language": "fr",
         "searchHistoryEnabled": true,
         "checkAppUpdates": true,
+        "updateChannel": "stable",
+        "startupScreen": "home",
+        "preferBingeGroup": true,
+        "stillWatchingEpisodes": 0,
+        "networkBufferPreset": "balanced",
+        "audioDelaySec": 0.0,
+        "favoriteTeams": [],
+        "sportsAntiSpoiler": false,
+        "pinnedIptvCategories": [],
+        "hiddenIptvCategories": [],
+        "customChannelGroups": {},
+        "programReminders": [],
+        "traktAccount": null,
+        "simklAccount": null,
         "preferredQuality": null,
         "sourcePreferences": {
             "preferLocalServers": true,
@@ -428,5 +558,53 @@ mod tests {
         assert_eq!(merged["theme"], "navy");
         assert_eq!(merged["customKotlinField"], 42);
         assert_eq!(merged["profiles"].as_array().unwrap().len(), 1);
+        assert_eq!(merged["updateChannel"], "stable");
+        assert_eq!(merged["startupScreen"], "home");
+        assert_eq!(merged["preferBingeGroup"], true);
+        assert_eq!(merged["stillWatchingEpisodes"], 0);
+        assert_eq!(merged["networkBufferPreset"], "balanced");
+        assert_eq!(merged["audioDelaySec"], 0.0);
+        assert_eq!(merged["sportsAntiSpoiler"], false);
+    }
+
+    #[test]
+    fn v5_settings_and_stalker_account_backward_compatible() {
+        let legacy_settings = json!({ "theme": "black", "language": "fr" });
+        let parsed: AppSettingsV5 = serde_json::from_value(legacy_settings).unwrap();
+        assert_eq!(parsed.update_channel, "stable");
+        assert_eq!(parsed.startup_screen, "home");
+        assert!(parsed.prefer_binge_group);
+        assert_eq!(parsed.still_watching_episodes, 0);
+        assert_eq!(parsed.network_buffer_preset, "balanced");
+        assert!((parsed.audio_delay_sec - 0.0).abs() < f64::EPSILON);
+        assert!(parsed.favorite_teams.is_empty());
+        assert!(!parsed.sports_anti_spoiler);
+        assert!(parsed.pinned_iptv_categories.is_empty());
+        assert!(parsed.hidden_iptv_categories.is_empty());
+        assert!(parsed.custom_channel_groups.is_empty());
+        assert!(parsed.program_reminders.is_empty());
+        assert!(parsed.trakt_account.is_none());
+        assert!(parsed.simkl_account.is_none());
+
+        let stalker_json = json!({
+            "id": "st1",
+            "name": "Portal MAG",
+            "kind": "STALKER",
+            "url": "http://portal.example.com/c/",
+            "macAddress": "00:1A:79:12:34:56"
+        });
+        let st_acc: IptvAccount = serde_json::from_value(stalker_json).unwrap();
+        assert!(st_acc.is_stalker());
+        assert_eq!(st_acc.mac_address, "00:1A:79:12:34:56");
+
+        let emby_json = json!({
+            "id": "emby1",
+            "name": "Mon Emby",
+            "kind": "EMBY",
+            "serverUrl": "http://192.168.1.10:8096"
+        });
+        let emby_acc: MediaServerAccount = serde_json::from_value(emby_json).unwrap();
+        assert!(emby_acc.is_emby());
+        assert!(emby_acc.is_jellyfin_or_emby());
     }
 }

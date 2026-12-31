@@ -37,7 +37,7 @@ object BuiltinProviders {
         for (acc in s.mediaServerAccounts.filter { it.enabled && it.serverUrl.isNotBlank() }) {
             val prov: MainAPI = when (acc.kind) {
                 MediaServerKind.PLEX -> TvPlexProvider(acc).also { runCatching { it.prepare() } }
-                MediaServerKind.JELLYFIN -> TvJellyfinProvider(acc).also { runCatching { it.prepare() } }
+                MediaServerKind.JELLYFIN, MediaServerKind.EMBY -> TvJellyfinProvider(acc).also { runCatching { it.prepare() } }
             }
             next += prov
         }
@@ -152,5 +152,64 @@ object TvLinkResolver {
             is TvJellyfinProvider -> if (data.startsWith("jf|")) api.skipSegments(data.removePrefix("jf|")) else emptyList()
             else -> emptyList()
         }
+    }
+}
+
+/**
+ * Binge Group source preference matcher:
+ * extracts a normalized provider + quality + release/language signature from the active episode's link
+ * and picks the matching source automatically on the next episode.
+ */
+object TvBingeMatcher {
+    private val epNoise = Regex("(?i)\\b(s\\d{1,2}e\\d{1,3}|saison\\s*\\d+|ep\\.?\\s*\\d+|\\d+(?:[.,]\\d+)?\\s*(gb|go|mb|mo))\\b")
+    private val langTokens = setOf("vf", "vff", "vfq", "multi", "vostfr", "french", "truefrench", "eng", "vo")
+
+    fun signatureOf(link: PlayableLink): String {
+        val cleaned = epNoise.replace(link.name, " ")
+        val provider = cleaned.substringBefore("·").trim().lowercase()
+        val lower = cleaned.lowercase()
+        val qTag = when {
+            link.quality >= 2160 || "2160" in lower || "4k" in lower -> "2160p"
+            link.quality >= 1080 || "1080" in lower -> "1080p"
+            link.quality >= 720 || "720" in lower -> "720p"
+            else -> "sd"
+        }
+        val langs = langTokens.filter { Regex("\\b$it\\b").containsMatchIn(lower) }.sorted().joinToString("+")
+        val codec = when {
+            "dv" in lower || "dolby vision" in lower -> "dv"
+            "hdr" in lower -> "hdr"
+            "hevc" in lower || "x265" in lower || "h265" in lower -> "hevc"
+            else -> ""
+        }
+        val groupTag = Regex("-([A-Za-z0-9]{2,14})(?:\\b|\\.)").find(cleaned)?.groupValues?.get(1)?.lowercase().orEmpty()
+        return listOf(provider, qTag, langs, codec, groupTag).filter { it.isNotBlank() }.joinToString("|")
+    }
+
+    fun findBestMatchIndex(
+        links: List<PlayableLink>,
+        bingeSignature: String?,
+        preferBingeGroup: Boolean = true,
+    ): Int {
+        if (!preferBingeGroup || bingeSignature.isNullOrBlank() || links.isEmpty()) return 0
+        val exact = links.indexOfFirst { signatureOf(it) == bingeSignature }
+        if (exact >= 0) return exact
+
+        val targetParts = bingeSignature.split('|').filter { it.isNotBlank() }
+        val targetProvider = targetParts.firstOrNull().orEmpty()
+        val targetSet = targetParts.toSet()
+
+        var bestIdx = 0
+        var bestScore = 0
+        links.forEachIndexed { idx, link ->
+            val parts = signatureOf(link).split('|').filter { it.isNotBlank() }
+            var score = 0
+            if (targetProvider.isNotBlank() && parts.firstOrNull() == targetProvider) score += 50
+            score += parts.count { it in targetSet } * 15
+            if (score > bestScore) {
+                bestScore = score
+                bestIdx = idx
+            }
+        }
+        return if (bestScore >= 50) bestIdx else 0
     }
 }

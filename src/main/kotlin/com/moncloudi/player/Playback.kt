@@ -76,6 +76,18 @@ object PlaybackManager {
     /** Episode proposed after the current one ended. */
     var nextUp by mutableStateOf<PlayRequest?>(null)
 
+    /** "Vous regardez toujours ?" prompt shown after N consecutive auto-played episodes. */
+    var stillWatchingPrompt by mutableStateOf<PlayRequest?>(null)
+
+    /** Previous live channel request for 1-click Last Channel quick-zap. */
+    var canZapLastChannel by mutableStateOf(false)
+        private set
+    var lastChannelName by mutableStateOf<String?>(null)
+        private set
+
+    @Volatile private var previousLiveRequest: PlayRequest? = null
+    @Volatile private var consecutiveAutoPlayed: Int = 0
+
     /** What is being prepared before the player opens (torrent), shown by the app. */
     var status by mutableStateOf<String?>(null)
 
@@ -89,6 +101,8 @@ object PlaybackManager {
 
     fun request(request: PlayRequest) {
         nextUp = null
+        stillWatchingPrompt = null
+        if (!request.autoPlay) consecutiveAutoPlayed = 0
         pending = request
     }
 
@@ -96,6 +110,64 @@ object PlaybackManager {
     fun clearPending() {
         pending = null
         nextUp = null
+        stillWatchingPrompt = null
+    }
+
+    /** User confirmed "Oui, je regarde toujours": reset counter and continue to the next episode. */
+    fun confirmStillWatching() {
+        val target = stillWatchingPrompt ?: return
+        consecutiveAutoPlayed = 0
+        stillWatchingPrompt = null
+        val session = activeSession
+        val ipc = currentIpc
+        if (session != null && ipc != null && session.request.response.url == target.response.url && target.index in session.request.queue.indices) {
+            scope.launch { switchEpisodeInPlayer(session, ipc, target.index, autoTriggered = false) }
+        } else {
+            request(target)
+        }
+    }
+
+    /** User declined "Vous regardez toujours ?": dismiss prompt and stop playback cleanly. */
+    fun dismissStillWatching() {
+        consecutiveAutoPlayed = 0
+        stillWatchingPrompt = null
+        if (PlayerSurface.active) PlayerSurface.stop()
+    }
+
+    /** Quick-zap back to the previously watched live channel without leaving the player. */
+    fun zapToLastChannel() {
+        val prev = previousLiveRequest ?: return
+        val session = activeSession
+        val ipc = currentIpc
+        if (session != null && ipc != null && session.request.isLive) {
+            scope.launch { zap(session, ipc, prev) }
+        } else {
+            request(prev.copy(autoPlay = true))
+        }
+    }
+
+    /** Zap directly to a specific channel URL from the live EPG overlay inside the running player. */
+    fun zapToChannel(api: MainAPI, channelUrl: String) {
+        val session = activeSession
+        val ipc = currentIpc
+        scope.launch {
+            val target = LiveTv.requestFor(api, channelUrl) ?: return@launch
+            if (session != null && ipc != null && session.request.isLive) {
+                zap(session, ipc, target)
+            } else {
+                ui { request(target) }
+            }
+        }
+    }
+
+    private fun recordPreviousLive(oldRequest: PlayRequest?, newRequest: PlayRequest) {
+        if (oldRequest != null && oldRequest.isLive && newRequest.isLive && oldRequest.response.url != newRequest.response.url) {
+            previousLiveRequest = oldRequest
+            ui {
+                canZapLastChannel = true
+                lastChannelName = oldRequest.response.name
+            }
+        }
     }
 
     /** Position to resume from, if the movie/episode was left unfinished. */
@@ -138,7 +210,7 @@ object PlaybackManager {
 
         fun save() {
             val pos = position ?: return
-            val dur = duration?.takeIf { it > 0 } ?: return
+            val dur = duration?.takeIf { it >= 60.0 } ?: return
             val wasWatched = Store.isWatched(request.api.name, request.playable.data)
             Store.saveProgress(request.api.name, request.playable.data, pos, dur)
             // Past 90 %: tell AniList, MyAnimeList, Simkl or Trakt.
@@ -212,6 +284,7 @@ object PlaybackManager {
         // checks `liveWindow?.session === session` and would otherwise close the NEW relay
         // opened below while the new window is still being launched.
         val previous = liveWindow
+        recordPreviousLive(previous?.session?.request ?: activeSession?.request, request)
         liveWindow = null
         previous?.process?.takeIf { it.isAlive }?.destroy()
         LiveRelay.close()
@@ -221,6 +294,7 @@ object PlaybackManager {
 
     /** Another channel in the same player window: no new window, no second connection. */
     private suspend fun changeChannel(session: Session, ipcPath: String, request: PlayRequest, link: ExtractorLink) {
+        val prevRequest = session.request
         val (target, relayed) = liveTarget(request, link)
         val headers = if (relayed) emptyMap() else link.getAllHeaders()
         val userAgent = headers.entries.firstOrNull { it.key.equals("user-agent", true) }?.value ?: com.lagradost.cloudstream3.USER_AGENT
@@ -238,6 +312,7 @@ object PlaybackManager {
             listOf("set_property", "pause", false),
         )
         if (!sent) return launchLive(request, link, emptyList())
+        recordPreviousLive(prevRequest, request)
         session.flushStats()
         session.request = request
         session.sourceName = link.name
@@ -485,9 +560,12 @@ object PlaybackManager {
         scope.launch { addOnlineSubtitles(session, ipc, session.request, forceRun = true) }
     }
 
-    private fun started(request: PlayRequest, sourceName: String) {
+    private fun started(request: PlayRequest, sourceName: String, linkSource: String = "") {
         Store.addHistory(request.savedItem, request.playable.label, request.playable.data)
         if (request.fromQueue) Store.removeQueued(request.savedItem)
+        if (!request.isLive && request.queue.size > 1) {
+            PlayQueue.rememberBinge("${request.response.apiName}|${request.response.url}", sourceName, linkSource)
+        }
         runCatching {
             com.moncloudi.core.Taste.recordPlay(request.response)
             com.moncloudi.providers.TasteEnricher.enrichSoon()
@@ -562,6 +640,9 @@ object PlaybackManager {
         updateAvailableSources(request, link)
         ui { nowPlaying = NowPlaying(request, link.name, pos, session.duration) }
         rememberSource(request, link.name)
+        if (!request.isLive && request.queue.size > 1) {
+            PlayQueue.rememberBinge("${request.response.apiName}|${request.response.url}", link.name, link.source)
+        }
         MpvIpc.toScript(ipcPath, "status", "Source : ${link.name}")
         scope.launch { addOnlineSubtitles(session, ipcPath, request) }
     }
@@ -570,8 +651,9 @@ object PlaybackManager {
     fun switchEpisode(index: Int) {
         val session = activeSession ?: return
         val ipcPath = currentIpc ?: return
+        consecutiveAutoPlayed = 0
         scope.launch {
-            switchEpisodeInPlayer(session, ipcPath, index)
+            switchEpisodeInPlayer(session, ipcPath, index, autoTriggered = false)
         }
     }
 
@@ -638,7 +720,7 @@ object PlaybackManager {
                     when (name) {
                         "client-message" -> when (args.firstOrNull()) {
                             "moncloudi-back" -> PlayerSurface.stop()
-                            "moncloudi-next" -> scope.launch { switchEpisodeInPlayer(session, ipcPath, session.request.index + 1) }
+                            "moncloudi-next" -> scope.launch { switchEpisodeInPlayer(session, ipcPath, session.request.index + 1, autoTriggered = true) }
                             "moncloudi-sources" -> scope.launch { openSourcesMenu(session, ipcPath) }
                             "moncloudi-switch-source" -> scope.launch {
                                 val url = args.getOrNull(1) ?: return@launch
@@ -715,7 +797,9 @@ object PlaybackManager {
             liveWindow = null
             LiveRelay.close()
         }
-        if (!session.switching) session.save()
+        // Never save/mark watched on quick error dropout (exitCode != 0 and short playback).
+        val quickFailure = System.currentTimeMillis() - session.itemStartedAt < 15_000 && (session.position == null || (session.position ?: 0.0) < 10.0)
+        if (!session.switching && !(exitCode != 0 && quickFailure)) session.save()
         session.flushStats()
         val request = session.request
         runCatching { com.moncloudi.core.Taste.recordOutcome(request.response, session.position, session.duration) }
@@ -724,7 +808,6 @@ object PlaybackManager {
 
         // mpv gave up right away (dead link, 403...): in auto-play mode try the next best source automatically
         // (up to 2 automatic fallbacks) before falling back to the manual source picker.
-        val quickFailure = System.currentTimeMillis() - session.itemStartedAt < 15_000 && session.position == null
         if (ipcPath != null && exitCode != 0 && quickFailure) {
             Logger.info("Échec de lecture de ${session.sourceName} (code $exitCode)")
             val updatedFailed = request.failedSources + session.sourceName
@@ -745,8 +828,14 @@ object PlaybackManager {
         Logger.info("Lecteur fermé (position ${session.position?.toInt()} s / ${session.duration?.toInt()} s, terminé : $finished)")
         if (finished && Store.settings.autoPlayNextEpisode) {
             val next = request.next
+            val limit = Store.settings.stillWatchingEpisodes
             if (next != null) {
-                ui { nextUp = next }
+                consecutiveAutoPlayed++
+                if (limit > 0 && consecutiveAutoPlayed >= limit) {
+                    ui { stillWatchingPrompt = next }
+                } else {
+                    ui { nextUp = next }
+                }
             } else {
                 // Nothing follows this title: the "Lire ensuite" queue takes over.
                 scope.launch {
@@ -762,16 +851,31 @@ object PlaybackManager {
         val path = currentIpc ?: return
         val target = session.request.index + 1
         if (target !in session.request.queue.indices) return
-        scope.launch { switchEpisodeInPlayer(session, path, target) }
+        consecutiveAutoPlayed = 0
+        scope.launch { switchEpisodeInPlayer(session, path, target, autoTriggered = false) }
     }
 
     /** Loads any episode [targetIndex] in the same player window (used by "Épisode suivant" and the episode picker). */
-    private suspend fun switchEpisodeInPlayer(session: Session, ipcPath: String, targetIndex: Int) {
+    private suspend fun switchEpisodeInPlayer(
+        session: Session,
+        ipcPath: String,
+        targetIndex: Int,
+        autoTriggered: Boolean = false,
+    ) {
         if (!switchingEpisode.compareAndSet(false, true)) return
         try {
             val current = session.request
             if (targetIndex !in current.queue.indices || targetIndex == current.index) return
             val next = current.copy(index = targetIndex, autoPlay = true, failedSources = emptyList())
+            val stillLimit = Store.settings.stillWatchingEpisodes
+            if (autoTriggered && stillLimit > 0) {
+                consecutiveAutoPlayed++
+                if (consecutiveAutoPlayed >= stillLimit) {
+                    MpvIpc.send(ipcPath, listOf("set_property", "pause", true))
+                    ui { stillWatchingPrompt = next }
+                    return
+                }
+            }
             // Moving on from the credits counts as watched (never mark short <60 s error clips as watched!).
             val position = session.position
             val duration = session.duration
@@ -788,7 +892,10 @@ object PlaybackManager {
             MpvIpc.toScript(ipcPath, "status", "Chargement : ${next.playable.label ?: next.playable.title}…")
 
             val resolved = LinkResolver.resolve(next)
-            val best = bestLink(resolved.links, remembered = rememberedSource(next))
+            val binge = if (Store.settings.preferBingeGroup) {
+                PlayQueue.activeBingeFor("${next.response.apiName}|${next.response.url}")
+            } else null
+            val best = bestLink(resolved.links, remembered = rememberedSource(next), bingeSignature = binge)
             val link = if (best != null && TorrentEngine.isTorrent(best)) {
                 runCatching { torrentToHttp(best, next.playable) }.onFailure { Logger.error("Torrent ${best.name}", it) }.getOrNull()
             } else {
@@ -844,12 +951,14 @@ object PlaybackManager {
         }
     }
 
-    /** Picks the source to play automatically: Smart Picker scoring, respecting the quality cap. */
+    /** Picks the source to play automatically: Smart Picker + Binge Group scoring, respecting the quality cap. */
     fun bestLink(
         links: List<ExtractorLink>,
         failedSources: List<String> = emptyList(),
         /** Source that worked last time for this title: played first when it is there. */
         remembered: String? = null,
+        /** Active Binge Group signature from previous episode (when preferBingeGroup is enabled). */
+        bingeSignature: PlayQueue.BingeSignature? = null,
     ): ExtractorLink? {
         val all = links.filter { ExternalPlayer.isPlayable(it) && !SmartPicker.isErrorPlaceholder(it) && it.name !in failedSources }
         // Torrents start slower: only when there is nothing else.
@@ -857,11 +966,13 @@ object PlaybackManager {
         if (playable.isEmpty()) return null
         val prefs = Store.settings.sourcePreferences
         val limit = Store.settings.preferredQuality
+        val useBinge = Store.settings.preferBingeGroup && bingeSignature != null
         fun pick(candidates: List<ExtractorLink>): ExtractorLink? {
             val withinLimit = candidates.filter { limit == null || SmartPicker.qualityRank(it) <= limit }
-            // Smart Picker scoring inside the cap; above the cap, the closest (lowest) quality.
-            return withinLimit.maxByOrNull { SmartPicker.score(it, prefs, limit) }
-                ?: candidates.minByOrNull { SmartPicker.qualityRank(it) }
+            // Smart Picker scoring + Binge Group bonus inside the cap; above the cap, the closest (lowest) quality.
+            return withinLimit.maxByOrNull { link ->
+                SmartPicker.score(link, prefs, limit) + if (useBinge) PlayQueue.bingeMatchScore(link, bingeSignature) else 0
+            } ?: candidates.minByOrNull { SmartPicker.qualityRank(it) }
         }
         remembered?.let { name -> pick(playable.filter { it.name == name })?.let { return it } }
         return pick(playable)

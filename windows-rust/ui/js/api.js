@@ -2,7 +2,7 @@
 (function (root) {
   'use strict';
 
-  var APP_VERSION = '4.6.7';
+  var APP_VERSION = '5.0.0';
 
   var THEMES = [
     { id: 'black', label: 'Noir AMOLED', bg: '#000000', sidebar: '#1A1A1A', surface: '#1C1C1E', surfaceHigh: '#26262A' },
@@ -63,6 +63,34 @@
     { id: 'cas-sharp', label: 'Netteté Cinéma (CAS)', shortLabel: 'CAS', desc: 'Accentuation adaptative des détails fins' },
     { id: 'anime4k-fast', label: 'Anime4K · Rapide', shortLabel: 'Anime4K Rapide', desc: 'Contours nets et restauration douce pour animés' },
     { id: 'anime4k-hq', label: 'Anime4K · Haute Qualité', shortLabel: 'Anime4K HQ', desc: 'Restauration renforcée + contraste animé' }
+  ];
+
+  var STARTUP_SCREENS = [
+    { id: 'home', label: 'Accueil' },
+    { id: 'guide', label: 'Guide TV' },
+    { id: 'sports', label: 'Sports' },
+    { id: 'calendar', label: 'Calendrier' },
+    { id: 'library', label: 'Bibliothèque' },
+    { id: 'search', label: 'Recherche' }
+  ];
+
+  var BUFFER_PRESETS = [
+    { id: 'low', label: 'Faible (zapping rapide)', desc: '48 Mo · démarrage instantané' },
+    { id: 'balanced', label: 'Équilibré (recommandé)', desc: '128–256 Mo · polyvalent' },
+    { id: 'large', label: 'Grand (anti-coupures)', desc: '512 Mo · stabilité maximale' }
+  ];
+
+  var UPDATE_CHANNELS = [
+    { id: 'stable', label: 'Stable' },
+    { id: 'beta', label: 'Bêta (avant-premières)' }
+  ];
+
+  var STILL_WATCHING_CHOICES = [
+    { v: 0, l: 'Désactivé' },
+    { v: 2, l: '2 épisodes' },
+    { v: 3, l: '3 épisodes' },
+    { v: 4, l: '4 épisodes' },
+    { v: 5, l: '5 épisodes' }
   ];
 
   function invoke(cmd, args) {
@@ -133,6 +161,10 @@
     LANGUAGES: LANGUAGES,
     WATCH_STATUSES: WATCH_STATUSES,
     SHADER_PRESETS: SHADER_PRESETS,
+    STARTUP_SCREENS: STARTUP_SCREENS,
+    BUFFER_PRESETS: BUFFER_PRESETS,
+    UPDATE_CHANNELS: UPDATE_CHANNELS,
+    STILL_WATCHING_CHOICES: STILL_WATCHING_CHOICES,
     settings: { profiles: [{ id: 'default', name: 'Défaut', color: '#3D50FA', avatar: 'classic_smile' }], currentProfile: 'default', theme: 'black', primaryColor: '#3D50FA', language: 'fr' },
     library: { favorites: [], history: [], watched: {}, progress: {}, statuses: {}, collections: [], playQueue: [], channelFavorites: [], searchHistory: [], watchSecondsTotal: 0, dailyWatchSeconds: {} },
     systemStats: null,
@@ -410,6 +442,91 @@
       this.library.channelFavorites = list;
       this.saveLibrary(true);
       return idx < 0;
+    },
+
+    isFavoriteTeam: function (teamName) {
+      var clean = String(teamName || '').trim().toLowerCase();
+      if (!clean) return false;
+      return (this.settings.favoriteTeams || []).some(function (t) {
+        return String(t || '').trim().toLowerCase() === clean;
+      });
+    },
+
+    toggleFavoriteTeam: async function (teamName) {
+      var clean = String(teamName || '').trim();
+      if (!clean) return false;
+      var cur = (this.settings.favoriteTeams || []).slice();
+      var idx = cur.findIndex(function (t) { return String(t || '').trim().toLowerCase() === clean.toLowerCase(); });
+      var added = idx < 0;
+      if (added) cur.push(clean);
+      else cur.splice(idx, 1);
+      await this.updateSettings({ favoriteTeams: cur });
+      return added;
+    },
+
+    hasReminder: function (id) {
+      return (this.settings.programReminders || []).some(function (r) { return r && r.id === id; });
+    },
+
+    toggleReminder: async function (rem) {
+      var list = (this.settings.programReminders || []).slice();
+      var idx = list.findIndex(function (r) { return r && r.id === rem.id; });
+      var added = idx < 0;
+      if (added) list.push(Object.assign({ notified: false }, rem));
+      else list.splice(idx, 1);
+      await this.updateSettings({ programReminders: list });
+      return added;
+    },
+
+    markReminderNotified: async function (id) {
+      var list = (this.settings.programReminders || []).map(function (r) {
+        return r && r.id === id ? Object.assign({}, r, { notified: true }) : r;
+      });
+      await this.updateSettings({ programReminders: list });
+    },
+
+    togglePinnedCategory: async function (cat) {
+      var list = (this.settings.pinnedIptvCategories || []).slice();
+      var idx = list.indexOf(cat);
+      if (idx >= 0) list.splice(idx, 1);
+      else list.push(cat);
+      await this.updateSettings({ pinnedIptvCategories: list });
+      return idx < 0;
+    },
+
+    toggleHiddenCategory: async function (cat) {
+      var list = (this.settings.hiddenIptvCategories || []).slice();
+      var idx = list.indexOf(cat);
+      if (idx >= 0) list.splice(idx, 1);
+      else list.push(cat);
+      await this.updateSettings({ hiddenIptvCategories: list });
+      return idx < 0;
+    },
+
+    createCustomChannelGroup: async function (name) {
+      var clean = String(name || '').trim();
+      if (!clean) return;
+      var groups = Object.assign({}, this.settings.customChannelGroups || {});
+      if (!Array.isArray(groups[clean])) groups[clean] = [];
+      await this.updateSettings({ customChannelGroups: groups });
+    },
+
+    deleteCustomChannelGroup: async function (name) {
+      var groups = Object.assign({}, this.settings.customChannelGroups || {});
+      delete groups[name];
+      await this.updateSettings({ customChannelGroups: groups });
+    },
+
+    toggleChannelInGroup: async function (groupName, channelUrl) {
+      var groups = Object.assign({}, this.settings.customChannelGroups || {});
+      var list = Array.isArray(groups[groupName]) ? groups[groupName].slice() : [];
+      var idx = list.indexOf(channelUrl);
+      var added = idx < 0;
+      if (added) list.push(channelUrl);
+      else list.splice(idx, 1);
+      groups[groupName] = list;
+      await this.updateSettings({ customChannelGroups: groups });
+      return added;
     }
   };
 

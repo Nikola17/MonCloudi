@@ -17,7 +17,9 @@
     skipPrev: '<svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>',
     skipNext: '<svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>',
     refresh: '<svg viewBox="0 0 24 24"><path d="M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>',
-    filterList: '<svg viewBox="0 0 24 24"><path d="M10 18h4v-2h-4v2zM3 6v2h18V6H3zm3 7h12v-2H6v2z"/></svg>'
+    filterList: '<svg viewBox="0 0 24 24"><path d="M10 18h4v-2h-4v2zM3 6v2h18V6H3zm3 7h12v-2H6v2z"/></svg>',
+    sports: '<svg viewBox="0 0 24 24"><path d="M19 5h-2V3H7v2H5c-1.1 0-2 .9-2 2v1c0 2.55 1.92 4.63 4.39 4.94A5.01 5.01 0 0 0 11 15.9V19H7v2h10v-2h-4v-3.1a5.01 5.01 0 0 0 3.61-2.96C19.08 12.63 21 10.55 21 8V7c0-1.1-.9-2-2-2zM5 8V7h2v3.82C5.84 10.4 5 9.3 5 8zm14 0c0 1.3-.84 2.4-2 2.82V7h2v1z"/></svg>',
+    calendar: '<svg viewBox="0 0 24 24"><path d="M19 4h-1V2h-2v2H8V2H6v2H5c-1.11 0-1.99.9-1.99 2L3 20a2 2 0 0 0 2 2h14c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 16H5V10h14v10zm0-12H5V6h14v2zm-7 5h5v5h-5v-5z"/></svg>'
   };
 
   function esc(s) {
@@ -42,7 +44,9 @@
       year: item.year || null, rating: item.rating || null, genres: item.genres || [], description: item.description || '',
       directStreamUrl: item.directStreamUrl || null, accountId: item.accountId || null, seriesId: item.seriesId || null,
       fallbackUrl: item.fallbackUrl || null, group: item.group || '', epgId: item.epgId || '', logo: item.logo || null,
-      mediaKind: item.mediaKind || null, cs3Provider: item.cs3Provider || null
+      mediaKind: item.mediaKind || null, cs3Provider: item.cs3Provider || null,
+      stalkerCmd: item.stalkerCmd || null, isStalker: !!item.isStalker, isRadio: !!item.isRadio,
+      streamId: item.streamId || null, tvArchive: !!item.tvArchive, tvArchiveDuration: item.tvArchiveDuration || 0
     }));
   }
 
@@ -94,6 +98,8 @@
     var tabs = [
       { id: 'home', label: tr('Accueil'), on: ICONS.home, off: ICONS.homeOut },
       { id: 'search', label: tr('Recherche'), on: ICONS.search, off: ICONS.search },
+      { id: 'sports', label: 'Sports', on: ICONS.sports, off: ICONS.sports },
+      { id: 'calendar', label: 'Calendrier', on: ICONS.calendar, off: ICONS.calendar },
       { id: 'library', label: tr('Bibliothèque'), on: ICONS.library, off: ICONS.libraryOut },
       { id: 'addons', label: tr('Addons'), on: ICONS.addons, off: ICONS.addons },
       { id: 'settings', label: tr('Paramètres'), on: ICONS.settings, off: ICONS.settings }
@@ -105,10 +111,11 @@
       '</button>' +
       '<nav class="sidebar-nav">' +
         tabs.map(function (t) {
-          var active = App.tab === t.id;
+          var active = App.tab === t.id && App.stack.length === 0;
           return '<button class="focusable sidebar-btn' + (active ? ' active' : '') + '" data-tab="' + t.id + '" title="' + esc(t.label) + '">' + (active ? t.on : t.off) + '</button>';
         }).join('') +
       '</nav>' +
+      '<button class="focusable sidebar-kbd-btn" data-action="open-cmd-palette" title="Palette de commandes (Ctrl+K)">Ctrl+K</button>' +
     '</aside>';
   }
 
@@ -534,39 +541,345 @@
       '<div style="padding:0 36px 12px 36px;">' + tabs.map(function (t) { return '<button class="pill' + (sub === t.id ? ' active' : '') + '" data-lib-tab="' + t.id + '">' + esc(t.label) + '</button>'; }).join('') + '</div>' + body;
   }
 
+  function renderSports(App) {
+    var Store = root.MonCloudiApi.Store;
+    var s = Store.settings;
+    var st = App.sportsState || { leagues: [], events: [], league: 'all', loading: false, revealed: {} };
+    var antiSpoiler = !!s.sportsAntiSpoiler;
+    var favTeams = s.favoriteTeams || [];
+    var fmtKickoff = function (ms) {
+      if (!ms) return '';
+      var d = new Date(ms);
+      var today = new Date();
+      var sameDay = d.getFullYear() === today.getFullYear() && d.getMonth() === today.getMonth() && d.getDate() === today.getDate();
+      var hm = String(d.getHours()).padStart(2, '0') + 'h' + String(d.getMinutes()).padStart(2, '0');
+      return sameDay ? hm : (d.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' }) + ' · ' + hm);
+    };
+    var matchesFavTeam = function (ev) {
+      if (!favTeams.length) return false;
+      var hay = ((ev.homeTeam || '') + ' ' + (ev.awayTeam || '') + ' ' + (ev.name || '')).toLowerCase();
+      return favTeams.some(function (t) { return t && hay.indexOf(String(t).toLowerCase()) >= 0; });
+    };
+
+    var events = (st.events || []).filter(function (ev) {
+      if (st.league === 'favorites') return matchesFavTeam(ev);
+      if (st.league && st.league !== 'all') return ev.leagueId === st.league;
+      return true;
+    });
+
+    var liveEvs = events.filter(function (e) { return e.status === 'live'; });
+    var schedEvs = events.filter(function (e) { return e.status === 'scheduled'; });
+    var finEvs = events.filter(function (e) { return e.status === 'finished'; });
+
+    var renderCard = function (ev) {
+      var hideScore = antiSpoiler && !st.revealed[ev.id] && (ev.status === 'live' || ev.status === 'finished');
+      var homeFav = Store.isFavoriteTeam(ev.homeTeam);
+      var awayFav = Store.isFavoriteTeam(ev.awayTeam);
+      var remId = 'sport_' + ev.id;
+      var hasRem = Store.hasReminder(remId);
+      var bcHtml = (ev.broadcasts || []).slice(0, 3).map(function (b) { return '<span class="tag-pill tag-stremio" style="margin:0 4px 0 0;">' + esc(b) + '</span>'; }).join('');
+      var matchedHtml = (ev.matchedChannels || []).length
+        ? (ev.matchedChannels || []).map(function (ch) {
+            return '<button class="sport-ch-btn" data-sport-play="' + esc(JSON.stringify(ch)) + '" title="' + esc(ch.matchReason || 'IPTV') + '">▶ ' + esc(ch.name) + '</button>';
+          }).join('')
+        : '<span class="muted" style="font-size:12px;">Aucune chaîne IPTV associée</span>';
+
+      return '<div class="sport-card' + (ev.status === 'live' ? ' live' : '') + '">' +
+        '<div class="sport-card-head">' +
+          '<span><strong>' + esc(ev.leagueName) + '</strong>' + (ev.venue ? (' · ' + esc(ev.venue)) : '') + '</span>' +
+          (ev.status === 'live'
+            ? '<span class="sport-live-pill">● EN DIRECT · ' + esc(ev.statusDetail || 'LIVE') + '</span>'
+            : '<span>' + esc(ev.status === 'scheduled' ? fmtKickoff(ev.startMs) : (ev.statusDetail || 'Terminé')) + '</span>') +
+        '</div>' +
+        '<div class="sport-teams">' +
+          '<div class="sport-team-row">' +
+            '<div class="sport-team-left">' +
+              (ev.homeLogo ? '<img class="sport-team-logo" src="' + esc(ev.homeLogo) + '" onerror="this.style.display=\'none\'"/>' : '') +
+              '<span class="sport-team-name">' + esc(ev.homeTeam || ev.name) + '</span>' +
+              (ev.homeTeam ? '<button class="sport-star-btn' + (homeFav ? ' active' : '') + '" data-toggle-team="' + esc(ev.homeTeam) + '" title="Suivre cette équipe">' + (homeFav ? '★' : '☆') + '</button>' : '') +
+            '</div>' +
+            (ev.homeScore != null ? '<span class="sport-score' + (hideScore ? ' blurred' : '') + '" data-reveal-sport="' + esc(ev.id) + '" title="' + (hideScore ? 'Cliquer pour révéler le score' : '') + '">' + (hideScore ? '?' : esc(ev.homeScore)) + '</span>' : '') +
+          '</div>' +
+          (ev.awayTeam
+            ? '<div class="sport-team-row">' +
+                '<div class="sport-team-left">' +
+                  (ev.awayLogo ? '<img class="sport-team-logo" src="' + esc(ev.awayLogo) + '" onerror="this.style.display=\'none\'"/>' : '') +
+                  '<span class="sport-team-name">' + esc(ev.awayTeam) + '</span>' +
+                  '<button class="sport-star-btn' + (awayFav ? ' active' : '') + '" data-toggle-team="' + esc(ev.awayTeam) + '" title="Suivre cette équipe">' + (awayFav ? '★' : '☆') + '</button>' +
+                '</div>' +
+                (ev.awayScore != null ? '<span class="sport-score' + (hideScore ? ' blurred' : '') + '" data-reveal-sport="' + esc(ev.id) + '" title="' + (hideScore ? 'Cliquer pour révéler le score' : '') + '">' + (hideScore ? '?' : esc(ev.awayScore)) + '</span>' : '') +
+              '</div>'
+            : '') +
+        '</div>' +
+        (bcHtml ? '<div>' + bcHtml + '</div>' : '') +
+        '<div class="sport-channels-row">' +
+          matchedHtml +
+          (ev.status === 'scheduled' && ev.startMs > Date.now()
+            ? '<button class="btn-glass btn-sm" style="margin-left:auto;padding:4px 10px;font-size:12px;" data-sport-rem="' + esc(JSON.stringify({ id: remId, title: ev.name, channelName: (ev.matchedChannels && ev.matchedChannels[0] && ev.matchedChannels[0].name) || ev.leagueName, channelUrl: (ev.matchedChannels && ev.matchedChannels[0] && ev.matchedChannels[0].url) || '', startMs: ev.startMs, stopMs: ev.startMs + 7200000, sportEventId: ev.id })) + '">' + (hasRem ? '✓ Rappel' : '🔔 Rappel') + '</button>'
+            : '') +
+        '</div>' +
+      '</div>';
+    };
+
+    var leagues = st.leagues || [];
+    var pillsHtml =
+      '<button class="pill' + (st.league === 'all' ? ' active' : '') + '" data-sport-league="all">Tous</button>' +
+      '<button class="pill' + (st.league === 'favorites' ? ' active' : '') + '" data-sport-league="favorites">★ Mes Équipes (' + favTeams.length + ')</button>' +
+      leagues.map(function (lg) {
+        return '<button class="pill' + (st.league === lg.id ? ' active' : '') + '" data-sport-league="' + esc(lg.id) + '">' + esc(lg.icon + ' ' + lg.label) + '</button>';
+      }).join('');
+
+    var body = '';
+    if (st.loading && !events.length) {
+      body = '<div class="message-box"><div class="spinner"></div><p style="margin-top:14px;">Chargement des scores ESPN en direct & appariement IPTV…</p></div>';
+    } else if (!events.length) {
+      body = '<div class="message-box"><h2>' + (st.league === 'favorites' && !favTeams.length ? 'Aucune équipe favorite' : 'Aucun match trouvé') + '</h2>' +
+        '<p>' + (st.league === 'favorites' ? 'Ajoutez vos équipes préférées (PSG, Real Madrid, Lakers…) via « ★ Mes Équipes » ou cliquez sur ☆ à côté d’une équipe.' : 'Aucun événement programmé sur ESPN pour ce filtre aujourd’hui.') + '</p></div>';
+    } else {
+      if (liveEvs.length) body += '<div class="sports-group-title"><span class="emb-live-dot"></span> En Direct (' + liveEvs.length + ')</div><div class="sports-grid">' + liveEvs.map(renderCard).join('') + '</div>';
+      if (schedEvs.length) body += '<div class="sports-group-title">⏰ À venir (' + schedEvs.length + ')</div><div class="sports-grid">' + schedEvs.map(renderCard).join('') + '</div>';
+      if (finEvs.length) body += '<div class="sports-group-title">✓ Terminés (' + finEvs.length + ')</div><div class="sports-grid">' + finEvs.map(renderCard).join('') + '</div>';
+    }
+
+    return '<div class="screen-header"><h1 class="screen-title">🏆 Sports Mode</h1><div class="row-gap">' +
+        '<button class="btn-tonal btn-sm" data-toggle-key="sportsAntiSpoiler">' + (antiSpoiler ? '🙈 Anti-spoiler : Actif' : '👁 Scores visibles') + '</button>' +
+        '<button class="btn-tonal btn-sm" data-action="manage-fav-teams">★ Mes Équipes (' + favTeams.length + ')</button>' +
+        '<button class="btn-primary btn-sm" data-action="reload-sports">↻ Actualiser</button>' +
+      '</div></div>' +
+      '<div style="padding:0 36px 8px 36px;">' + pillsHtml + '</div>' +
+      '<div class="sports-wrap">' + body + '</div>';
+  }
+
+  function renderCalendar(App) {
+    var cal = App.calendarState || { view: 'agenda', episodes: [], followedCount: 0, loading: false, year: new Date().getFullYear(), month: new Date().getMonth(), selectedDate: null };
+    var eps = cal.episodes || [];
+    var todayKey = new Date().toISOString().slice(0, 10);
+
+    var renderEpRow = function (ep) {
+      var code = 'S' + String(ep.season).padStart(2, '0') + 'E' + String(ep.episode).padStart(2, '0');
+      return '<button class="cal-ep-card" data-open-item="' + payloadForItem(ep.item) + '">' +
+        (ep.posterUrl ? '<img class="cal-ep-poster" src="' + esc(ep.posterUrl) + '" loading="lazy"/>' : '<div class="cal-ep-poster"></div>') +
+        '<div style="flex:1;min-width:0;">' +
+          '<div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;">' +
+            '<strong style="font-size:16px;">' + esc(ep.seriesName) + '</strong>' +
+            '<span class="tag-pill tag-stremio" style="margin:0;">' + code + '</span>' +
+            (ep.isSeasonPremiere ? '<span class="tag-pill tag-gold" style="margin:0;">★ Nouvelle saison</span>' : '') +
+            (ep.isToday ? '<span class="tag-pill tag-ok" style="margin:0;">Aujourd’hui</span>' : '') +
+            (ep.watched ? '<span class="tag-pill tag-ok" style="margin:0;">✓ Vu</span>' : '') +
+          '</div>' +
+          (ep.episodeTitle ? '<div style="font-size:14px;color:var(--text-soft);margin-top:3px;">' + esc(ep.episodeTitle) + '</div>' : '') +
+          (ep.overview ? '<div class="muted" style="font-size:12.5px;margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(ep.overview) + '</div>' : '') +
+        '</div>' +
+        '<span class="muted" style="font-size:13px;flex-shrink:0;">' + esc(ep.dateKey) + '</span>' +
+      '</button>';
+    };
+
+    var body = '';
+    if (cal.loading && !eps.length) {
+      body = '<div class="message-box"><div class="spinner"></div><p style="margin-top:14px;">Interrogation Cinemeta pour vos séries suivies…</p></div>';
+    } else if (!cal.followedCount) {
+      body = '<div class="message-box"><h2>Aucune série suivie</h2><p>Ajoutez des séries à vos Favoris ou commencez à en regarder (les séries « En pause » et « Abandonnées » sont automatiquement exclues).</p></div>';
+    } else if (cal.view === 'month') {
+      var year = cal.year;
+      var month = cal.month;
+      var firstDay = new Date(year, month, 1);
+      var startDow = (firstDay.getDay() + 6) % 7; // Monday = 0
+      var daysInMonth = new Date(year, month + 1, 0).getDate();
+      var byDate = {};
+      eps.forEach(function (ep) {
+        if (!byDate[ep.dateKey]) byDate[ep.dateKey] = [];
+        byDate[ep.dateKey].push(ep);
+      });
+      var monthName = firstDay.toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' });
+      var cells = [];
+      for (var pad = 0; pad < startDow; pad++) {
+        cells.push('<div class="cal-cell other-month"></div>');
+      }
+      for (var d = 1; d <= daysInMonth; d++) {
+        var dk = year + '-' + String(month + 1).padStart(2, '0') + '-' + String(d).padStart(2, '0');
+        var list = byDate[dk] || [];
+        var isSel = cal.selectedDate === dk;
+        var cls = 'cal-cell' + (dk === todayKey ? ' today' : '') + (isSel ? ' selected' : '');
+        cells.push(
+          '<button class="' + cls + '" data-cal-day="' + dk + '">' +
+            '<span class="cal-cell-num">' + d + '</span>' +
+            list.slice(0, 2).map(function (e) {
+              return '<span class="cal-cell-ep' + (e.isSeasonPremiere ? ' premiere' : '') + '">' + (e.isSeasonPremiere ? '★ ' : '') + esc(e.seriesName) + '</span>';
+            }).join('') +
+            (list.length > 2 ? '<span class="muted" style="font-size:10px;">+' + (list.length - 2) + ' autre(s)</span>' : '') +
+          '</button>'
+        );
+      }
+      var selList = cal.selectedDate ? (byDate[cal.selectedDate] || []) : [];
+      body =
+        '<div class="cal-month-nav">' +
+          '<button class="btn-tonal btn-sm" data-cal-month-step="-1">‹ Précédent</button>' +
+          '<h2 style="font-family:var(--font-display);text-transform:capitalize;">' + esc(monthName) + '</h2>' +
+          '<button class="btn-tonal btn-sm" data-cal-month-step="1">Suivant ›</button>' +
+        '</div>' +
+        '<div class="cal-month-grid">' +
+          ['Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam', 'Dim'].map(function (w) { return '<div class="cal-weekday">' + w + '</div>'; }).join('') +
+          cells.join('') +
+        '</div>' +
+        (cal.selectedDate
+          ? '<h3 style="font-family:var(--font-display);margin-bottom:10px;">Sorties du ' + esc(cal.selectedDate) + ' (' + selList.length + ')</h3>' +
+            (selList.length ? selList.map(renderEpRow).join('') : '<p class="muted">Aucun épisode prévu ce jour.</p>')
+          : '');
+    } else {
+      if (!eps.length) {
+        body = '<div class="message-box"><h2>Aucune sortie prochaine</h2><p>Vos ' + cal.followedCount + ' série(s) suivie(s) n’ont pas d’épisode prévu dans les 60 prochains jours.</p></div>';
+      } else {
+        var groups = [];
+        var gMap = {};
+        eps.forEach(function (ep) {
+          if (!gMap[ep.dateKey]) {
+            gMap[ep.dateKey] = { dateKey: ep.dateKey, isToday: ep.isToday, list: [] };
+            groups.push(gMap[ep.dateKey]);
+          }
+          gMap[ep.dateKey].list.push(ep);
+        });
+        body = groups.map(function (g) {
+          var dt = new Date(g.dateKey + 'T12:00:00Z');
+          var lbl = g.isToday ? 'Aujourd’hui' : dt.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
+          return '<div class="cal-day-group"><div class="cal-day-heading" style="text-transform:capitalize;">' + esc(lbl) + '</div>' +
+            g.list.map(renderEpRow).join('') + '</div>';
+        }).join('');
+      }
+    }
+
+    return '<div class="screen-header"><h1 class="screen-title">📅 Calendrier des sorties</h1><div class="row-gap">' +
+        '<button class="pill' + (cal.view === 'agenda' ? ' active' : '') + '" style="margin:0;" data-cal-view="agenda">📋 Agenda</button>' +
+        '<button class="pill' + (cal.view === 'month' ? ' active' : '') + '" style="margin:0;" data-cal-view="month">📅 Mois</button>' +
+        '<button class="btn-primary btn-sm" data-action="reload-calendar">↻ Actualiser</button>' +
+      '</div></div>' +
+      '<p class="muted" style="padding:0 36px 12px 36px;font-size:13px;">' + cal.followedCount + ' série(s) suivie(s) via Cinemeta (zéro configuration) · Séries En pause / Abandonnées exclues.</p>' +
+      '<div class="cal-wrap">' + body + '</div>';
+  }
+
   function renderTvGuide(App) {
     var Store = root.MonCloudiApi.Store;
-    var accounts = (Store.settings.iptvAccounts || []).filter(function (a) { return a.enabled !== false; });
+    var s = Store.settings;
+    var accounts = (s.iptvAccounts || []).filter(function (a) { return a.enabled !== false; });
     if (!accounts.length) {
-      return '<div class="screen-header"><div class="screen-header-left"><button class="icon-circle-btn" data-action="back">←</button><h1 class="screen-title">Guide TV</h1></div></div><div class="message-box"><h2>Aucun compte IPTV</h2></div>';
+      return '<div class="screen-header"><div class="screen-header-left"><button class="icon-circle-btn" data-action="back">←</button><h1 class="screen-title">Guide TV</h1></div></div><div class="message-box"><h2>Aucun compte IPTV</h2><p>Ajoutez un compte Xtream, M3U ou Stalker dans Addons.</p></div>';
     }
     var state = App.guideState;
     var channels = state.channels || [];
-    var groups = [];
-    channels.forEach(function (c) { if (c.group && groups.indexOf(c.group) < 0) groups.push(c.group); });
-    var filtered = channels.filter(function (c) { return !state.group || c.group === state.group; }).slice(0, 100);
+    var pinned = s.pinnedIptvCategories || [];
+    var hidden = s.hiddenIptvCategories || [];
+    var customGroups = s.customChannelGroups || {};
+    var customNames = Object.keys(customGroups);
+    var radioCount = channels.filter(function (c) { return !!c.isRadio; }).length;
+    var remCount = (s.programReminders || []).length;
+
+    var rawGroups = [];
+    channels.forEach(function (c) {
+      if (!c.isRadio && c.group && rawGroups.indexOf(c.group) < 0 && hidden.indexOf(c.group) < 0) {
+        rawGroups.push(c.group);
+      }
+    });
+    // Sort pinned categories first
+    rawGroups.sort(function (a, b) {
+      var pa = pinned.indexOf(a) >= 0 ? 0 : 1;
+      var pb = pinned.indexOf(b) >= 0 ? 0 : 1;
+      return pa !== pb ? pa - pb : a.localeCompare(b);
+    });
+
+    var q = String(state.search || '').trim().toLowerCase();
+    var filtered = channels.filter(function (c) {
+      if (state.group === '__radio__') {
+        if (!c.isRadio) return false;
+      } else if (state.group === '__fav__') {
+        if (!Store.isChannelFavorite(c.url)) return false;
+      } else if (state.group && state.group.indexOf('__custom__:') === 0) {
+        var cg = state.group.slice(11);
+        var urls = customGroups[cg] || [];
+        if (urls.indexOf(c.url) < 0) return false;
+      } else if (state.group) {
+        if (c.group !== state.group) return false;
+      } else {
+        if (c.isRadio) return false;
+        if (hidden.indexOf(c.group) >= 0) return false;
+      }
+      if (!q) return true;
+      if ((c.name || '').toLowerCase().indexOf(q) >= 0 || (c.group || '').toLowerCase().indexOf(q) >= 0) return true;
+      var progs = (state.epg && c.epgId && state.epg[c.epgId.toLowerCase()]) || [];
+      return progs.some(function (p) {
+        return (p.title || '').toLowerCase().indexOf(q) >= 0 || (p.description || '').toLowerCase().indexOf(q) >= 0;
+      });
+    });
+    App._lastFilteredChannels = filtered.slice(0, 120);
+
     var nowMs = Date.now();
     var fmt = function (ms) { var d = new Date(ms); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
 
     var rowsHtml = state.loading
       ? '<div class="message-box"><div class="spinner"></div><p style="margin-top:16px;">Chargement du guide XMLTV…</p></div>'
-      : '<div class="epg-table">' + filtered.map(function (ch, idx) {
+      : (!App._lastFilteredChannels.length
+        ? '<div class="message-box"><h2>Aucune chaîne correspondante</h2><p>Essayez un autre mot-clé ou une autre catégorie.</p></div>'
+        : '<div class="epg-table">' + App._lastFilteredChannels.map(function (ch, idx) {
           var progs = (state.epg && ch.epgId && state.epg[ch.epgId.toLowerCase()]) || [];
-          var upcoming = progs.filter(function (p) { return p.stop > nowMs; }).slice(0, 6);
-          var slotsHtml = upcoming.length
-            ? upcoming.map(function (p) {
-                var isNow = p.start <= nowMs && p.stop > nowMs;
-                return '<div class="epg-slot' + (isNow ? ' now' : '') + '"><div class="epg-slot-time">' + fmt(p.start) + ' – ' + fmt(p.stop) + (isNow ? ' · EN COURS' : '') + '</div><div class="epg-slot-title">' + esc(p.title) + '</div></div>';
-              }).join('')
-            : '<div class="epg-slot"><div class="epg-slot-time">Direct</div><div class="epg-slot-title">' + esc(ch.name) + '</div></div>';
-          return '<div class="epg-row"><button class="epg-channel-btn" data-play-channel="' + idx + '">' +
-            (ch.logo ? '<img class="epg-ch-logo" src="' + esc(ch.logo) + '" onerror="this.style.display=\'none\'"/>' : '') +
-            '<div style="flex:1;min-width:0;"><div class="epg-ch-name">' + esc(ch.name) + '</div><div class="epg-ch-group">' + esc(ch.group) + '</div></div></button><div class="epg-slots">' + slotsHtml + '</div></div>';
-        }).join('') + '</div>';
+          var pastSlots = ch.tvArchive
+            ? progs.filter(function (p) { return p.stop <= nowMs && p.stop >= nowMs - 24 * 3600 * 1000; }).slice(-2)
+            : [];
+          var upcoming = progs.filter(function (p) { return p.stop > nowMs; }).slice(0, 5);
+          var displaySlots = pastSlots.concat(upcoming);
+          var isFav = Store.isChannelFavorite(ch.url);
 
-    return '<div class="screen-header"><div class="screen-header-left"><button class="icon-circle-btn" data-action="back">←</button><h1 class="screen-title">Guide TV</h1></div><button class="btn-tonal btn-sm" data-action="reload-guide">↻ Actualiser EPG</button></div>' +
-      '<div class="epg-wrap"><div style="margin-bottom:14px;"><button class="pill' + (!state.group ? ' active' : '') + '" data-guide-group="">Toutes (' + channels.length + ')</button>' +
-      groups.slice(0, 18).map(function (g) { return '<button class="pill' + (state.group === g ? ' active' : '') + '" data-guide-group="' + esc(g) + '">' + esc(g) + '</button>'; }).join('') +
+          var slotsHtml = displaySlots.length
+            ? displaySlots.map(function (p) {
+                var isNow = p.start <= nowMs && p.stop > nowMs;
+                var isPast = p.stop <= nowMs;
+                if (isPast && ch.tvArchive) {
+                  var durMin = Math.max(10, Math.round((p.stop - p.start) / 60000));
+                  return '<button class="epg-slot past replay-ready" data-catchup="' + esc(JSON.stringify({ accountId: ch.accountId, streamId: ch.streamId || ch.id, channelName: ch.name, title: p.title, startMs: p.start, durationMin: durMin })) + '" title="Lancer en Replay / Catch-up">' +
+                    '<div class="epg-slot-time">⏮ REPLAY · ' + fmt(p.start) + ' – ' + fmt(p.stop) + '</div>' +
+                    '<div class="epg-slot-title">' + esc(p.title) + '</div></button>';
+                }
+                if (!isNow && !isPast) {
+                  var remId = 'epg_' + (ch.id || ch.url) + '_' + p.start;
+                  var hasR = Store.hasReminder(remId);
+                  return '<button class="epg-slot upcoming-rem" data-epg-rem="' + esc(JSON.stringify({ id: remId, title: p.title, channelName: ch.name, channelUrl: ch.url, startMs: p.start, stopMs: p.stop })) + '" title="Cliquer pour activer/désactiver un rappel">' +
+                    '<div class="epg-slot-time">' + fmt(p.start) + ' – ' + fmt(p.stop) + (hasR ? ' · ✓ RAPPEL' : ' · 🔔') + '</div>' +
+                    '<div class="epg-slot-title">' + esc(p.title) + '</div></button>';
+                }
+                return '<div class="epg-slot now"><div class="epg-slot-time">' + fmt(p.start) + ' – ' + fmt(p.stop) + ' · EN COURS</div><div class="epg-slot-title">' + esc(p.title) + '</div></div>';
+              }).join('')
+            : '<div class="epg-slot"><div class="epg-slot-time">' + (ch.isRadio ? '📻 Radio' : 'Direct') + '</div><div class="epg-slot-title">' + esc(ch.name) + '</div></div>';
+
+          return '<div class="epg-row"><div class="epg-channel-btn">' +
+            '<button style="flex:1;min-width:0;display:flex;align-items:center;background:transparent;border:none;color:inherit;text-align:left;cursor:pointer;" data-play-channel="' + idx + '">' +
+              (ch.logo ? '<img class="epg-ch-logo" src="' + esc(ch.logo) + '" onerror="this.style.display=\'none\'"/>' : '') +
+              '<div style="flex:1;min-width:0;"><div class="epg-ch-name">' + esc(ch.name) + '</div><div class="epg-ch-group">' + esc(ch.group) + (ch.tvArchive ? ' · ⏮ Replay' : '') + '</div></div>' +
+            '</button>' +
+            '<div class="epg-ch-actions">' +
+              '<button class="epg-mini-btn' + (isFav ? ' fav' : '') + '" data-ch-fav="' + esc(ch.url) + '" title="Favori">' + (isFav ? '★' : '☆') + '</button>' +
+              '<button class="epg-mini-btn" data-ch-group-pick="' + esc(ch.url) + '" data-ch-name="' + esc(ch.name) + '" title="Ajouter à un groupe personnalisé">📁</button>' +
+            '</div>' +
+          '</div><div class="epg-slots">' + slotsHtml + '</div></div>';
+        }).join('') + '</div>');
+
+    return '<div class="screen-header"><div class="screen-header-left"><button class="icon-circle-btn" data-action="back">←</button><h1 class="screen-title">Guide TV Pro</h1></div>' +
+      '<div class="row-gap">' +
+        '<button class="btn-tonal btn-sm" data-action="manage-iptv-cats">⚙ Catégories & Groupes</button>' +
+        '<button class="btn-tonal btn-sm" data-action="view-reminders">🔔 Rappels (' + remCount + ')</button>' +
+        '<button class="btn-primary btn-sm" data-action="reload-guide">↻ Actualiser EPG</button>' +
+      '</div></div>' +
+      '<div class="search-bar-wrap" style="padding-top:0;padding-bottom:10px;">' +
+        '<input id="guide-search-input" class="tv-input" style="padding:9px 14px;font-size:14.5px;" placeholder="Rechercher une chaîne ou un programme EPG…" value="' + esc(state.search || '') + '"/>' +
+      '</div>' +
+      '<div class="epg-wrap"><div style="margin-bottom:14px;">' +
+        '<button class="pill' + (!state.group ? ' active' : '') + '" data-guide-group="">Toutes TV (' + (channels.length - radioCount) + ')</button>' +
+        '<button class="pill' + (state.group === '__fav__' ? ' active' : '') + '" data-guide-group="__fav__">★ Favoris</button>' +
+        (radioCount ? '<button class="pill' + (state.group === '__radio__' ? ' active' : '') + '" data-guide-group="__radio__">📻 Radio (' + radioCount + ')</button>' : '') +
+        customNames.map(function (cg) {
+          var key = '__custom__:' + cg;
+          return '<button class="pill' + (state.group === key ? ' active' : '') + '" data-guide-group="' + esc(key) + '">📁 ' + esc(cg) + ' (' + (customGroups[cg] || []).length + ')</button>';
+        }).join('') +
+        rawGroups.slice(0, 22).map(function (g) {
+          var isPin = pinned.indexOf(g) >= 0;
+          return '<button class="pill' + (state.group === g ? ' active' : '') + '" data-guide-group="' + esc(g) + '">' + (isPin ? '📌 ' : '') + esc(g) + '</button>';
+        }).join('') +
       '</div>' + rowsHtml + '</div>';
   }
 
@@ -603,7 +916,7 @@
         '<button class="btn-primary btn-sm" data-action="cs3-wake">' + (cs3Running ? '↻ Recharger .cs3' : '⚡ Activer le pont .cs3') + '</button></div></div>';
     }
     if (tab === 'all' || tab === 'servers' || tab === 'iptv') {
-      body += '<div style="margin-bottom:16px;" class="row-gap"><button class="btn-tonal btn-sm" data-action="add-plex-qr">+ Connecter Plex (QR / PIN)</button><button class="btn-tonal btn-sm" data-action="add-jellyfin">+ Connecter Jellyfin / Emby</button><button class="btn-tonal btn-sm" data-action="add-iptv">+ Ajouter IPTV (Xtream / M3U)</button></div>';
+      body += '<div style="margin-bottom:16px;" class="row-gap"><button class="btn-tonal btn-sm" data-action="add-plex-qr">+ Connecter Plex (QR / PIN)</button><button class="btn-tonal btn-sm" data-action="add-jellyfin">+ Connecter Jellyfin / Emby</button><button class="btn-tonal btn-sm" data-action="add-iptv">+ Ajouter IPTV (Xtream / M3U / Stalker)</button></div>';
     }
 
     if (tab === 'all' || tab === 'stremio') {
@@ -625,7 +938,7 @@
     if (tab === 'all' || tab === 'iptv') {
       iptvAccounts.forEach(function (ip) {
         body += '<div class="addon-card"><div class="addon-card-main"><div class="addon-card-title">' + esc(ip.name) +
-          '<span class="tag-pill tag-iptv">IPTV</span></div><div class="addon-card-sub">' + esc(ip.url) + '</div></div><div class="row-gap">' +
+          '<span class="tag-pill tag-iptv">' + esc(ip.kind || 'XTREAM') + '</span></div><div class="addon-card-sub">' + esc(ip.url) + (ip.macAddress ? (' · MAC ' + esc(ip.macAddress)) : '') + '</div></div><div class="row-gap">' +
           '<button class="btn-tonal btn-sm" data-iptv-test="' + esc(ip.id) + '">Tester</button><button class="btn-danger btn-sm" data-iptv-del="' + esc(ip.id) + '">Supprimer</button></div></div>';
       });
     }
@@ -682,9 +995,12 @@
     var content = '';
 
     if (page === 'general') {
+      var curStartup = s.startupScreen || 'home';
       content =
         '<div class="settings-card"><h4>Langue de l’interface (7 langues + Arabe RTL)</h4><div>' +
         Store.LANGUAGES.map(function (l) { return '<button class="pill' + (s.language === l.code ? ' active' : '') + '" data-set-key="language" data-set-val="' + l.code + '">' + esc(l.label) + '</button>'; }).join('') + '</div></div>' +
+        '<div class="settings-card"><h4>Écran au démarrage</h4><p>Choisissez la vue ouverte automatiquement au lancement de MonCloudi.</p><div>' +
+        Store.STARTUP_SCREENS.map(function (sc) { return '<button class="pill' + (curStartup === sc.id ? ' active' : '') + '" data-set-key="startupScreen" data-set-val="' + sc.id + '">' + esc(sc.label) + '</button>'; }).join('') + '</div></div>' +
         '<div class="settings-card"><h4>Performances moteur natif Rust & mpv</h4><p>' +
         (Store.systemStats ? ('RAM processus Rust : ' + Store.systemStats.ramMb + ' Mo · Lecteur mpv intégré (--wid) : ' + (Store.systemStats.mpvAvailable ? 'Actif ✓' : 'Introuvable') + ' · Données : ' + esc(Store.systemStats.dataDir)) : 'Actif') +
         '</p><div class="row-gap">' +
@@ -697,6 +1013,8 @@
       var curSpeed = Number(s.playbackSpeed || 1.0);
       var curShader = s.videoShaderPreset || 'none';
       var curLiveBuf = Number(s.liveBuffer || 8);
+      var curBufPreset = s.networkBufferPreset || 'balanced';
+      var curStill = Number(s.stillWatchingEpisodes || 0);
       content =
         '<div class="settings-card"><h4>Qualité préférée</h4><div>' +
         [{ v: '', l: 'La meilleure' }, { v: '2160', l: '4K' }, { v: '1440', l: '1440p' }, { v: '1080', l: '1080p' }, { v: '720', l: '720p' }, { v: '480', l: '480p' }].map(function (q) {
@@ -705,12 +1023,13 @@
         '<div class="settings-card"><h4>Choix automatique de la source (Smart Picker)</h4><div class="row-gap" style="margin-bottom:10px;">' +
         '<button class="btn-tonal btn-sm" data-toggle-sp="preferLocalServers">Serveurs personnels d’abord : ' + (sp.preferLocalServers !== false ? 'Oui' : 'Non') + '</button>' +
         '<button class="btn-tonal btn-sm" data-toggle-sp="excludeCamTs">Exclure CAM / TS : ' + (sp.excludeCamTs !== false ? 'Oui' : 'Non') + '</button>' +
-        '<button class="btn-tonal btn-sm" data-toggle-sp="prefetchOnDetailsOpen">Pré-charger à l’ouverture : ' + (sp.prefetchOnDetailsOpen !== false ? 'Oui' : 'Non') + '</button></div>' +
+        '<button class="btn-tonal btn-sm" data-toggle-sp="prefetchOnDetailsOpen">Pré-charger à l’ouverture : ' + (sp.prefetchOnDetailsOpen !== false ? 'Oui' : 'Non') + '</button>' +
+        '<button class="btn-tonal btn-sm" data-toggle-key="preferBingeGroup">Préférence Binge Group : ' + (s.preferBingeGroup !== false ? 'Oui' : 'Non') + '</button></div>' +
         '<p style="margin-bottom:6px;">Taille maximale des fichiers</p><div>' +
         [{ v: 0, l: 'Illimitée' }, { v: 5, l: '5 Go' }, { v: 10, l: '10 Go' }, { v: 20, l: '20 Go' }, { v: 40, l: '40 Go' }].map(function (m) {
           return '<button class="pill' + (curMaxGb === m.v ? ' active' : '') + '" data-set-sp-num="maxFileSizeGb" data-set-val="' + m.v + '">' + m.l + '</button>';
         }).join('') + '</div></div>' +
-        '<div class="settings-card"><h4>Fonctionnalités du lecteur intégré (mpv --wid)</h4><p>Espace : Pause · F / F11 / Double-clic : Plein écran · Ctrl+P : Image dans l’image · ←/→ : ±10 s · Shift+←/→ : ±1 min · Ctrl+←/→ : ±5 min · Z/X : Décalage sous-titres · A : Format · N : Épisode suivant.</p><div class="row-gap" style="row-gap:8px;">' +
+        '<div class="settings-card"><h4>Fonctionnalités du lecteur intégré (mpv --wid)</h4><p>Espace : Pause · F / F11 / Double-clic : Plein écran · Ctrl+P : PiP · G : Guide EPG live · L : Dernière chaîne · S : Sous-titres ON/OFF · Z/X : Décalage ST · A : Format · N : Épisode suivant.</p><div class="row-gap" style="row-gap:8px;">' +
         '<button class="btn-tonal btn-sm" data-toggle-key="playerInWindow">Intégré dans la fenêtre : ' + (s.playerInWindow !== false ? 'Oui' : 'Non') + '</button>' +
         '<button class="btn-tonal btn-sm" data-toggle-key="autoPlayBestSource">Meilleure source auto : ' + (s.autoPlayBestSource !== false ? 'Oui' : 'Non') + '</button>' +
         '<button class="btn-tonal btn-sm" data-toggle-key="autoPlayNextEpisode">Épisode suivant auto : ' + (s.autoPlayNextEpisode !== false ? 'Oui' : 'Non') + '</button>' +
@@ -722,16 +1041,23 @@
         '<button class="btn-tonal btn-sm" data-toggle-key="nightAudioMode">Mode nuit audio : ' + (s.nightAudioMode ? 'Oui' : 'Non') + '</button>' +
         '<button class="btn-tonal btn-sm" data-toggle-key="autoFrameRate">AFR (fréquence auto) : ' + (s.autoFrameRate ? 'Oui' : 'Non') + '</button>' +
         '<button class="btn-tonal btn-sm" data-toggle-key="statsForNerds">Stats for nerds : ' + (s.statsForNerds ? 'Oui' : 'Non') + '</button></div></div>' +
+        '<div class="settings-card"><h4>« Vous regardez toujours ? » (enchaînement séries)</h4><p>Demande confirmation après X épisodes auto-enchaînés.</p><div>' +
+        Store.STILL_WATCHING_CHOICES.map(function (c) {
+          return '<button class="pill' + (curStill === c.v ? ' active' : '') + '" data-set-num="stillWatchingEpisodes" data-set-val="' + c.v + '">' + esc(c.l) + '</button>';
+        }).join('') + '</div></div>' +
+        '<div class="settings-card"><h4>Préréglage tampon réseau mpv & Tampon TV (IPTV)</h4><p style="margin-bottom:6px;">Mémoire tampon réseau (VOD & Live)</p><div style="margin-bottom:10px;">' +
+        Store.BUFFER_PRESETS.map(function (bp) {
+          return '<button class="pill' + (curBufPreset === bp.id ? ' active' : '') + '" data-set-key="networkBufferPreset" data-set-val="' + bp.id + '" title="' + esc(bp.desc) + '">' + esc(bp.label) + '</button>';
+        }).join('') + '</div><p style="margin-bottom:6px;">Tampon initial TV en direct</p><div>' +
+        [{ v: 3, l: 'Rapide (3 s)' }, { v: 8, l: 'Équilibré (8 s)' }, { v: 20, l: 'Stabilité max (20 s)' }].map(function (b) {
+          return '<button class="pill' + (curLiveBuf === b.v ? ' active' : '') + '" data-set-num="liveBuffer" data-set-val="' + b.v + '">' + b.l + '</button>';
+        }).join('') + '</div></div>' +
         '<div class="settings-card"><h4>Vitesse par défaut & Shaders GPU (mpv)</h4><div style="margin-bottom:10px;">' +
         [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0].map(function (v) {
           return '<button class="pill' + (Math.abs(curSpeed - v) < 0.02 ? ' active' : '') + '" data-set-float="playbackSpeed" data-set-val="' + v + '">' + v + '×</button>';
         }).join('') + '</div><p style="margin-bottom:6px;">Upscaling & Shaders GPU</p><div>' +
         Store.SHADER_PRESETS.map(function (p) {
           return '<button class="pill' + (curShader === p.id ? ' active' : '') + '" data-set-key="videoShaderPreset" data-set-val="' + p.id + '">' + esc(p.label) + '</button>';
-        }).join('') + '</div></div>' +
-        '<div class="settings-card"><h4>Tampon TV en direct (IPTV)</h4><div>' +
-        [{ v: 3, l: 'Rapide (3 s)' }, { v: 8, l: 'Équilibré (8 s)' }, { v: 20, l: 'Stabilité max (20 s)' }].map(function (b) {
-          return '<button class="pill' + (curLiveBuf === b.v ? ' active' : '') + '" data-set-num="liveBuffer" data-set-val="' + b.v + '">' + b.l + '</button>';
         }).join('') + '</div></div>';
     } else if (page === 'subtitles') {
       var subColor = Api.normalizeColorHex(s.subtitleColor, '#FFFFFF');
@@ -819,20 +1145,54 @@
         '<button class="btn-tonal btn-sm" data-toggle-key="showClock">Horloge : ' + (s.showClock ? 'Oui' : 'Non') + '</button>' +
         '<button class="btn-tonal btn-sm" data-toggle-key="searchHistoryEnabled">Historique recherche : ' + (s.searchHistoryEnabled !== false ? 'Oui' : 'Non') + '</button></div></div>';
     } else if (page === 'updates') {
+      var curChan = s.updateChannel || 'stable';
       content =
-        '<div class="settings-card"><h4>Mise à jour MonCloudi (v' + Store.APP_VERSION + ')</h4><div class="row-gap">' +
+        '<div class="settings-card"><h4>Mise à jour MonCloudi (v' + Store.APP_VERSION + ')</h4>' +
+        '<p style="margin-bottom:8px;">Canal de mise à jour</p><div style="margin-bottom:12px;">' +
+        Store.UPDATE_CHANNELS.map(function (ch) {
+          return '<button class="pill' + (curChan === ch.id ? ' active' : '') + '" data-set-key="updateChannel" data-set-val="' + ch.id + '">' + esc(ch.label) + '</button>';
+        }).join('') + '</div><div class="row-gap">' +
         '<button class="btn-primary btn-sm" data-action="check-updates">Vérifier les mises à jour</button>' +
         '<button class="btn-tonal btn-sm" data-action="view-logs">📋 Afficher les journaux</button></div></div>' +
+        '<div class="settings-card"><h4>Synchronisation LAN (Code chiffré 6 chiffres) & Configuration Web</h4>' +
+        '<p>Transférez instantanément vos comptes entre appareils MonCloudi sur le même Wi-Fi ou éditez vos playlists depuis votre téléphone via QR code.</p><div class="row-gap">' +
+        '<button class="btn-primary btn-sm" data-action="lan-create-code">🔐 Générer un code 6 chiffres</button>' +
+        '<button class="btn-tonal btn-sm" data-action="lan-redeem-code">📥 Importer un code LAN</button>' +
+        '<button class="btn-tonal btn-sm" data-action="lan-web-setup">📱 Configuration Web (QR /setup)</button></div></div>' +
         '<div class="settings-card"><h4>Sauvegarde JSON</h4><div class="row-gap">' +
         '<button class="btn-tonal btn-sm" data-action="export-backup">Exporter JSON</button>' +
         '<button class="btn-tonal btn-sm" data-action="import-backup">Importer JSON</button>' +
         '<button class="btn-tonal btn-sm" data-action="open-data-dir">📂 Dossier des données</button></div></div>';
     } else if (page === 'accounts') {
+      var trakt = s.traktAccount;
+      var simkl = s.simklAccount;
       content =
         '<div class="settings-card"><h4>Profils utilisateurs (' + (s.profiles || []).length + ')</h4><div class="row-gap">' +
         '<button class="btn-primary btn-sm" data-action="open-profiles">Ouvrir « Qui regarde ? »</button>' +
         '<button class="btn-tonal btn-sm" data-action="new-profile">+ Nouveau profil</button>' +
         '<button class="btn-tonal btn-sm" data-toggle-key="askProfileAtStartup">Demander au démarrage : ' + (s.askProfileAtStartup ? 'Oui' : 'Non') + '</button></div></div>' +
+        '<div class="settings-card"><h4>Trackers automatiques (Trakt.tv & Simkl)</h4>' +
+        '<p>Scrobbling automatique pendant la lecture et synchronisation de votre historique vu.</p>' +
+        '<div style="display:flex;flex-direction:column;gap:10px;">' +
+          '<div class="addon-card" style="margin:0;background:var(--surface-high);"><div class="addon-card-main"><div class="addon-card-title">Trakt.tv' +
+            (trakt && trakt.accessToken ? '<span class="tag-pill tag-ok">Connecté · ' + esc(trakt.username || 'Trakt') + '</span>' : '<span class="tag-pill tag-warn">Non connecté</span>') +
+          '</div></div><div class="row-gap">' +
+            (trakt && trakt.accessToken
+              ? '<button class="btn-tonal btn-sm" data-action="sync-trakt">↻ Synchroniser</button><button class="btn-danger btn-sm" data-action="disconnect-trakt">Déconnecter</button>'
+              : '<button class="btn-primary btn-sm" data-action="pair-trakt">📱 Associer Trakt</button>') +
+          '</div></div>' +
+          '<div class="addon-card" style="margin:0;background:var(--surface-high);"><div class="addon-card-main"><div class="addon-card-title">Simkl' +
+            (simkl && simkl.accessToken ? '<span class="tag-pill tag-ok">Connecté · ' + esc(simkl.username || 'Simkl') + '</span>' : '<span class="tag-pill tag-warn">Non connecté</span>') +
+          '</div></div><div class="row-gap">' +
+            (simkl && simkl.accessToken
+              ? '<button class="btn-tonal btn-sm" data-action="sync-simkl">↻ Synchroniser</button><button class="btn-danger btn-sm" data-action="disconnect-simkl">Déconnecter</button>'
+              : '<button class="btn-primary btn-sm" data-action="pair-simkl">📱 Associer Simkl</button>') +
+          '</div></div>' +
+        '</div></div>' +
+        '<div class="settings-card"><h4>Synchronisation LAN & Éditeur Web Mobile</h4><div class="row-gap">' +
+        '<button class="btn-primary btn-sm" data-action="lan-create-code">🔐 Code synchro LAN (6 chiffres)</button>' +
+        '<button class="btn-tonal btn-sm" data-action="lan-redeem-code">📥 Importer code LAN</button>' +
+        '<button class="btn-tonal btn-sm" data-action="lan-web-setup">📱 Configuration Web QR</button></div></div>' +
         '<div class="settings-card"><h4>Clé API TMDB (optionnelle)</h4><p>Les portraits d’acteurs et recommandations fonctionnent déjà sans clé. Clé TMDB optionnelle pour enrichissement supplémentaire.</p>' +
         '<button class="btn-tonal btn-sm" data-action="edit-tmdb">' + (s.tmdbApiKey ? 'Clé configurée (Modifier)' : 'Ajouter une clé TMDB') + '</button></div>';
     }
@@ -847,6 +1207,8 @@
     renderCategory: renderCategory,
     renderDetails: renderDetails,
     renderSearch: renderSearch,
+    renderSports: renderSports,
+    renderCalendar: renderCalendar,
     renderTvGuide: renderTvGuide,
     renderLibrary: renderLibrary,
     renderAddons: renderAddons,

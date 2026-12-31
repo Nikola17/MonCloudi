@@ -44,13 +44,165 @@ impl IptvEngine {
                 return Ok(cached.clone());
             }
         }
-        let bundle = if account.effective_type().eq_ignore_ascii_case("M3U") {
+        let bundle = if account.is_stalker() {
+            self.load_stalker(account).await?
+        } else if account.effective_type().eq_ignore_ascii_case("M3U") {
             self.load_m3u(account).await?
         } else {
             self.load_xtream(account).await?
         };
         self.account_cache.write().await.insert(account.id.clone(), bundle.clone());
         Ok(bundle)
+    }
+
+    pub async fn get_cached_channels_for_accounts(&self, accounts: &[IptvAccount]) -> Vec<Value> {
+        let mut all = Vec::new();
+        for acc in accounts.iter().filter(|a| a.enabled) {
+            if let Ok(bundle) = self.load_account(acc, false).await {
+                if let Some(arr) = bundle["channels"].as_array() {
+                    all.extend(arr.iter().cloned());
+                }
+            }
+        }
+        all
+    }
+
+    async fn stalker_handshake(&self, account: &IptvAccount) -> Result<(String, String, String), String> {
+        let portal = normalize_stalker_portal_url(&account.url);
+        let mac = normalize_mac(&account.mac_address);
+        if mac.is_empty() {
+            return Err("Adresse MAC requise pour un portail Stalker / Ministra".into());
+        }
+        let cookie = format!("mac={}; stb_lang=en; timezone=Europe/Paris", urlencoding::encode(&mac));
+        let hs_url = format!("{portal}?type=stb&action=handshake&token=&JsHttpRequest=1-xml");
+        let resp = self
+            .http
+            .get(&hs_url)
+            .header("Cookie", &cookie)
+            .header("User-Agent", STALKER_USER_AGENT)
+            .header("X-User-Agent", "Model: MAG250; Link: WiFi")
+            .timeout(Duration::from_secs(18))
+            .send()
+            .await
+            .map_err(|e| format!("Handshake Stalker échoué : {e}"))?;
+        let text = resp.text().await.map_err(|e| e.to_string())?;
+        let json: Value = serde_json::from_str(&text)
+            .map_err(|_| "Réponse handshake Stalker invalide (vérifiez l'URL du portail et la MAC)".to_string())?;
+        let token = json["js"]["token"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or("Jeton Stalker absent dans la réponse handshake")?
+            .to_string();
+
+        // Optional get_profile to activate token on stricter Ministra portals
+        let prof_url = format!("{portal}?type=stb&action=get_profile&JsHttpRequest=1-xml");
+        let _ = self
+            .http
+            .get(&prof_url)
+            .header("Cookie", &cookie)
+            .header("Authorization", format!("Bearer {token}"))
+            .header("User-Agent", STALKER_USER_AGENT)
+            .header("X-User-Agent", "Model: MAG250; Link: WiFi")
+            .timeout(Duration::from_secs(12))
+            .send()
+            .await;
+
+        Ok((portal, cookie, token))
+    }
+
+    async fn load_stalker(&self, account: &IptvAccount) -> Result<Value, String> {
+        let (portal, cookie, token) = self.stalker_handshake(account).await?;
+        let auth = format!("Bearer {token}");
+
+        let genres_url = format!("{portal}?type=itv&action=get_genres&JsHttpRequest=1-xml");
+        let channels_url = format!("{portal}?type=itv&action=get_all_channels&JsHttpRequest=1-xml");
+
+        let (genres_res, ch_res) = tokio::join!(
+            self.http
+                .get(&genres_url)
+                .header("Cookie", &cookie)
+                .header("Authorization", &auth)
+                .header("User-Agent", STALKER_USER_AGENT)
+                .header("X-User-Agent", "Model: MAG250; Link: WiFi")
+                .timeout(Duration::from_secs(15))
+                .send(),
+            self.http
+                .get(&channels_url)
+                .header("Cookie", &cookie)
+                .header("Authorization", &auth)
+                .header("User-Agent", STALKER_USER_AGENT)
+                .header("X-User-Agent", "Model: MAG250; Link: WiFi")
+                .timeout(Duration::from_secs(25))
+                .send()
+        );
+
+        let mut genre_map: HashMap<String, String> = HashMap::new();
+        if let Ok(r) = genres_res {
+            if let Ok(j) = r.json::<Value>().await {
+                if let Some(arr) = j["js"].as_array() {
+                    for g in arr {
+                        let id = g["id"]
+                            .as_str()
+                            .map(|s| s.to_string())
+                            .or_else(|| g["id"].as_i64().map(|n| n.to_string()))
+                            .unwrap_or_default();
+                        let title = g["title"].as_str().unwrap_or("").trim().to_string();
+                        if !id.is_empty() && !title.is_empty() {
+                            genre_map.insert(id, title);
+                        }
+                    }
+                }
+            }
+        }
+
+        let ch_json: Value = match ch_res {
+            Ok(r) => r.json::<Value>().await.unwrap_or(Value::Null),
+            Err(e) => return Err(format!("Erreur chargement chaînes Stalker : {e}")),
+        };
+
+        let channels = parse_stalker_channels(&ch_json, &genre_map, account);
+        Ok(json!({
+            "channels": channels,
+            "movies": [],
+            "series": [],
+            "epgUrl": account.epg_url.trim()
+        }))
+    }
+
+    pub async fn resolve_stalker_link(&self, account: &IptvAccount, cmd: &str) -> Result<String, String> {
+        let trimmed = cmd.trim();
+        if trimmed.is_empty() {
+            return Err("Commande Stalker vide".into());
+        }
+        // Try official create_link on portal to obtain fresh auth token
+        if let Ok((portal, cookie, token)) = self.stalker_handshake(account).await {
+            let link_url = format!(
+                "{portal}?type=itv&action=create_link&cmd={}&series=&forced_storage=undefined&disable_ad=0&download=0&JsHttpRequest=1-xml",
+                urlencoding::encode(trimmed)
+            );
+            if let Ok(resp) = self
+                .http
+                .get(&link_url)
+                .header("Cookie", &cookie)
+                .header("Authorization", format!("Bearer {token}"))
+                .header("User-Agent", STALKER_USER_AGENT)
+                .header("X-User-Agent", "Model: MAG250; Link: WiFi")
+                .timeout(Duration::from_secs(12))
+                .send()
+                .await
+            {
+                if let Ok(j) = resp.json::<Value>().await {
+                    if let Some(raw_cmd) = j["js"]["cmd"].as_str() {
+                        if let Some(url) = extract_stalker_stream_url(raw_cmd) {
+                            return Ok(url);
+                        }
+                    }
+                }
+            }
+        }
+        // Fallback: extract direct URL embedded in `ffmpeg http://...`
+        extract_stalker_stream_url(trimmed)
+            .ok_or_else(|| "Impossible de résoudre le flux Stalker".to_string())
     }
 
     async fn load_m3u(&self, account: &IptvAccount) -> Result<Value, String> {
@@ -123,8 +275,16 @@ impl IptvEngine {
                     }
                     let stream_url = format!("{base}/live/{user}/{pass}/{sid}.m3u8");
                     let fallback_url = format!("{base}/live/{user}/{pass}/{sid}.ts");
+                    let tv_archive = ch["tv_archive"].as_i64().unwrap_or(0) == 1
+                        || ch["tv_archive"].as_str() == Some("1");
+                    let tv_archive_duration = ch["tv_archive_duration"]
+                        .as_i64()
+                        .or_else(|| ch["tv_archive_duration"].as_str().and_then(|s| s.parse().ok()))
+                        .unwrap_or(0);
+                    let radio = is_radio_channel(&name, &group, None);
                     channels.push(json!({
                         "id": sid,
+                        "streamId": sid,
                         "type": "live",
                         "apiName": account.name,
                         "accountId": account.id,
@@ -134,7 +294,10 @@ impl IptvEngine {
                         "posterUrl": ch["stream_icon"].as_str().filter(|s| s.starts_with("http")),
                         "epgId": ch["epg_channel_id"].as_str().unwrap_or(""),
                         "url": stream_url,
-                        "fallbackUrl": fallback_url
+                        "fallbackUrl": fallback_url,
+                        "tvArchive": tv_archive,
+                        "tvArchiveDuration": tv_archive_duration,
+                        "isRadio": radio
                     }));
                 }
             }
@@ -320,7 +483,7 @@ pub fn parse_m3u(text: &str, account: &IptvAccount) -> Value {
     let hidden = hidden_keywords(&account.hidden_keywords);
     let mut epg_url = account.epg_url.clone();
     let mut channels = Vec::new();
-    let mut pending_meta: Option<(String, String, String, String)> = None;
+    let mut pending_meta: Option<(String, String, String, String, bool)> = None;
 
     for raw_line in text.lines() {
         let line = raw_line.trim();
@@ -339,10 +502,12 @@ pub fn parse_m3u(text: &str, account: &IptvAccount) -> Value {
             let mut tvg_id = String::new();
             let mut tvg_logo = String::new();
             let mut group = "Direct".to_string();
+            let mut explicit_radio = false;
             for cap in RE_ATTR.captures_iter(line) {
                 match cap[1].to_lowercase().as_str() {
                     "tvg-id" => tvg_id = cap[2].to_string(),
                     "tvg-logo" => tvg_logo = cap[2].to_string(),
+                    "radio" => explicit_radio = cap[2].eq_ignore_ascii_case("true") || &cap[2] == "1",
                     "group-title" => {
                         if !cap[2].trim().is_empty() {
                             group = cap[2].trim().to_string();
@@ -352,13 +517,14 @@ pub fn parse_m3u(text: &str, account: &IptvAccount) -> Value {
                 }
             }
             let title = line.rsplit(',').next().unwrap_or("").trim().to_string();
-            pending_meta = Some((title, group, tvg_id, tvg_logo));
+            let radio = explicit_radio || is_radio_channel(&title, &group, Some(line));
+            pending_meta = Some((title, group, tvg_id, tvg_logo, radio));
             continue;
         }
         if line.starts_with('#') {
             continue;
         }
-        if let Some((title, group, tvg_id, tvg_logo)) = pending_meta.take() {
+        if let Some((title, group, tvg_id, tvg_logo, radio)) = pending_meta.take() {
             if title.is_empty() || is_hidden(&title, &group, &hidden) {
                 continue;
             }
@@ -372,7 +538,8 @@ pub fn parse_m3u(text: &str, account: &IptvAccount) -> Value {
                 "logo": if tvg_logo.starts_with("http") { Some(tvg_logo.clone()) } else { None },
                 "posterUrl": if tvg_logo.starts_with("http") { Some(tvg_logo) } else { None },
                 "epgId": tvg_id,
-                "url": line
+                "url": line,
+                "isRadio": radio
             }));
         }
     }
@@ -405,7 +572,8 @@ pub fn parse_xmltv_time_ms(raw: &str) -> Option<i64> {
 pub fn parse_xmltv(xml: &str) -> Value {
     let mut map: HashMap<String, Vec<Value>> = HashMap::new();
     let now_ms = Utc::now().timestamp_millis();
-    let window_start = now_ms - 3 * 3600 * 1000;
+    // Keep 48h of past programs for Xtream Catch-up / Replay + 24h upcoming
+    let window_start = now_ms - 48 * 3600 * 1000;
     let window_end = now_ms + 24 * 3600 * 1000;
 
     for cap in RE_PROG.captures_iter(xml) {
@@ -461,6 +629,178 @@ fn decode_xml_entities(s: &str) -> String {
         .replace("&apos;", "'")
 }
 
+const STALKER_USER_AGENT: &str = "Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG200 stbapp ver: 2 rev: 250 Safari/533.3";
+
+pub fn normalize_stalker_portal_url(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    let low = trimmed.to_lowercase();
+    if low.ends_with(".php") {
+        return trimmed.to_string();
+    }
+    if low.ends_with("/c") {
+        return format!("{}/portal.php", trimmed.trim_end_matches("/c").trim_end_matches("/C"));
+    }
+    if low.contains("/stalker_portal") {
+        return format!("{trimmed}/server/load.php");
+    }
+    format!("{trimmed}/portal.php")
+}
+
+pub fn normalize_mac(raw: &str) -> String {
+    let hex: String = raw
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    if hex.len() == 12 {
+        return format!(
+            "{}:{}:{}:{}:{}:{}",
+            &hex[0..2],
+            &hex[2..4],
+            &hex[4..6],
+            &hex[6..8],
+            &hex[8..10],
+            &hex[10..12]
+        );
+    }
+    raw.trim().to_ascii_uppercase()
+}
+
+pub fn extract_stalker_stream_url(cmd: &str) -> Option<String> {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    for token in trimmed.split_whitespace() {
+        let low = token.to_lowercase();
+        if low.starts_with("http://") || low.starts_with("https://") || low.starts_with("rtmp://") || low.starts_with("rtsp://") {
+            return Some(token.to_string());
+        }
+    }
+    if let Some(pos) = trimmed.find("http://").or_else(|| trimmed.find("https://")) {
+        return Some(trimmed[pos..].split_whitespace().next().unwrap_or("").to_string());
+    }
+    None
+}
+
+pub fn parse_stalker_channels(ch_json: &Value, genre_map: &HashMap<String, String>, account: &IptvAccount) -> Vec<Value> {
+    let hidden = hidden_keywords(&account.hidden_keywords);
+    let list = ch_json["js"]["data"]
+        .as_array()
+        .or_else(|| ch_json["js"].as_array())
+        .cloned()
+        .unwrap_or_default();
+    let mut channels = Vec::new();
+    for ch in list.into_iter().take(2500) {
+        let name = ch["name"].as_str().unwrap_or("").trim().to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let gid = ch["tv_genre_id"]
+            .as_str()
+            .map(|s| s.to_string())
+            .or_else(|| ch["tv_genre_id"].as_i64().map(|n| n.to_string()))
+            .unwrap_or_default();
+        let group = genre_map.get(&gid).cloned().unwrap_or_else(|| "Stalker".to_string());
+        if is_hidden(&name, &group, &hidden) {
+            continue;
+        }
+        let sid = ch["id"]
+            .as_str()
+            .map(|s| s.to_string())
+            .or_else(|| ch["id"].as_i64().map(|n| n.to_string()))
+            .unwrap_or_default();
+        let cmd = ch["cmd"].as_str().unwrap_or("").trim().to_string();
+        let direct_url = extract_stalker_stream_url(&cmd).unwrap_or_else(|| format!("stalker://{}/{sid}", account.id));
+        let logo = ch["logo"].as_str().filter(|s| s.starts_with("http"));
+        let radio = is_radio_channel(&name, &group, None);
+        channels.push(json!({
+            "id": if sid.is_empty() { direct_url.clone() } else { sid },
+            "type": "live",
+            "apiName": account.name,
+            "accountId": account.id,
+            "name": name,
+            "group": group,
+            "logo": logo,
+            "posterUrl": logo,
+            "epgId": ch["xmltv_id"].as_str().unwrap_or(""),
+            "url": direct_url,
+            "stalkerCmd": cmd,
+            "isStalker": true,
+            "isRadio": radio
+        }));
+    }
+    channels
+}
+
+/// Builds a standard Xtream Codes Catch-up / Timeshift replay URL for past EPG programs.
+/// Format: `{base}/timeshift/{user}/{pass}/{duration_min}/{YYYY-MM-DD:HH-MM}/{stream_id}.ts`
+pub fn build_xtream_catchup_url(
+    account: &IptvAccount,
+    stream_id: &str,
+    start_ms: i64,
+    duration_min: i64,
+) -> Option<String> {
+    if !account.effective_type().eq_ignore_ascii_case("XTREAM") {
+        return None;
+    }
+    let sid = stream_id.trim();
+    if sid.is_empty() || account.url.trim().is_empty() || account.username.trim().is_empty() {
+        return None;
+    }
+    let dt = DateTime::from_timestamp_millis(start_ms)?;
+    let start_fmt = dt.format("%Y-%m-%d:%H-%M").to_string();
+    let dur = duration_min.clamp(5, 360);
+    let base = account.url.trim().trim_end_matches('/');
+    let user = urlencoding::encode(account.username.trim());
+    let pass = urlencoding::encode(account.password.trim());
+    Some(format!("{base}/timeshift/{user}/{pass}/{dur}/{start_fmt}/{sid}.ts"))
+}
+
+/// Detects whether an IPTV channel is a radio/audio station.
+pub fn is_radio_channel(name: &str, group: &str, extinf_line: Option<&str>) -> bool {
+    if let Some(line) = extinf_line {
+        let low = line.to_lowercase();
+        if low.contains("radio=\"true\"") || low.contains("radio=\"1\"") {
+            return true;
+        }
+    }
+    let g = group.to_lowercase();
+    let n = name.to_lowercase();
+    let group_radio = g.contains("radio")
+        || g.contains("webradio")
+        || g.contains("dab")
+        || g.contains("audio")
+        || g.contains("fm ");
+    if group_radio {
+        return true;
+    }
+    // Check known radio markers as word-ish tokens (avoiding false positives like "Radioactive")
+    let tokens: Vec<&str> = n
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .collect();
+    if tokens.iter().any(|t| matches!(*t, "radio" | "webradio" | "fm" | "dab" | "nrj" | "skyrock" | "rtl2" | "rfm" | "fip" | "nostalgie" | "cherie")) {
+        return true;
+    }
+    let phrases = [
+        "france inter",
+        "france culture",
+        "france musique",
+        "france bleu",
+        "fun radio",
+        "virgin radio",
+        "europe 1",
+        "europe 2",
+        "bbc radio",
+        "kiss fm",
+        "radio france",
+        "radio nova",
+    ];
+    phrases.iter().any(|p| n.contains(p))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -475,15 +815,86 @@ mod tests {
             url: "https://example.com/list.m3u".into(),
             username: String::new(),
             password: String::new(),
+            mac_address: String::new(),
             epg_url: String::new(),
             hidden_keywords: "Allemand, DE".into(),
             enabled: true,
             extra: HashMap::new(),
         };
-        let m3u = "#EXTM3U url-tvg=\"https://ex/epg.xml\"\n#EXTINF:-1 tvg-id=\"arte.fr\" group-title=\"France\",Arte HD\nhttps://ex/arte.m3u8\n#EXTINF:-1 group-title=\"Allemand\",DE 1\nhttps://ex/de.m3u8\n";
+        let m3u = "#EXTM3U url-tvg=\"https://ex/epg.xml\"\n#EXTINF:-1 tvg-id=\"arte.fr\" group-title=\"France\",Arte HD\nhttps://ex/arte.m3u8\n#EXTINF:-1 radio=\"true\" group-title=\"Musique\",France Inter\nhttps://ex/inter.mp3\n#EXTINF:-1 group-title=\"Allemand\",DE 1\nhttps://ex/de.m3u8\n";
         let res = parse_m3u(m3u, &acc);
         assert_eq!(res["epgUrl"], "https://ex/epg.xml");
-        assert_eq!(res["channels"].as_array().unwrap().len(), 1);
+        let chs = res["channels"].as_array().unwrap();
+        assert_eq!(chs.len(), 2);
+        assert_eq!(chs[0]["isRadio"], false);
+        assert_eq!(chs[1]["isRadio"], true);
         assert_eq!(parse_xmltv_time_ms("20261206183000 +0100"), parse_xmltv_time_ms("20261206173000"));
+    }
+
+    #[test]
+    fn stalker_portal_parsing_and_link_extraction() {
+        assert_eq!(normalize_stalker_portal_url("http://box.tv/c/"), "http://box.tv/portal.php");
+        assert_eq!(normalize_stalker_portal_url("http://box.tv/stalker_portal"), "http://box.tv/stalker_portal/server/load.php");
+        assert_eq!(normalize_mac("001a79aabbcc"), "00:1A:79:AA:BB:CC");
+        assert_eq!(
+            extract_stalker_stream_url("ffmpeg http://stream.box.tv/live/123.ts").as_deref(),
+            Some("http://stream.box.tv/live/123.ts")
+        );
+
+        let acc = IptvAccount {
+            id: "st1".into(),
+            name: "MagBox".into(),
+            kind: "STALKER".into(),
+            legacy_type: None,
+            url: "http://box.tv/c/".into(),
+            username: String::new(),
+            password: String::new(),
+            mac_address: "00:1A:79:AA:BB:CC".into(),
+            epg_url: String::new(),
+            hidden_keywords: String::new(),
+            enabled: true,
+            extra: HashMap::new(),
+        };
+        let mut gmap = HashMap::new();
+        gmap.insert("10".into(), "FR Sports".into());
+        let ch_json = json!({
+            "js": {
+                "data": [
+                    { "id": "501", "name": "Canal+ Foot FHD", "tv_genre_id": "10", "cmd": "ffrt http://box.tv/ch/501", "xmltv_id": "cplusfoot.fr" }
+                ]
+            }
+        });
+        let channels = parse_stalker_channels(&ch_json, &gmap, &acc);
+        assert_eq!(channels.len(), 1);
+        assert_eq!(channels[0]["group"], "FR Sports");
+        assert_eq!(channels[0]["url"], "http://box.tv/ch/501");
+        assert_eq!(channels[0]["isStalker"], true);
+    }
+
+    #[test]
+    fn builds_xtream_catchup_url_and_detects_radio() {
+        let acc = IptvAccount {
+            id: "x1".into(),
+            name: "MyXtream".into(),
+            kind: "XTREAM".into(),
+            legacy_type: None,
+            url: "http://iptv.host:8080/".into(),
+            username: "alice".into(),
+            password: "secret".into(),
+            mac_address: String::new(),
+            epg_url: String::new(),
+            hidden_keywords: String::new(),
+            enabled: true,
+            extra: HashMap::new(),
+        };
+        let start_ms = parse_xmltv_time_ms("20260514203000 +0000").unwrap();
+        let url = build_xtream_catchup_url(&acc, "9876", start_ms, 90).unwrap();
+        assert_eq!(url, "http://iptv.host:8080/timeshift/alice/secret/90/2026-05-14:20-30/9876.ts");
+
+        assert!(is_radio_channel("NRJ Hits", "Direct", None));
+        assert!(is_radio_channel("RTL2", "France", None));
+        assert!(is_radio_channel("Jazz Lounge", "Radios FR", None));
+        assert!(!is_radio_channel("Radioactive (2019)", "Cinéma", None));
+        assert!(!is_radio_channel("TF1 4K", "France", None));
     }
 }

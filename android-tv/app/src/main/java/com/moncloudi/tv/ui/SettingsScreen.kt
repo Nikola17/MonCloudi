@@ -24,7 +24,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -32,6 +35,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -51,10 +55,16 @@ import androidx.compose.ui.unit.sp
 import com.moncloudi.tv.BuildConfig
 import com.moncloudi.tv.core.TvAppUpdate
 import com.moncloudi.tv.core.TvStore
+import com.moncloudi.tv.core.TvTrackerAccount
 import com.moncloudi.tv.core.TvUpdates
+import com.moncloudi.tv.player.formatAudioDelayMs
 import com.moncloudi.tv.plugins.TvPluginManager
+import com.moncloudi.tv.providers.TrackerDeviceCode
 import com.moncloudi.tv.providers.TvEnrichment
+import com.moncloudi.tv.providers.TvLanSetupServer
+import com.moncloudi.tv.providers.TvTrackers
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -190,6 +200,23 @@ fun TvSettingsSubScreen(
                             }
                         }
                     }
+                    SettingsSectionCard("Écran de démarrage", "Choisissez l'écran ouvert automatiquement au lancement de MonCloudi TV.") {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(
+                                "home" to "Accueil",
+                                "guide" to "Guide TV",
+                                "sports" to "Sports Trak",
+                                "calendar" to "Calendrier",
+                                "library" to "Bibliothèque",
+                                "downloads" to "Téléch. / DVR",
+                                "search" to "Recherche",
+                            ).forEach { (id, label) ->
+                                TvFilterPill(label, selected = s.startupScreen == id, onClick = {
+                                    TvStore.updateSettings { it.copy(startupScreen = id) }
+                                })
+                            }
+                        }
+                    }
                     SettingsToggleRow(
                         title = "Enregistrer l'historique de recherche",
                         subtitle = "Affiche vos recherches récentes dans l'onglet Recherche",
@@ -239,6 +266,47 @@ fun TvSettingsSubScreen(
                         subtitle = "Compte à rebours de 10 s à la fin d'un épisode",
                         checked = s.autoPlayNextEpisode,
                         onChange = { v -> TvStore.updateSettings { it.copy(autoPlayNextEpisode = v) } },
+                    )
+                    SettingsToggleRow(
+                        title = "Préférence Binge Group",
+                        subtitle = "Sélectionne automatiquement la même source / team sur l'épisode suivant et pré-charge 45 s avant la fin",
+                        checked = s.preferBingeGroup,
+                        onChange = { v -> TvStore.updateSettings { it.copy(preferBingeGroup = v) } },
+                    )
+                    SettingsSectionCard("« Vous regardez toujours ? »", "Met en pause automatiquement après N épisodes enchaînés (0 = désactivé).") {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(0 to "Désactivé", 2 to "2 ép.", 3 to "3 ép.", 4 to "4 ép.", 5 to "5 ép.", 6 to "6 ép.").forEach { (count, lbl) ->
+                                TvFilterPill(lbl, selected = s.stillWatchingEpisodes == count, onClick = {
+                                    TvStore.updateSettings { it.copy(stillWatchingEpisodes = count) }
+                                })
+                            }
+                        }
+                    }
+                    SettingsSectionCard("Tampon réseau (Buffer ExoPlayer)", "Ajuste le pré-chargement mémoire selon votre connexion Wi-Fi ou Ethernet.") {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(
+                                "low" to "Faible (3–10 s)",
+                                "balanced" to "Équilibré (15–50 s)",
+                                "large" to "Large (30–120 s)",
+                            ).forEach { (preset, lbl) ->
+                                TvFilterPill(lbl, selected = s.networkBufferPreset == preset, onClick = {
+                                    TvStore.updateSettings { it.copy(networkBufferPreset = preset) }
+                                })
+                            }
+                        }
+                    }
+                    SettingsSectionCard("Synchro audio (Lip-Sync)", "Décalage actuel : ${formatAudioDelayMs(s.audioDelayMs)} (aussi réglable en direct dans Audio).") {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TvButton("−50 ms", onClick = { TvStore.updateSettings { it.copy(audioDelayMs = (it.audioDelayMs - 50L).coerceIn(-2_000L, 2_000L)) } }, padding = PaddingValues(horizontal = 14.dp, vertical = 8.dp))
+                            TvButton("0 ms", primary = s.audioDelayMs == 0L, onClick = { TvStore.updateSettings { it.copy(audioDelayMs = 0L) } }, padding = PaddingValues(horizontal = 14.dp, vertical = 8.dp))
+                            TvButton("+50 ms", onClick = { TvStore.updateSettings { it.copy(audioDelayMs = (it.audioDelayMs + 50L).coerceIn(-2_000L, 2_000L)) } }, padding = PaddingValues(horizontal = 14.dp, vertical = 8.dp))
+                        }
+                    }
+                    SettingsToggleRow(
+                        title = "Saut auto des chaînes TV HS",
+                        subtitle = "Passe automatiquement à la chaîne suivante si un flux live échoue",
+                        checked = s.autoSkipDeadChannels,
+                        onChange = { v -> TvStore.updateSettings { it.copy(autoSkipDeadChannels = v) } },
                     )
                     SettingsToggleRow(
                         title = "Mode Nuit Audio (voix boostées)",
@@ -437,6 +505,20 @@ fun TvSettingsSubScreen(
                     }
 
                     SettingsSectionCard(
+                        "Canal de mise à jour",
+                        "Choisissez « Bêta » pour recevoir les pré-versions en avant-première.",
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TvFilterPill("Stable (recommandé)", selected = s.updateChannel != "beta", onClick = {
+                                TvStore.updateSettings { it.copy(updateChannel = "stable") }
+                            })
+                            TvFilterPill("Bêta (pré-versions)", selected = s.updateChannel == "beta", onClick = {
+                                TvStore.updateSettings { it.copy(updateChannel = "beta") }
+                            })
+                        }
+                    }
+
+                    SettingsSectionCard(
                         "Mise à jour de MonCloudi TV (actuelle : v${BuildConfig.APP_VERSION})",
                         "Télécharge directement la dernière version officielle Android TV depuis GitHub (vérifiée par SHA-256). Code Downloader permanent : 6457919.",
                     ) {
@@ -445,11 +527,11 @@ fun TvSettingsSubScreen(
                                 if (checking) return@TvButton
                                 checking = true
                                 scope.launch {
-                                    val upd = runCatching { TvUpdates.check() }.getOrNull()
+                                    val upd = runCatching { TvUpdates.check(channel = TvStore.settings.updateChannel) }.getOrNull()
                                     checking = false
                                     foundUpdate = upd
                                     if (upd == null) onToast("MonCloudi TV v${BuildConfig.APP_VERSION} est déjà à jour !")
-                                    else onToast("Version ${upd.version} disponible !")
+                                    else onToast("Version ${upd.version}${if (upd.isPrerelease) " (Bêta)" else ""} disponible !")
                                 }
                             })
                             if (foundUpdate != null && !downloading) {
@@ -468,6 +550,37 @@ fun TvSettingsSubScreen(
                                 color = CsColors.Primary,
                             )
                             Text("Téléchargement : ${(dlProgress * 100).toInt()} %", color = CsColors.TextMuted, fontSize = 12.sp)
+                        }
+                    }
+
+                    var lanUrl by remember { mutableStateOf(TvLanSetupServer.webUrl()) }
+                    var lanCode by remember { mutableStateOf(TvLanSetupServer.syncCode) }
+                    SettingsSectionCard(
+                        "Configuration Téléphone (QR LAN) & Code Sync 6 chiffres",
+                        "Scannez le QR code avec votre smartphone pour configurer cette TV ou transférer vos paramètres chiffrés AES-GCM.",
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            TvButton(if (lanUrl != null) "Arrêter le serveur QR" else "Afficher le QR Code & Code 6 chiffres", primary = lanUrl == null, onClick = {
+                                if (lanUrl != null) {
+                                    TvLanSetupServer.stop()
+                                    lanUrl = null
+                                } else {
+                                    lanUrl = TvLanSetupServer.start()
+                                    lanCode = TvLanSetupServer.syncCode
+                                }
+                            })
+                            if (lanUrl != null) {
+                                TvButton("Nouveau code", onClick = { lanCode = TvLanSetupServer.regenerateCode() })
+                            }
+                        }
+                        if (lanUrl != null) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
+                                TvQrImage(lanUrl!!, Modifier.size(140.dp))
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(lanUrl!!, color = CsColors.Primary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                    Text("Code Sync : $lanCode", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 4.sp)
+                                }
+                            }
                         }
                     }
 
@@ -515,9 +628,125 @@ fun TvSettingsSubScreen(
                 TvSettingsPage.Accounts -> {
                     var pinInput by remember(s.parentalPin) { mutableStateOf(s.parentalPin.orEmpty()) }
                     var tmdbInput by remember(s.tmdbApiKey) { mutableStateOf(s.tmdbApiKey) }
+                    var traktClientId by remember(s.traktAccount?.clientId) { mutableStateOf(s.traktAccount?.clientId.orEmpty()) }
+                    var traktClientSecret by remember(s.traktAccount?.clientSecret) { mutableStateOf(s.traktAccount?.clientSecret.orEmpty()) }
+                    var simklClientId by remember(s.simklAccount?.clientId) { mutableStateOf(s.simklAccount?.clientId.orEmpty()) }
+                    var showTraktPairing by remember { mutableStateOf(false) }
+                    var showSimklPairing by remember { mutableStateOf(false) }
+                    var syncingTracker by remember { mutableStateOf(false) }
 
                     SettingsSectionCard("Profils utilisateurs (${s.profiles.size})", "Chaque membre dispose de son avatar, ses favoris, collections et reprises.") {
                         TvButton("Ouvrir « Qui regarde ? »", primary = true, onClick = onOpenProfiles)
+                    }
+
+                    // Trakt Tracker (Device-Code OAuth + Scrobbling + Sync Now)
+                    val traktAcc = s.traktAccount
+                    SettingsSectionCard(
+                        "Trakt (Scrobbling & Synchronisation)",
+                        if (traktAcc?.connected == true) "Connecté : ${traktAcc.userName ?: "Compte Trakt"} · scrobbling automatique actif"
+                        else "Scrobblez automatiquement vos films et séries sur Trakt via un code appareil TV + QR code.",
+                    ) {
+                        if (traktAcc?.connected == true) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                TvButton(if (syncingTracker) "Synchronisation…" else "Synchroniser maintenant", primary = true, onClick = {
+                                    if (syncingTracker) return@TvButton
+                                    syncingTracker = true
+                                    scope.launch {
+                                        runCatching { TvTrackers.syncTraktNow(traktAcc) }
+                                            .onSuccess { onToast(it) }
+                                            .onFailure { onToast("Trakt : ${it.message}") }
+                                        syncingTracker = false
+                                    }
+                                }) { fg ->
+                                    Icon(Icons.Default.Refresh, null, tint = fg, modifier = Modifier.size(17.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                }
+                                TvButton("Déconnecter", onClick = {
+                                    TvStore.updateSettings { it.copy(traktAccount = null) }
+                                    onToast("Trakt déconnecté")
+                                })
+                            }
+                        } else {
+                            OutlinedTextField(traktClientId, { traktClientId = it }, label = { Text("Trakt Client ID") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(traktClientSecret, { traktClientSecret = it }, label = { Text("Trakt Client Secret") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                            TvButton("Connecter Trakt (QR / Code TV)", primary = true, onClick = {
+                                if (traktClientId.isBlank() || traktClientSecret.isBlank()) {
+                                    onToast("Saisissez votre Client ID et Client Secret Trakt")
+                                } else {
+                                    showTraktPairing = true
+                                }
+                            }) { fg ->
+                                Icon(Icons.Default.QrCode2, null, tint = fg, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                            }
+                        }
+                    }
+
+                    // Simkl Tracker (PIN OAuth + Scrobbling + Sync Now)
+                    val simklAcc = s.simklAccount
+                    SettingsSectionCard(
+                        "Simkl (Films, Séries & Animés)",
+                        if (simklAcc?.connected == true) "Connecté : ${simklAcc.userName ?: "Compte Simkl"} · scrobbling automatique actif"
+                        else "Connectez Simkl par code PIN + QR code pour synchroniser votre suivi.",
+                    ) {
+                        if (simklAcc?.connected == true) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                TvButton(if (syncingTracker) "Synchronisation…" else "Synchroniser maintenant", primary = true, onClick = {
+                                    if (syncingTracker) return@TvButton
+                                    syncingTracker = true
+                                    scope.launch {
+                                        runCatching { TvTrackers.syncSimklNow(simklAcc) }
+                                            .onSuccess { onToast(it) }
+                                            .onFailure { onToast("Simkl : ${it.message}") }
+                                        syncingTracker = false
+                                    }
+                                }) { fg ->
+                                    Icon(Icons.Default.Refresh, null, tint = fg, modifier = Modifier.size(17.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                }
+                                TvButton("Déconnecter", onClick = {
+                                    TvStore.updateSettings { it.copy(simklAccount = null) }
+                                    onToast("Simkl déconnecté")
+                                })
+                            }
+                        } else {
+                            OutlinedTextField(simklClientId, { simklClientId = it }, label = { Text("Simkl Client ID") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            TvButton("Connecter Simkl (QR / Code PIN)", primary = true, onClick = {
+                                if (simklClientId.isBlank()) onToast("Saisissez votre Client ID Simkl")
+                                else showSimklPairing = true
+                            }) { fg ->
+                                Icon(Icons.Default.QrCode2, null, tint = fg, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                            }
+                        }
+                    }
+
+                    if (showTraktPairing) {
+                        TvTrackerDeviceCodeDialog(
+                            providerTitle = "Connexion Trakt",
+                            startAuth = { TvTrackers.startTraktDeviceAuth(traktClientId) },
+                            pollAuth = { code -> TvTrackers.pollTraktDeviceToken(traktClientId, traktClientSecret, code.deviceCode) },
+                            onConnected = { acc ->
+                                TvStore.updateSettings { it.copy(traktAccount = acc) }
+                                showTraktPairing = false
+                                onToast("Trakt connecté (${acc.userName ?: "OK"})")
+                            },
+                            onDismiss = { showTraktPairing = false },
+                        )
+                    }
+
+                    if (showSimklPairing) {
+                        TvTrackerDeviceCodeDialog(
+                            providerTitle = "Connexion Simkl",
+                            startAuth = { TvTrackers.startSimklPinAuth(simklClientId) },
+                            pollAuth = { code -> TvTrackers.pollSimklPinToken(simklClientId, code.userCode) },
+                            onConnected = { acc ->
+                                TvStore.updateSettings { it.copy(simklAccount = acc) }
+                                showSimklPairing = false
+                                onToast("Simkl connecté (${acc.userName ?: "OK"})")
+                            },
+                            onDismiss = { showSimklPairing = false },
+                        )
                     }
                     val stAcc = s.stremioAccount
                     SettingsSectionCard(
@@ -629,4 +858,68 @@ private fun SettingsToggleRow(
             Switch(checked = checked, onCheckedChange = onChange)
         }
     }
+}
+
+@Composable
+private fun TvTrackerDeviceCodeDialog(
+    providerTitle: String,
+    startAuth: suspend () -> TrackerDeviceCode,
+    pollAuth: suspend (TrackerDeviceCode) -> TvTrackerAccount?,
+    onConnected: (TvTrackerAccount) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var codeSession by remember { mutableStateOf<TrackerDeviceCode?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        try {
+            val started = startAuth()
+            codeSession = started
+            val deadline = System.currentTimeMillis() + started.expiresInSec * 1000L
+            while (System.currentTimeMillis() < deadline) {
+                delay(started.intervalSec * 1000L)
+                val acc = pollAuth(started)
+                if (acc != null) {
+                    onConnected(acc)
+                    return@LaunchedEffect
+                }
+            }
+            error = "Code expiré — réessayez."
+        } catch (t: Throwable) {
+            error = t.message ?: "Erreur d'authentification"
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(providerTitle) },
+        text = {
+            Column(
+                Modifier.width(460.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                val sess = codeSession
+                when {
+                    error != null -> Text(error!!, color = CsColors.Error, fontSize = 14.sp)
+                    sess == null -> {
+                        CircularProgressIndicator(Modifier.size(30.dp))
+                        Text("Génération du code d'activation…", color = CsColors.TextMuted, fontSize = 13.sp)
+                    }
+                    else -> {
+                        Text("Scannez ce QR code ou ouvrez ${sess.verificationUrl} et saisissez :", color = CsColors.TextMuted, fontSize = 13.sp)
+                        TvQrImage(sess.verificationUrl, Modifier.size(180.dp))
+                        Box(
+                            Modifier.clip(RoundedCornerShape(10.dp)).background(CsColors.SurfaceHigh)
+                                .padding(horizontal = 24.dp, vertical = 8.dp),
+                        ) {
+                            Text(sess.userCode, fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 6.sp, color = Color.White)
+                        }
+                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Fermer") } },
+    )
 }

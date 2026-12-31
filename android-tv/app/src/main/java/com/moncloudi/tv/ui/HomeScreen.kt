@@ -4,6 +4,7 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,17 +25,22 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SportsSoccer
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -95,6 +101,10 @@ fun TvHomeScreen(
     onOpenDetails: (apiName: String, url: String, title: String, poster: String?) -> Unit,
     onOpenCategory: (apiName: String, page: MainPageData) -> Unit,
     onOpenGuide: () -> Unit,
+    onOpenSports: () -> Unit = {},
+    onOpenCalendar: () -> Unit = {},
+    onOpenMultiLive: () -> Unit = {},
+    onOpenDownloads: () -> Unit = {},
     onOpenAddons: () -> Unit,
     onPlaySession: (PlaySession) -> Unit,
     onToast: (String) -> Unit,
@@ -188,6 +198,10 @@ fun TvHomeScreen(
                                 active = activeTab,
                                 onSelect = { TvHomeState.homeTab = it },
                                 onGuide = if (hasIptv) onOpenGuide else null,
+                                onMultiLive = if (hasIptv) onOpenMultiLive else null,
+                                onSports = onOpenSports,
+                                onCalendar = onOpenCalendar,
+                                onDownloads = onOpenDownloads,
                                 onRefresh = { scope.launch { TvHomeState.load(selected) } },
                                 modifier = Modifier.padding(start = HomeInset, end = 28.dp, top = 20.dp),
                             )
@@ -198,6 +212,10 @@ fun TvHomeScreen(
                             active = activeTab,
                             onSelect = { TvHomeState.homeTab = it },
                             onGuide = if (hasIptv) onOpenGuide else null,
+                            onMultiLive = if (hasIptv) onOpenMultiLive else null,
+                            onSports = onOpenSports,
+                            onCalendar = onOpenCalendar,
+                            onDownloads = onOpenDownloads,
                             onRefresh = { scope.launch { TvHomeState.load(selected) } },
                             modifier = Modifier.padding(start = HomeInset, end = 28.dp, top = 22.dp, bottom = 14.dp),
                         )
@@ -261,61 +279,60 @@ private fun TvHomeTopTabs(
     active: TvHomeTab,
     onSelect: (TvHomeTab) -> Unit,
     onGuide: (() -> Unit)?,
+    onMultiLive: (() -> Unit)?,
+    onSports: () -> Unit,
+    onCalendar: () -> Unit,
+    onDownloads: () -> Unit,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Row(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        tabs.forEach { t ->
-            val selected = t == active
-            TvFocusBox(
-                onClick = { onSelect(t) },
-                shape = RoundedCornerShape(8.dp),
-                containerColor = Color.Transparent,
-                focusedColor = Color.White.copy(alpha = 0.16f),
-                unfocusedBorderColor = Color.Transparent,
-                focusScale = 1.05f,
-            ) { focused ->
-                Column(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text(
-                        text = t.label,
-                        fontSize = 15.sp,
-                        fontWeight = if (selected || focused) FontWeight.Bold else FontWeight.Medium,
-                        color = if (selected || focused) Color.White else Color.White.copy(alpha = 0.72f),
-                    )
-                    if (selected) {
-                        Spacer(Modifier.height(3.dp))
-                        Box(Modifier.width(26.dp).height(2.5.dp).clip(RoundedCornerShape(2.dp)).background(CsColors.Primary))
+        Row(
+            modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            tabs.forEach { t ->
+                val selected = t == active
+                TvFocusBox(
+                    onClick = { onSelect(t) },
+                    shape = RoundedCornerShape(8.dp),
+                    containerColor = Color.Transparent,
+                    focusedColor = Color.White.copy(alpha = 0.16f),
+                    unfocusedBorderColor = Color.Transparent,
+                    focusScale = 1.05f,
+                ) { focused ->
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            text = t.label,
+                            fontSize = 15.sp,
+                            fontWeight = if (selected || focused) FontWeight.Bold else FontWeight.Medium,
+                            color = if (selected || focused) Color.White else Color.White.copy(alpha = 0.72f),
+                        )
+                        if (selected) {
+                            Spacer(Modifier.height(3.dp))
+                            Box(Modifier.width(26.dp).height(2.5.dp).clip(RoundedCornerShape(2.dp)).background(CsColors.Primary))
+                        }
                     }
                 }
             }
-        }
-        if (onGuide != null) {
-            TvFocusBox(
-                onClick = onGuide,
-                shape = RoundedCornerShape(8.dp),
-                containerColor = Color.Black.copy(alpha = 0.45f),
-                focusedColor = CsColors.Primary,
-                unfocusedBorderColor = Color.White.copy(alpha = 0.20f),
-                focusScale = 1.05f,
-            ) {
-                Row(
-                    Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(Icons.Default.LiveTv, null, tint = Color.White, modifier = Modifier.size(16.dp))
-                    Text("Guide TV", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
-                }
+            if (onGuide != null) {
+                TvHomeActionChip("Guide TV", Icons.Default.LiveTv, onGuide)
             }
+            if (onMultiLive != null) {
+                TvHomeActionChip("Multi-Live", Icons.Default.GridView, onMultiLive)
+            }
+            TvHomeActionChip("Sport", Icons.Default.SportsSoccer, onSports)
+            TvHomeActionChip("Calendrier", Icons.Default.CalendarMonth, onCalendar)
+            TvHomeActionChip("Téléch.", Icons.Default.Download, onDownloads)
         }
-        Spacer(Modifier.weight(1f))
         TvFocusBox(
             onClick = onRefresh,
             shape = CircleShape,
@@ -325,6 +342,31 @@ private fun TvHomeTopTabs(
             modifier = Modifier.size(38.dp),
         ) {
             Icon(Icons.Default.Refresh, "Actualiser", tint = Color.White, modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+@Composable
+private fun TvHomeActionChip(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit,
+) {
+    TvFocusBox(
+        onClick = onClick,
+        shape = RoundedCornerShape(8.dp),
+        containerColor = Color.Black.copy(alpha = 0.45f),
+        focusedColor = CsColors.Primary,
+        unfocusedBorderColor = Color.White.copy(alpha = 0.20f),
+        focusScale = 1.05f,
+    ) {
+        Row(
+            Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(icon, null, tint = Color.White, modifier = Modifier.size(15.dp))
+            Text(label, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
         }
     }
 }

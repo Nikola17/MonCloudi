@@ -152,6 +152,14 @@ fun UpdateSettings() {
     SettingsSwitch("Afficher les mises à jour de l'application", "Vérifie au démarrage", s.checkAppUpdates) { v ->
         Store.updateSettings { it.copy(checkAppUpdates = v) }
     }
+    SettingsChoice(
+        "Canal de mise à jour",
+        listOf(
+            "stable" to "Stable (recommandé)",
+            "beta" to "Bêta (inclut les pré-versions)",
+        ),
+        s.updateChannel,
+    ) { v -> Store.updateSettings { it.copy(updateChannel = v) } }
 
     SettingsCategory("Sauvegarde")
     SettingsItem("Sauvegarder les données", "Paramètres, profils, favoris, historique, comptes" +
@@ -443,7 +451,7 @@ fun IptvSettings() {
 
     SettingsCategory("Comptes IPTV")
     Text(
-        "Ajoutez un abonnement Xtream Codes (adresse du serveur, identifiant, mot de passe) ou une playlist M3U. " +
+        "Ajoutez un abonnement Xtream Codes, une playlist M3U ou un portail Stalker / Ministra (adresse MAC). " +
             "Chaque compte apparaît comme un fournisseur avec ses chaînes TV, films et séries, triés par catégorie.",
         color = CsColors.TextMuted, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
     )
@@ -456,7 +464,11 @@ fun IptvSettings() {
             Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
                 Text(account.name, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
                 Text(
-                    (if (account.type == IptvType.XTREAM) "Xtream Codes · ${account.username} · " else "Playlist M3U · ") + account.url +
+                    when (account.type) {
+                        IptvType.XTREAM -> "Xtream Codes · ${account.username} · "
+                        IptvType.M3U -> "Playlist M3U · "
+                        IptvType.STALKER -> "Stalker / Ministra · ${account.macAddress} · "
+                    } + account.url +
                         " · " + listOfNotNull(
                             if (account.showLive) "TV" else null,
                             if (account.showMovies) "Films" else null,
@@ -500,6 +512,7 @@ private fun IptvAccountDialog(account: IptvAccount, onDismiss: () -> Unit, onSav
     var url by remember { mutableStateOf(account.url) }
     var user by remember { mutableStateOf(account.username) }
     var pass by remember { mutableStateOf(account.password) }
+    var mac by remember { mutableStateOf(account.macAddress) }
     var userAgent by remember { mutableStateOf(account.userAgent) }
     var showLive by remember { mutableStateOf(account.showLive) }
     var showMovies by remember { mutableStateOf(account.showMovies) }
@@ -511,18 +524,28 @@ private fun IptvAccountDialog(account: IptvAccount, onDismiss: () -> Unit, onSav
 
     fun current() = account.copy(
         type = type,
-        name = name.trim().ifBlank { if (type == IptvType.XTREAM) "Xtream" else "M3U" },
+        name = name.trim().ifBlank {
+            when (type) {
+                IptvType.XTREAM -> "Xtream"
+                IptvType.M3U -> "M3U"
+                IptvType.STALKER -> "Stalker"
+            }
+        },
         url = url.trim().let { if (it.isNotEmpty() && !it.startsWith("http")) "http://$it" else it },
         username = user.trim(),
         password = pass,
+        macAddress = mac.trim().uppercase(),
         userAgent = userAgent.trim(),
         showLive = showLive,
         showMovies = showMovies,
         showSeries = showSeries,
         hiddenKeywords = hiddenKeywords.trim(),
     )
-    val valid = url.isNotBlank() && (type == IptvType.M3U || (user.isNotBlank() && pass.isNotBlank())) &&
-        (showLive || showMovies || showSeries)
+    val valid = url.isNotBlank() && when (type) {
+        IptvType.M3U -> true
+        IptvType.XTREAM -> user.isNotBlank() && pass.isNotBlank()
+        IptvType.STALKER -> mac.isNotBlank()
+    } && (showLive || showMovies || showSeries)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -532,11 +555,20 @@ private fun IptvAccountDialog(account: IptvAccount, onDismiss: () -> Unit, onSav
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(type == IptvType.XTREAM, { type = IptvType.XTREAM }, { Text("Xtream Codes") })
                     FilterChip(type == IptvType.M3U, { type = IptvType.M3U }, { Text("Playlist M3U") })
+                    FilterChip(type == IptvType.STALKER, { type = IptvType.STALKER }, { Text("Stalker / Ministra") })
                 }
                 OutlinedTextField(name, { name = it }, label = { Text("Nom du compte") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(
                     url, { url = it },
-                    label = { Text(if (type == IptvType.XTREAM) "Adresse du serveur (http://serveur:port)" else "Lien de la playlist M3U") },
+                    label = {
+                        Text(
+                            when (type) {
+                                IptvType.XTREAM -> "Adresse du serveur (http://serveur:port)"
+                                IptvType.M3U -> "Lien de la playlist M3U"
+                                IptvType.STALKER -> "Adresse du portail (http://portail/c/ ou portal.php)"
+                            },
+                        )
+                    },
                     singleLine = true, modifier = Modifier.fillMaxWidth(),
                 )
                 if (type == IptvType.XTREAM) {
@@ -544,6 +576,12 @@ private fun IptvAccountDialog(account: IptvAccount, onDismiss: () -> Unit, onSav
                     OutlinedTextField(
                         pass, { pass = it }, label = { Text("Mot de passe") }, singleLine = true,
                         visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (type == IptvType.STALKER) {
+                    OutlinedTextField(
+                        mac, { mac = it }, label = { Text("Adresse MAC (00:1A:79:XX:XX:XX)") },
+                        singleLine = true, modifier = Modifier.fillMaxWidth(),
                     )
                 }
                 UserAgentChoice(userAgent) { userAgent = it }
@@ -630,7 +668,7 @@ private fun MediaServerAccountsSection() {
     val scope = rememberCoroutineScope()
     var syncing by remember { mutableStateOf(false) }
     var plexDialog by remember { mutableStateOf(false) }
-    var jellyfinDialog by remember { mutableStateOf(false) }
+    var jellyfinDialogKind by remember { mutableStateOf<MediaServerKind?>(null) }
 
     fun save(accounts: List<MediaServerAccount>) {
         Store.updateSettings { it.copy(mediaServerAccounts = accounts) }
@@ -642,9 +680,9 @@ private fun MediaServerAccountsSection() {
         }
     }
 
-    SettingsCategory("Serveurs multimédias (Plex / Jellyfin)")
+    SettingsCategory("Serveurs multimédias (Plex / Jellyfin / Emby)")
     Text(
-        "Connectez vos serveurs Plex ou Jellyfin/Emby : leurs bibliothèques apparaissent comme des fournisseurs " +
+        "Connectez vos serveurs Plex, Jellyfin ou Emby : leurs bibliothèques apparaissent comme des fournisseurs " +
             "(accueil, recherche, fiches, lecture Direct Play avec repli transcodé).",
         color = CsColors.TextMuted, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
     )
@@ -657,8 +695,11 @@ private fun MediaServerAccountsSection() {
             Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
                 Text(account.name, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
                 Text(
-                    (if (account.kind == MediaServerKind.PLEX) "Plex" else "Jellyfin") +
-                        " · ${account.userName} · ${account.serverUrl}",
+                    when (account.kind) {
+                        MediaServerKind.PLEX -> "Plex"
+                        MediaServerKind.JELLYFIN -> "Jellyfin"
+                        MediaServerKind.EMBY -> "Emby"
+                    } + " · ${account.userName} · ${account.serverUrl}",
                     color = CsColors.TextMuted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -671,9 +712,13 @@ private fun MediaServerAccountsSection() {
             Icon(Icons.Default.Add, null)
             Text(" Ajouter Plex")
         }
-        OutlinedButton(onClick = { jellyfinDialog = true }) {
+        OutlinedButton(onClick = { jellyfinDialogKind = MediaServerKind.JELLYFIN }) {
             Icon(Icons.Default.Add, null)
             Text(" Ajouter Jellyfin")
+        }
+        OutlinedButton(onClick = { jellyfinDialogKind = MediaServerKind.EMBY }) {
+            Icon(Icons.Default.Add, null)
+            Text(" Ajouter Emby")
         }
         if (syncing) {
             CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
@@ -690,13 +735,15 @@ private fun MediaServerAccountsSection() {
             },
         )
     }
-    if (jellyfinDialog) {
+    jellyfinDialogKind?.let { kind ->
+        val label = if (kind == MediaServerKind.EMBY) "Emby" else "Jellyfin"
         JellyfinAccountDialog(
-            onDismiss = { jellyfinDialog = false },
+            kind = kind,
+            onDismiss = { jellyfinDialogKind = null },
             onSave = { account ->
                 save(s.mediaServerAccounts + account)
-                jellyfinDialog = false
-                nav.toast("Serveur Jellyfin « ${account.name} » connecté")
+                jellyfinDialogKind = null
+                nav.toast("Serveur $label « ${account.name} » connecté")
             },
         )
     }
@@ -819,13 +866,19 @@ private fun PlexLinkDialog(onDismiss: () -> Unit, onSave: (MediaServerAccount) -
     )
 }
 
-/** Jellyfin/Emby: LAN UDP auto-discovery + passwordless Quick Connect OR username/password login. */
+/** Jellyfin / Emby: LAN UDP auto-discovery + passwordless Quick Connect (Jellyfin) OR username/password login. */
 @Composable
-private fun JellyfinAccountDialog(onDismiss: () -> Unit, onSave: (MediaServerAccount) -> Unit) {
+private fun JellyfinAccountDialog(
+    kind: MediaServerKind = MediaServerKind.JELLYFIN,
+    onDismiss: () -> Unit,
+    onSave: (MediaServerAccount) -> Unit,
+) {
+    val isEmby = kind == MediaServerKind.EMBY
+    val brand = if (isEmby) "Emby" else "Jellyfin"
     val scope = rememberCoroutineScope()
     val clientId = remember { UUID.randomUUID().toString() }
     var url by remember { mutableStateOf("http://") }
-    var mode by remember { mutableStateOf("quickconnect") } // quickconnect | password
+    var mode by remember { mutableStateOf(if (isEmby) "password" else "quickconnect") } // quickconnect | password
     var user by remember { mutableStateOf("") }
     var pass by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -838,7 +891,7 @@ private fun JellyfinAccountDialog(onDismiss: () -> Unit, onSave: (MediaServerAcc
         onSave(
             MediaServerAccount(
                 id = UUID.randomUUID().toString().take(8),
-                kind = MediaServerKind.JELLYFIN,
+                kind = kind,
                 name = listOf(auth.serverName, auth.userName).filter { it.isNotBlank() }.joinToString(" · "),
                 serverUrl = url.trim().trimEnd('/'),
                 accessToken = auth.token,
@@ -851,7 +904,7 @@ private fun JellyfinAccountDialog(onDismiss: () -> Unit, onSave: (MediaServerAcc
 
     LaunchedEffect(Unit) {
         discovering = true
-        discovered = JellyfinClient.discoverLanServers()
+        discovered = JellyfinClient.discoverLanServers(isEmby = isEmby)
         if (url == "http://" && discovered.isNotEmpty()) url = discovered.first().address
         discovering = false
     }
@@ -872,7 +925,7 @@ private fun JellyfinAccountDialog(onDismiss: () -> Unit, onSave: (MediaServerAcc
         busy = true
         error = null
         scope.launch {
-            runCatching { JellyfinClient.authenticate(url, clientId, user, pass) }
+            runCatching { JellyfinClient.authenticate(url, clientId, user, pass, isEmby = isEmby) }
                 .onSuccess { auth -> busy = false; finish(auth) }
                 .onFailure { busy = false; error = it.message ?: "Connexion impossible" }
         }
@@ -890,7 +943,7 @@ private fun JellyfinAccountDialog(onDismiss: () -> Unit, onSave: (MediaServerAcc
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Connecter Jellyfin / Emby") },
+        title = { Text("Connecter $brand") },
         text = {
             Column(Modifier.width(460.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -902,7 +955,7 @@ private fun JellyfinAccountDialog(onDismiss: () -> Unit, onSave: (MediaServerAcc
                     OutlinedButton(enabled = !discovering, onClick = {
                         scope.launch {
                             discovering = true
-                            discovered = JellyfinClient.discoverLanServers()
+                            discovered = JellyfinClient.discoverLanServers(isEmby = isEmby)
                             if (discovered.isNotEmpty()) url = discovered.first().address
                             discovering = false
                         }
@@ -919,9 +972,11 @@ private fun JellyfinAccountDialog(onDismiss: () -> Unit, onSave: (MediaServerAcc
                         }
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(mode == "quickconnect", { mode = "quickconnect"; error = null }, { Text("Quick Connect (code)") })
-                    FilterChip(mode == "password", { mode = "password"; qcSession = null; error = null }, { Text("Identifiant / Mot de passe") })
+                if (!isEmby) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(mode == "quickconnect", { mode = "quickconnect"; error = null }, { Text("Quick Connect (code)") })
+                        FilterChip(mode == "password", { mode = "password"; qcSession = null; error = null }, { Text("Identifiant / Mot de passe") })
+                    }
                 }
                 if (mode == "quickconnect") {
                     val session = qcSession

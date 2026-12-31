@@ -64,17 +64,20 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import javax.swing.SwingUtilities
 
+private enum class MosaicLayout { TWO, FOUR, ONE_PLUS_THREE }
+
 /**
- * Canal+ style Multi-Live mosaic: plays 2 or 4 IPTV live channels simultaneously in lightweight
- * embedded mpv tiles (`--hwdec=auto-safe`). Only the active tile plays audio; clicking any tile
- * switches sound instantly, and the expand button opens that channel in the main fullscreen player.
+ * Canal+ style Multi-Live mosaic: plays 2, 4, or 1+3 (asymmetric primary + 3 side channels)
+ * IPTV live channels simultaneously in lightweight embedded mpv tiles (`--hwdec=auto-safe`).
+ * Only the active tile plays audio; clicking any tile switches sound instantly, and the expand
+ * button opens that channel in the main fullscreen player.
  */
 @Composable
 fun MultiLiveScreen() {
     val nav = LocalNavigator.current
     val scope = rememberCoroutineScope()
     val providers = remember(PluginManager.revision) { PluginManager.providers.filterIsInstance<IptvProvider>() }
-    var tileCount by remember { mutableIntStateOf(4) }
+    var layout by remember { mutableStateOf(MosaicLayout.FOUR) }
     var activeAudioTile by remember { mutableIntStateOf(0) }
     var pickingTile by remember { mutableStateOf<Int?>(null) }
 
@@ -101,8 +104,21 @@ fun MultiLiveScreen() {
     Column(Modifier.fillMaxSize().background(Color.Black)) {
         ScreenHeader("Multi-Live (Mosaïque TV)", onBack = { nav.back() }) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                FilterChip(tileCount == 2, { tileCount = 2; if (activeAudioTile >= 2) activeAudioTile = 0 }, { Text("2 chaînes") })
-                FilterChip(tileCount == 4, { tileCount = 4 }, { Text("4 chaînes") })
+                FilterChip(
+                    layout == MosaicLayout.TWO,
+                    { layout = MosaicLayout.TWO; if (activeAudioTile >= 2) activeAudioTile = 0 },
+                    { Text("2 chaînes") },
+                )
+                FilterChip(
+                    layout == MosaicLayout.ONE_PLUS_THREE,
+                    { layout = MosaicLayout.ONE_PLUS_THREE; activeAudioTile = 0 },
+                    { Text("1 + 3") },
+                )
+                FilterChip(
+                    layout == MosaicLayout.FOUR,
+                    { layout = MosaicLayout.FOUR },
+                    { Text("4 chaînes") },
+                )
             }
         }
 
@@ -115,33 +131,66 @@ fun MultiLiveScreen() {
             return@Column
         }
 
-        val rows = if (tileCount == 2) listOf(listOf(0, 1)) else listOf(listOf(0, 1), listOf(2, 3))
-        Column(Modifier.weight(1f).fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            rows.forEach { rowIndices ->
-                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    rowIndices.forEach { idx ->
-                        val item = slots[idx]
-                        val audioOn = idx == activeAudioTile
-                        MultiLiveTile(
-                            slotIndex = idx,
-                            modifier = Modifier.weight(1f).fillMaxHeight(),
-                            provider = item?.provider,
-                            channel = item?.channel,
-                            audioActive = audioOn,
-                            onActivateAudio = { activeAudioTile = idx },
-                            onChangeChannel = { pickingTile = idx },
-                            onClear = { slots[idx] = null },
-                            onExpandFullscreen = {
-                                val chosen = item ?: return@MultiLiveTile
-                                scope.launch {
-                                    val resp = runCatching { withContext(Dispatchers.IO) { chosen.provider.load(chosen.channel.url) } }.getOrNull()
-                                    if (resp != null) {
-                                        nav.back()
-                                        PlayQueue.play(chosen.provider, resp, autoPlay = true)
-                                    }
-                                }
-                            },
-                        )
+        @Composable
+        fun tileAt(idx: Int, mod: Modifier, canPromoteToMain: Boolean = false) {
+            val item = slots[idx]
+            val audioOn = idx == activeAudioTile
+            MultiLiveTile(
+                slotIndex = idx,
+                modifier = mod,
+                provider = item?.provider,
+                channel = item?.channel,
+                audioActive = audioOn,
+                onActivateAudio = { activeAudioTile = idx },
+                onPromoteMain = if (canPromoteToMain && item != null) {
+                    {
+                        val oldMain = slots[0]
+                        slots[0] = item
+                        slots[idx] = oldMain
+                        activeAudioTile = 0
+                    }
+                } else null,
+                onChangeChannel = { pickingTile = idx },
+                onClear = { slots[idx] = null },
+                onExpandFullscreen = {
+                    val chosen = item ?: return@MultiLiveTile
+                    scope.launch {
+                        val resp = runCatching { withContext(Dispatchers.IO) { chosen.provider.load(chosen.channel.url) } }.getOrNull()
+                        if (resp != null) {
+                            nav.back()
+                            PlayQueue.play(chosen.provider, resp, autoPlay = true)
+                        }
+                    }
+                },
+            )
+        }
+
+        when (layout) {
+            MosaicLayout.ONE_PLUS_THREE -> {
+                Row(
+                    Modifier.weight(1f).fillMaxWidth().padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    tileAt(0, Modifier.weight(2.2f).fillMaxHeight())
+                    Column(
+                        Modifier.weight(1f).fillMaxHeight(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        tileAt(1, Modifier.weight(1f).fillMaxWidth(), canPromoteToMain = true)
+                        tileAt(2, Modifier.weight(1f).fillMaxWidth(), canPromoteToMain = true)
+                        tileAt(3, Modifier.weight(1f).fillMaxWidth(), canPromoteToMain = true)
+                    }
+                }
+            }
+            MosaicLayout.TWO, MosaicLayout.FOUR -> {
+                val rows = if (layout == MosaicLayout.TWO) listOf(listOf(0, 1)) else listOf(listOf(0, 1), listOf(2, 3))
+                Column(Modifier.weight(1f).fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    rows.forEach { rowIndices ->
+                        Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            rowIndices.forEach { idx ->
+                                tileAt(idx, Modifier.weight(1f).fillMaxHeight())
+                            }
+                        }
                     }
                 }
             }
@@ -198,6 +247,7 @@ private fun MultiLiveTile(
     channel: IptvProvider.GuideChannel?,
     audioActive: Boolean,
     onActivateAudio: () -> Unit,
+    onPromoteMain: (() -> Unit)? = null,
     onChangeChannel: () -> Unit,
     onClear: () -> Unit,
     onExpandFullscreen: () -> Unit,
@@ -332,6 +382,9 @@ private fun MultiLiveTile(
                 modifier = Modifier.weight(1f),
             )
             if (status != null) Text(status!!, color = CsColors.TextMuted, fontSize = 11.sp)
+            if (onPromoteMain != null) {
+                TextButton(onClick = onPromoteMain) { Text("Principal", fontSize = 11.sp) }
+            }
             TextButton(onClick = onChangeChannel) { Text(if (channel == null) "Choisir" else "Changer", fontSize = 11.sp) }
             if (channel != null) {
                 IconButton(onClick = onExpandFullscreen, modifier = Modifier.size(28.dp)) {

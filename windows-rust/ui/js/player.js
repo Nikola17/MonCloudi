@@ -24,6 +24,31 @@
     return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
 
+  function formatCinemaFinish(currentSec, durationSec, speed, isMovie) {
+    if (!durationSec || durationSec <= 0) return '';
+    var offsetSec = isMovie ? 300 : 120; // -5 min movies, -2 min series
+    var effDur = Math.max(0, durationSec - offsetSec);
+    var remSec = Math.max(0, (effDur - (currentSec || 0)) / (speed || 1.0));
+    var endDate = new Date(Date.now() + remSec * 1000);
+    var hh = String(endDate.getHours()).padStart(2, '0');
+    var mm = String(endDate.getMinutes()).padStart(2, '0');
+    return 'Fini à ' + hh + 'h' + mm;
+  }
+
+  function formatAudioDelayMs(sec) {
+    var ms = Math.round((sec || 0) * 1000);
+    if (ms === 0) return '0 ms';
+    return (ms > 0 ? '+' : '−') + Math.abs(ms) + ' ms';
+  }
+
+  function formatRecElapsed(startedAtMs) {
+    if (!startedAtMs) return '';
+    var sec = Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000));
+    var m = Math.floor(sec / 60);
+    var r = sec % 60;
+    return String(m).padStart(2, '0') + ':' + String(r).padStart(2, '0');
+  }
+
   var Player = {
     active: false,
     session: null,
@@ -35,7 +60,7 @@
     fullscreen: false,
     pip: false,
     barsVisible: true,
-    panel: null, // null | 'sources' | 'audio' | 'subtitles' | 'episodes' | 'settings'
+    panel: null, // null | 'sources' | 'audio' | 'subtitles' | 'episodes' | 'settings' | 'epg'
     volume: 100,
     muted: false,
     currentSec: 0,
@@ -47,9 +72,20 @@
     subtitleTracks: [],
     activeAudioId: null,
     activeSubId: null,
+    lastActiveSubId: null,
     subVisible: true,
     subDelay: 0.0,
     subScale: 1.0,
+    audioDelay: 0.0,
+    recording: false,
+    recordingPath: null,
+    recordingStartedAt: null,
+    epgSearch: '',
+    epgFilter: 'all',
+    currentChannel: null,
+    lastChannel: null,
+    consecutiveAutoEpisodes: 0,
+    stillWatchingPrompt: false,
     loadingOnlineSubs: false,
     chapters: [],
     skipSegments: [],
@@ -61,10 +97,12 @@
     lastActivityAt: 0,
     lastSavedSec: 0,
     autoHideInterval: null,
+    recTimerInterval: null,
     clickTimer: null,
     resizeObserver: null,
     _eventsBound: false,
     _eofHandled: false,
+    _scrobbleSentStart: false,
 
     bindTauriEventsOnce: function () {
       if (this._eventsBound) return;
@@ -90,6 +128,8 @@
           st.nightMode !== self.nightMode ||
           st.subDelay !== self.subDelay ||
           st.subScale !== self.subScale ||
+          st.audioDelay !== self.audioDelay ||
+          !!st.recording !== self.recording ||
           st.loadingOnlineSubs !== self.loadingOnlineSubs;
 
         self.currentSec = st.positionSec || 0;
@@ -105,12 +145,22 @@
         self.subtitleTracks = st.subtitleTracks || [];
         self.activeAudioId = st.activeAudioId != null ? st.activeAudioId : null;
         self.activeSubId = st.activeSubId != null ? st.activeSubId : null;
+        if (self.activeSubId != null) self.lastActiveSubId = self.activeSubId;
         self.subVisible = st.subVisible !== false;
         self.subDelay = st.subDelay || 0.0;
         self.subScale = st.subScale || 1.0;
+        self.audioDelay = st.audioDelay != null ? st.audioDelay : self.audioDelay;
+        self.recording = !!st.recording;
+        self.recordingPath = st.recordingPath || null;
+        self.recordingStartedAt = st.recordingStartedAt || null;
         self.chapters = st.chapters || [];
         self.stats = st.stats || {};
         self.loadingOnlineSubs = !!st.loadingOnlineSubs;
+
+        if (!self._scrobbleSentStart && self.durationSec > 30 && !self.paused) {
+          self._scrobbleSentStart = true;
+          self.sendScrobble('start');
+        }
 
         self.onTimeTick();
 
@@ -171,10 +221,25 @@
       var Api = root.MonCloudiApi;
       var Store = Api.Store;
       this.bindTauriEventsOnce();
+
+      // Preserve last channel when zapping between live TV channels
+      if (session && session.isLive && session.channel) {
+        if (this.currentChannel && this.currentChannel.url !== session.channel.url) {
+          this.lastChannel = this.currentChannel;
+        }
+        this.currentChannel = session.channel;
+      }
+
+      // Preserve consecutive auto-play counter only when transitioning via auto-next
+      var keepAutoCount = !!(session && session._isAutoNext);
+      var prevAutoCount = keepAutoCount ? this.consecutiveAutoEpisodes : 0;
+
       this.close(true);
 
       this.active = true;
       this.session = session;
+      this.consecutiveAutoEpisodes = prevAutoCount;
+      this.stillWatchingPrompt = false;
       this.sourceIndex = session.initialSourceIndex || 0;
       this.speed = Store.settings.playbackSpeed || 1.0;
       this.paused = false;
@@ -189,9 +254,14 @@
       this.subtitleTracks = [];
       this.activeAudioId = null;
       this.activeSubId = null;
+      this.lastActiveSubId = null;
       this.subVisible = true;
       this.subDelay = Store.settings.subtitleDelay || 0.0;
       this.subScale = 1.0;
+      this.audioDelay = Store.settings.audioDelaySec || 0.0;
+      this.recording = false;
+      this.recordingPath = null;
+      this.recordingStartedAt = null;
       this.nightMode = !!Store.settings.nightAudioMode;
       this.aspectMode = 'auto';
       this.chapters = [];
@@ -201,7 +271,12 @@
       this.externalSubCues = [];
       this.lastSavedSec = 0;
       this._eofHandled = false;
+      this._scrobbleSentStart = false;
       this.lastActivityAt = Date.now();
+
+      if (session && session.onSourceUsed && session.sources && session.sources[this.sourceIndex]) {
+        session.onSourceUsed(session.sources[this.sourceIndex]);
+      }
 
       document.getElementById('app').classList.add('hidden');
       var overlay = document.getElementById('player-overlay');
@@ -291,7 +366,9 @@
 
     syncMpvBounds: function () {
       if (!this.active || this.mode !== 'mpv' || !this.embedded) return;
-      var modalOpen = !document.getElementById('modal-root').classList.contains('hidden');
+      var modalEl = document.getElementById('modal-root');
+      var cmdEl = document.getElementById('cmd-palette-root');
+      var modalOpen = (modalEl && !modalEl.classList.contains('hidden')) || (cmdEl && !cmdEl.classList.contains('hidden'));
       var b = this.getVideoSlotPhysicalBounds();
       root.MonCloudiApi.invoke('mpv_set_bounds', {
         x: b.x, y: b.y, w: b.w, h: b.h, visible: !modalOpen
@@ -382,6 +459,9 @@
       if (!src || !src.url) return;
       var resume = this.session.isLive ? 0 : this.currentSec;
       this.sourceIndex = idx;
+      if (this.session && this.session.onSourceUsed) {
+        this.session.onSourceUsed(src);
+      }
       this.panel = null;
       this.buffering = true;
       this._eofHandled = false;
@@ -494,11 +574,67 @@
 
     handleVideoEnded: function () {
       var Store = root.MonCloudiApi.Store;
+      this.sendScrobble('stop');
       if (this.session && this.session.onNextEpisode && Store.settings.autoPlayNextEpisode && this.durationSec >= 30) {
-        this.session.onNextEpisode();
+        var limit = Number(Store.settings.stillWatchingEpisodes || 0);
+        this.consecutiveAutoEpisodes = (this.consecutiveAutoEpisodes || 0) + 1;
+        if (limit > 0 && this.consecutiveAutoEpisodes >= limit) {
+          this.showStillWatchingPrompt();
+          return;
+        }
+        this.session.onNextEpisode(true);
       } else {
         this.close();
       }
+    },
+
+    showStillWatchingPrompt: function () {
+      var self = this;
+      this.stillWatchingPrompt = true;
+      this.paused = true;
+      if (this.mode === 'mpv') {
+        root.MonCloudiApi.invoke('mpv_command', { args: ['set_property', 'pause', true] }).catch(function () {});
+      }
+      if (root.MonCloudiApp) {
+        root.MonCloudiApp.openModal(
+          '<h2>Vous regardez toujours ?</h2>' +
+          '<p class="muted" style="margin-bottom:18px;">Vous avez enchaîné ' + this.consecutiveAutoEpisodes + ' épisodes d’affilée. Souhaitez-vous lancer l’épisode suivant ?</p>' +
+          '<div class="row-gap" style="justify-content:flex-end;">' +
+            '<button class="btn-tonal" id="sw-stop">Arrêter la lecture</button>' +
+            '<button class="btn-primary" id="sw-continue">▶ Continuer la lecture</button>' +
+          '</div>',
+          function (m) {
+            m.querySelector('#sw-stop').onclick = function () {
+              self.stillWatchingPrompt = false;
+              root.MonCloudiApp.closeModal();
+              self.close();
+            };
+            m.querySelector('#sw-continue').onclick = function () {
+              self.stillWatchingPrompt = false;
+              self.consecutiveAutoEpisodes = 0;
+              root.MonCloudiApp.closeModal();
+              if (self.session && self.session.onNextEpisode) self.session.onNextEpisode(true);
+            };
+          }
+        );
+      }
+    },
+
+    sendScrobble: function (action) {
+      var Api = root.MonCloudiApi;
+      var s = Api.Store.settings;
+      if (!this.session || this.session.isLive || !this.session.imdbId) return;
+      if ((!s.traktAccount || !s.traktAccount.accessToken) && (!s.simklAccount || !s.simklAccount.accessToken)) return;
+      var pct = this.durationSec > 0 ? Math.min(100, Math.max(0, (this.currentSec / this.durationSec) * 100)) : 0;
+      Api.invoke('tracker_scrobble', {
+        action: action,
+        mediaType: (this.session.item && this.session.item.type) || 'movie',
+        imdbId: this.session.imdbId,
+        title: this.session.title || '',
+        season: this.session.season || null,
+        episode: this.session.episode || null,
+        progressPct: pct
+      }).catch(function () {});
     },
 
     tryFallback: function () {
@@ -523,11 +659,12 @@
       if (this.mode === 'mpv') {
         root.MonCloudiApi.invoke('mpv_command', { args: ['cycle', 'pause'] }).catch(function () {});
         this.paused = !this.paused;
+        this.sendScrobble(this.paused ? 'pause' : 'start');
         this.renderBottomBar();
         return;
       }
       var v = document.getElementById('html5-player');
-      if (v.paused) v.play(); else v.pause();
+      if (v.paused) { v.play(); this.sendScrobble('start'); } else { v.pause(); this.sendScrobble('pause'); }
     },
 
     seekTo: function (targetSec) {
@@ -590,7 +727,91 @@
         if (v) v.playbackRate = sp;
       }
       root.MonCloudiApi.Store.updateSettings({ playbackSpeed: sp });
+      this.updateProgressDom();
       this.renderSidePanel();
+    },
+
+    setAudioDelay: function (delaySec) {
+      var clamped = Math.max(-5.0, Math.min(5.0, Math.round(delaySec * 1000) / 1000));
+      this.audioDelay = clamped;
+      root.MonCloudiApi.Store.settings.audioDelaySec = clamped;
+      if (this.mode === 'mpv') {
+        root.MonCloudiApi.invoke('mpv_set_audio_delay', { delaySec: clamped }).catch(function () {});
+      }
+      this.renderSidePanel();
+    },
+
+    quickToggleSubtitles: function () {
+      if (!this.active || (this.session && this.session.isLive)) return;
+      var currentlyOn = this.subVisible && this.activeSubId != null;
+      if (currentlyOn) {
+        this.lastActiveSubId = this.activeSubId;
+        this.selectSubtitle(null);
+        if (root.MonCloudiApp) root.MonCloudiApp.toast('Sous-titres désactivés');
+      } else {
+        var target = this.lastActiveSubId;
+        if (target == null || !this.subtitleTracks.some(function (t) { return t.id === target; })) {
+          var fr = this.subtitleTracks.find(function (t) { return /fr|fre|fra/i.test(String(t.lang || t.label || '')); });
+          target = fr ? fr.id : (this.subtitleTracks[0] ? this.subtitleTracks[0].id : null);
+        }
+        if (target != null) {
+          this.selectSubtitle(target);
+          if (root.MonCloudiApp) root.MonCloudiApp.toast('Sous-titres activés');
+        } else {
+          if (root.MonCloudiApp) root.MonCloudiApp.toast('Aucune piste de sous-titres disponible');
+        }
+      }
+    },
+
+    toggleRecord: async function () {
+      if (!this.active || this.mode !== 'mpv') {
+        if (root.MonCloudiApp) root.MonCloudiApp.toast('Enregistrement DVR disponible avec le lecteur mpv intégré.');
+        return;
+      }
+      try {
+        var res = await root.MonCloudiApi.invoke('mpv_toggle_record', {
+          label: (this.session && this.session.title) || 'MonCloudi_Live'
+        });
+        this.recording = !!(res && res.recording);
+        this.recordingPath = (res && res.path) || null;
+        this.recordingStartedAt = (res && res.startedAt) || (this.recording ? Date.now() : null);
+        this.syncRecTimer();
+        this.renderTopBar();
+        this.renderBottomBar();
+        if (root.MonCloudiApp) {
+          root.MonCloudiApp.toast(
+            this.recording
+              ? ('● Enregistrement DVR démarré')
+              : ('Enregistrement sauvegardé : ' + (this.recordingPath || 'OK'))
+          );
+        }
+      } catch (e) {
+        if (root.MonCloudiApp) root.MonCloudiApp.toast('DVR : ' + e);
+      }
+    },
+
+    syncRecTimer: function () {
+      if (this.recTimerInterval) { clearInterval(this.recTimerInterval); this.recTimerInterval = null; }
+      if (!this.recording) return;
+      var self = this;
+      this.recTimerInterval = setInterval(function () {
+        if (!self.active || !self.recording) {
+          clearInterval(self.recTimerInterval);
+          self.recTimerInterval = null;
+          return;
+        }
+        var el = document.getElementById('emb-rec-elapsed');
+        if (el) el.textContent = formatRecElapsed(self.recordingStartedAt);
+      }, 1000);
+    },
+
+    switchToLastChannel: function () {
+      if (!this.lastChannel || !root.MonCloudiApp) {
+        if (root.MonCloudiApp) root.MonCloudiApp.toast('Aucune chaîne précédente');
+        return;
+      }
+      var target = this.lastChannel;
+      root.MonCloudiApp.openItem(target, true);
     },
 
     selectAudio: function (trackId) {
@@ -603,6 +824,7 @@
     },
 
     selectSubtitle: function (trackId) {
+      if (trackId != null) this.lastActiveSubId = trackId;
       this.activeSubId = trackId;
       this.subVisible = trackId != null;
       if (this.mode === 'mpv') {
@@ -848,6 +1070,10 @@
       if (thumb) thumb.style.left = pct + '%';
       if (curEl) curEl.textContent = formatTime(displaySec);
       if (durEl) durEl.textContent = formatTime(this.durationSec);
+      var finEl = document.getElementById('osd-finish-time');
+      if (finEl && this.session && !this.session.isLive) {
+        finEl.textContent = formatCinemaFinish(displaySec, this.durationSec, this.speed, !!this.session.isMovie);
+      }
     },
 
     renderAll: function () {
@@ -904,17 +1130,31 @@
         ? ('ST · ' + (activeSub.lang || 'ON').toUpperCase().slice(0, 3))
         : (this.subtitleTracks.length ? ('ST (' + this.subtitleTracks.length + ')') : 'Sous-titres');
       var hasEpisodes = !this.session.isLive && Array.isArray(this.session.episodes) && this.session.episodes.length > 1;
+      var directorText = (!this.session.isLive && this.session.isMovie && this.session.director) ? String(this.session.director).trim() : '';
+      var recLabel = this.recording ? ('● REC <span id="emb-rec-elapsed">' + formatRecElapsed(this.recordingStartedAt) + '</span>') : '● REC';
 
       bar.innerHTML =
         '<button class="emb-icon-btn" data-pa="close" title="Fermer la vidéo (Échap)">←</button>' +
         '<div class="emb-title-col">' +
           '<div class="emb-title">' + esc(this.session.title) + (this.session.subtitle ? (' · ' + esc(this.session.subtitle)) : '') + '</div>' +
-          (!this.pip && curSrc ? '<div class="emb-sub">' + esc(curSrc.label || curSrc.name) + (this.buffering ? ' · Chargement…' : '') + '</div>' : '') +
+          (!this.pip
+            ? '<div class="emb-sub">' +
+                (directorText ? '<span class="emb-director">Réalisé par : ' + esc(directorText) + '</span>' : '') +
+                (directorText && curSrc ? ' · ' : '') +
+                (curSrc ? esc(curSrc.label || curSrc.name) : '') +
+                (this.buffering ? ' · Chargement…' : '') +
+              '</div>'
+            : '') +
         '</div>' +
         (!this.pip
-          ? (sources.length > 1 ? '<button class="emb-pill' + (this.panel === 'sources' ? ' active' : '') + '" data-pa="panel:sources">☰ Sources (' + sources.length + ')</button>' : '') +
+          ? (this.session.isLive
+              ? (this.lastChannel ? '<button class="emb-pill" data-pa="last-channel" title="Chaîne précédente (L)">↩ ' + esc(this.lastChannel.name) + '</button>' : '') +
+                '<button class="emb-pill' + (this.panel === 'epg' ? ' active' : '') + '" data-pa="panel:epg" title="Guide EPG transparent (G)">📺 Guide</button>'
+              : '') +
+            (this.mode === 'mpv' ? '<button class="emb-pill emb-rec-btn' + (this.recording ? ' recording' : '') + '" data-pa="record" title="Enregistrement DVR en direct">' + recLabel + '</button>' : '') +
+            (sources.length > 1 ? '<button class="emb-pill' + (this.panel === 'sources' ? ' active' : '') + '" data-pa="panel:sources">☰ Sources (' + sources.length + ')</button>' : '') +
             '<button class="emb-pill' + (this.panel === 'audio' ? ' active' : '') + '" data-pa="panel:audio">🔊 ' + esc(audioLabel) + '</button>' +
-            (!this.session.isLive ? '<button class="emb-pill' + (this.panel === 'subtitles' ? ' active' : (activeSub ? ' hi' : '')) + '" data-pa="panel:subtitles">💬 ' + esc(subLabel) + '</button>' : '') +
+            (!this.session.isLive ? '<button id="emb-sub-pill" class="emb-pill' + (this.panel === 'subtitles' ? ' active' : (activeSub ? ' hi' : '')) + '" data-pa="panel:subtitles" title="Clic : panneau · Appui long / clic droit / S : ON/OFF rapide">💬 ' + esc(subLabel) + '</button>' : '') +
             (hasEpisodes ? '<button class="emb-pill' + (this.panel === 'episodes' ? ' active' : '') + '" data-pa="panel:episodes">▤ Épisodes</button>' : '') +
             '<button class="emb-icon-btn' + (this.panel === 'settings' ? ' active' : '') + '" data-pa="panel:settings" title="Lecture & Image (Vitesse, Zoom, Mode nuit, Shaders, Stats)">⚙</button>'
           : '') +
@@ -922,6 +1162,32 @@
         (!this.pip ? '<button class="emb-icon-btn" data-pa="fullscreen" title="' + (this.fullscreen ? 'Quitter le plein écran (F)' : 'Plein écran (F)') + '">' + (this.fullscreen ? '⤡' : '⛶') + '</button>' : '');
 
       this.bindActionButtons(bar);
+      this.syncRecTimer();
+
+      // Long-press (420ms) or right-click on Subtitles pill quickly toggles Subtitles ON/OFF
+      var subPill = bar.querySelector('#emb-sub-pill');
+      if (subPill) {
+        var lpTimer = null;
+        var lpFired = false;
+        subPill.addEventListener('mousedown', function (ev) {
+          if (ev.button !== 0) return;
+          lpFired = false;
+          lpTimer = setTimeout(function () {
+            lpFired = true;
+            Player.quickToggleSubtitles();
+          }, 420);
+        });
+        var cancelLp = function () { if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; } };
+        subPill.addEventListener('mouseup', cancelLp);
+        subPill.addEventListener('mouseleave', cancelLp);
+        subPill.addEventListener('click', function (ev) {
+          if (lpFired) { ev.preventDefault(); ev.stopImmediatePropagation(); lpFired = false; }
+        }, true);
+        subPill.addEventListener('contextmenu', function (ev) {
+          ev.preventDefault();
+          Player.quickToggleSubtitles();
+        });
+      }
     },
 
     renderBottomBar: function () {
@@ -932,6 +1198,8 @@
       var pct = this.durationSec > 0 ? Math.max(0, Math.min(100, (displaySec / this.durationSec) * 100)) : 0;
       var isLive = !!this.session.isLive;
       var hasNext = !!this.session.onNextEpisode;
+
+      var finishStr = !isLive ? formatCinemaFinish(displaySec, this.durationSec, this.speed, !!this.session.isMovie) : '';
 
       bar.innerHTML =
         (!isLive
@@ -944,8 +1212,11 @@
                 '</div>' +
               '</div>' +
               '<span id="osd-time-dur" class="emb-time emb-time-r">' + formatTime(this.durationSec) + '</span>' +
-            '</div>'
-          : '<div class="emb-live-row"><span class="emb-live-dot"></span><strong>EN DIRECT</strong><span class="muted" style="margin-left:10px;">' + esc(this.session.subtitle || '') + '</span></div>') +
+            '</div>' +
+            '<div class="emb-timeline-sub-row"><span id="osd-finish-time" class="emb-finish-time">' + esc(finishStr) + '</span></div>'
+          : '<div class="emb-live-row"><span class="emb-live-dot"></span><strong>EN DIRECT</strong>' +
+              (this.recording ? '<span class="emb-rec-pill-inline">● REC</span>' : '') +
+              '<span class="muted" style="margin-left:10px;">' + esc(this.session.subtitle || '') + '</span></div>') +
         '<div class="emb-ctrl-row">' +
           '<button class="emb-icon-btn emb-play-btn" data-pa="toggle" title="Lecture / Pause (Espace)">' + (this.paused ? '▶' : '⏸') + '</button>' +
           (!isLive
@@ -1011,8 +1282,10 @@
         audio: 'Pistes audio',
         sources: 'Sources (VF / VOSTFR)',
         episodes: 'Épisodes',
-        settings: 'Lecture & Image'
+        settings: 'Lecture & Image',
+        epg: 'Guide TV en direct'
       };
+      el.classList.toggle('emb-epg-panel', this.panel === 'epg');
       var body = '';
 
       if (this.panel === 'subtitles') {
@@ -1055,7 +1328,16 @@
           '</div>';
       } else if (this.panel === 'audio') {
         var sources = (this.session && this.session.sources) || [];
-        body = '<div class="emb-panel-scroll">' +
+        var audioDelayLbl = formatAudioDelayMs(this.audioDelay);
+        body =
+          '<div class="emb-panel-sec-lbl">Synchronisation audio (Lip-Sync)</div>' +
+          '<div class="emb-chip-row">' +
+            '<button class="emb-chip" data-pa="audio-delay-d:-0.05">−50 ms</button>' +
+            '<button class="emb-chip' + (Math.abs(this.audioDelay) > 0.001 ? ' active' : '') + '" data-pa="audio-delay:0">' + esc(audioDelayLbl) + '</button>' +
+            '<button class="emb-chip" data-pa="audio-delay-d:0.05">+50 ms</button>' +
+          '</div>' +
+          '<hr class="emb-hr"/>' +
+          '<div class="emb-panel-scroll">' +
           (!this.audioTracks.length
             ? '<p class="muted" style="font-size:13px;padding:8px 4px;">Chargement des pistes audio…</p>'
             : this.audioTracks.map(function (t) {
@@ -1070,6 +1352,52 @@
             ? '<div class="emb-hint-box">Ce flux ne contient qu’une piste audio. Ouvrez « Sources » en haut pour basculer entre VF et VOSTFR.</div>'
             : '') +
         '</div>';
+      } else if (this.panel === 'epg') {
+        var gs = (root.MonCloudiApp && root.MonCloudiApp.guideState) || { channels: [], epg: {} };
+        var allCh = gs.channels || [];
+        var epgMap = gs.epg || {};
+        var q = String(this.epgSearch || '').trim().toLowerCase();
+        var filt = this.epgFilter || 'all';
+        var nowMs = Date.now();
+        var fmtHm = function (ms) { var d = new Date(ms); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
+        var visCh = allCh.filter(function (c) {
+          if (filt === 'fav' && !Store.isChannelFavorite(c.url)) return false;
+          if (filt === 'radio' && !c.isRadio) return false;
+          if (filt === 'all' && c.isRadio) return false;
+          if (!q) return true;
+          if ((c.name || '').toLowerCase().indexOf(q) >= 0 || (c.group || '').toLowerCase().indexOf(q) >= 0) return true;
+          var progs = (c.epgId && epgMap[c.epgId.toLowerCase()]) || [];
+          return progs.some(function (p) { return (p.title || '').toLowerCase().indexOf(q) >= 0; });
+        }).slice(0, 80);
+
+        body =
+          '<input id="emb-epg-search" class="tv-input" style="width:100%;padding:7px 10px;font-size:13px;margin-bottom:8px;" placeholder="Rechercher chaîne ou programme…" value="' + esc(this.epgSearch) + '"/>' +
+          '<div class="emb-chip-row">' +
+            '<button class="emb-chip' + (filt === 'all' ? ' active' : '') + '" data-pa="epg-filter:all">TV</button>' +
+            '<button class="emb-chip' + (filt === 'fav' ? ' active' : '') + '" data-pa="epg-filter:fav">★ Favoris</button>' +
+            '<button class="emb-chip' + (filt === 'radio' ? ' active' : '') + '" data-pa="epg-filter:radio">📻 Radio</button>' +
+            (this.lastChannel ? '<button class="emb-chip" data-pa="last-channel" title="Touche L">↩ Précédente</button>' : '') +
+          '</div>' +
+          '<div class="emb-panel-scroll">' +
+          (!visCh.length
+            ? '<p class="muted" style="font-size:12.5px;padding:12px 4px;">' + (allCh.length ? 'Aucune chaîne correspondante.' : 'Chargement des chaînes IPTV…') + '</p>'
+            : visCh.map(function (ch) {
+                var isCur = Player.currentChannel && Player.currentChannel.url === ch.url;
+                var progs = (ch.epgId && epgMap[ch.epgId.toLowerCase()]) || [];
+                var curP = progs.find(function (p) { return p.start <= nowMs && p.stop > nowMs; });
+                var nextP = progs.find(function (p) { return p.start >= nowMs; });
+                var pct = curP && curP.stop > curP.start ? Math.min(100, Math.max(0, Math.round(((nowMs - curP.start) / (curP.stop - curP.start)) * 100))) : 0;
+                return '<button class="emb-choice' + (isCur ? ' active' : '') + '" data-epg-zap="' + esc(ch.url) + '">' +
+                  '<div style="flex:1;min-width:0;">' +
+                    '<div class="emb-choice-t">' + esc(ch.name) + (ch.tvArchive ? ' <span class="tag-pill tag-ok" style="font-size:9px;padding:1px 5px;">REPLAY</span>' : '') + '</div>' +
+                    '<div class="emb-choice-s">' + (curP ? (fmtHm(curP.start) + ' · ' + esc(curP.title)) : esc(ch.group || 'Direct')) + '</div>' +
+                    (curP ? '<div class="tonight-prog-track" style="margin-top:4px;"><div class="tonight-prog-fill" style="width:' + pct + '%;"></div></div>' : '') +
+                    (nextP ? '<div class="emb-choice-s" style="opacity:0.7;">Ensuite ' + fmtHm(nextP.start) + ' : ' + esc(nextP.title) + '</div>' : '') +
+                  '</div>' +
+                  '<span>' + (isCur ? '▶' : '') + '</span>' +
+                '</button>';
+              }).join('')) +
+          '</div>';
       } else if (this.panel === 'sources') {
         var srcs = (this.session && this.session.sources) || [];
         body = '<div class="emb-panel-scroll">' +
@@ -1141,6 +1469,28 @@
       this.bindActionButtons(el);
       var pvs = el.querySelector('#panel-vol-slider');
       if (pvs) pvs.oninput = function () { Player.setVolume(parseInt(this.value, 10)); };
+      var epgIn = el.querySelector('#emb-epg-search');
+      if (epgIn) {
+        epgIn.oninput = function () {
+          Player.epgSearch = this.value;
+          Player.renderSidePanel();
+          var again = document.getElementById('emb-epg-search');
+          if (again) { again.focus(); again.selectionStart = again.selectionEnd = again.value.length; }
+        };
+      }
+      el.querySelectorAll('[data-epg-zap]').forEach(function (btn) {
+        btn.onclick = function () {
+          var targetUrl = this.getAttribute('data-epg-zap');
+          var gs = root.MonCloudiApp && root.MonCloudiApp.guideState;
+          var ch = gs && (gs.channels || []).find(function (c) { return c.url === targetUrl; });
+          if (ch && root.MonCloudiApp) root.MonCloudiApp.openItem(ch, true);
+        };
+      });
+      if (this.panel === 'epg' && root.MonCloudiApp && !(root.MonCloudiApp.guideState && root.MonCloudiApp.guideState.channels && root.MonCloudiApp.guideState.channels.length)) {
+        root.MonCloudiApp.ensureGuideDataLoaded().then(function () {
+          if (Player.active && Player.panel === 'epg') Player.renderSidePanel();
+        });
+      }
       if (this.panel === 'settings' && Store.settings.statsForNerds) {
         this.updateStatsDom();
       }
@@ -1188,6 +1538,11 @@
       else if (cmd === 'sub-delay-d') this.setSubDelay(this.subDelay + (parseFloat(arg) || 0));
       else if (cmd === 'sub-scale') this.setSubScale(parseFloat(arg) || 1);
       else if (cmd === 'sub-scale-d') this.setSubScale(this.subScale + (parseFloat(arg) || 0));
+      else if (cmd === 'audio-delay') this.setAudioDelay(parseFloat(arg) || 0);
+      else if (cmd === 'audio-delay-d') this.setAudioDelay(this.audioDelay + (parseFloat(arg) || 0));
+      else if (cmd === 'record') this.toggleRecord();
+      else if (cmd === 'last-channel') this.switchToLastChannel();
+      else if (cmd === 'epg-filter') { this.epgFilter = arg || 'all'; this.renderSidePanel(); }
       else if (cmd === 'local-sub') this.loadLocalSubtitle();
       else if (cmd === 'online-subs') this.fetchOnlineSubtitles();
       else if (cmd === 'pick-source') this.switchSourceLive(parseInt(arg, 10) || 0);
@@ -1210,8 +1565,10 @@
 
     close: function (silent) {
       if (this.autoHideInterval) { clearInterval(this.autoHideInterval); this.autoHideInterval = null; }
+      if (this.recTimerInterval) { clearInterval(this.recTimerInterval); this.recTimerInterval = null; }
       if (this.clickTimer) { clearTimeout(this.clickTimer); this.clickTimer = null; }
       if (this.active && this.session && !this.session.isLive && this.session.item && this.currentSec > 3) {
+        this.sendScrobble('stop');
         root.MonCloudiApi.Store.recordProgress(this.session.item, this.session.episodeData, this.session.subtitle, this.currentSec, this.durationSec, 0);
       }
       root.MonCloudiApi.Store.saveLibrary(true);
@@ -1222,6 +1579,10 @@
       this.pip = false;
       this.barsVisible = true;
       this.panel = null;
+      this.recording = false;
+      this.recordingPath = null;
+      this.recordingStartedAt = null;
+      this.stillWatchingPrompt = false;
       this.active = false;
       this.session = null;
 

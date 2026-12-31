@@ -360,8 +360,10 @@ object TvJellyfinClient {
             DatagramSocket().use { sock ->
                 sock.broadcast = true
                 sock.soTimeout = 400
-                val payload = "Who is JellyfinServer?".toByteArray()
-                sock.send(DatagramPacket(payload, payload.size, InetAddress.getByName("255.255.255.255"), 7359))
+                listOf("Who is JellyfinServer?", "who is EmbyServer?").forEach { probe ->
+                    val payload = probe.toByteArray()
+                    runCatching { sock.send(DatagramPacket(payload, payload.size, InetAddress.getByName("255.255.255.255"), 7359)) }
+                }
                 val end = System.currentTimeMillis() + timeoutMs
                 val buf = ByteArray(2048)
                 while (System.currentTimeMillis() < end) {
@@ -415,7 +417,13 @@ object TvJellyfinClient {
     suspend fun authenticate(serverUrl: String, clientId: String, user: String, pass: String): Auth = withContext(Dispatchers.IO) {
         val srv = serverUrl.trim().trimEnd('/')
         val body = tvMapper.writeValueAsString(mapOf("Username" to user, "Pw" to pass)).toRequestBody("application/json".toMediaType())
-        val r = app.post("$srv/Users/AuthenticateByName", requestBody = body, headers = mapOf("Authorization" to hdr(clientId)), timeout = 15)
+        val authHdr = hdr(clientId)
+        val r = app.post(
+            "$srv/Users/AuthenticateByName",
+            requestBody = body,
+            headers = mapOf("Authorization" to authHdr, "X-Emby-Authorization" to authHdr),
+            timeout = 15,
+        )
         if (r.code == 401) error("Identifiant ou mot de passe incorrect")
         if (r.code !in 200..299) error("HTTP ${r.code}")
         val root = tvMapper.readTree(r.text)
@@ -428,19 +436,24 @@ object TvJellyfinClient {
     }
 }
 
-/** Native Jellyfin/Emby provider for Android TV. */
+/** Native Jellyfin / Emby provider for Android TV. */
 class TvJellyfinProvider(val account: MediaServerAccount) : MainAPI() {
-    override var name = "Jellyfin · ${account.name}"
+    private val isEmby = account.kind == com.moncloudi.tv.core.MediaServerKind.EMBY
+    private val brand = if (isEmby) "Emby" else "Jellyfin"
+    override var name = "$brand · ${account.name}"
     override var mainUrl = account.serverUrl.trimEnd('/')
     override var lang = "fr"
     override val hasMainPage = true
     override val supportedTypes = setOf(TvType.Movie, TvType.TvSeries)
 
-    private val scheme = "jellyfin://${account.id}"
+    private val scheme = if (isEmby) "emby://${account.id}" else "jellyfin://${account.id}"
     private val server = account.serverUrl.trimEnd('/')
     private val uid = account.userId
+    private val authHeaderValue = "MediaBrowser Client=\"MonCloudi TV\", Device=\"Android TV\", DeviceId=\"${account.clientId}\", Version=\"5.0.0\", Token=\"${account.accessToken}\""
     private val headers = mapOf(
-        "Authorization" to "MediaBrowser Client=\"MonCloudi TV\", Device=\"Android TV\", DeviceId=\"${account.clientId}\", Version=\"4.6.0\", Token=\"${account.accessToken}\"",
+        "Authorization" to authHeaderValue,
+        "X-Emby-Authorization" to authHeaderValue,
+        "X-Emby-Token" to account.accessToken,
     )
 
     private fun img(id: String, type: String = "Primary") = "$server/Items/$id/Images/$type?api_key=${account.accessToken}"
@@ -586,8 +599,8 @@ class TvJellyfinProvider(val account: MediaServerAccount) : MainAPI() {
         val itemId = data.removePrefix("jf|")
         val sources = runCatching { apiGet("Users/$uid/Items/$itemId").get("MediaSources").arr() }.getOrDefault(emptyList())
         if (sources.isEmpty()) {
-            callback(newExtractorLink(name, "Jellyfin · Direct Play", "$server/Videos/$itemId/stream?static=true&MediaSourceId=$itemId&api_key=${account.accessToken}", ExtractorLinkType.VIDEO) { quality = 1080 })
-            callback(newExtractorLink(name, "Jellyfin · HLS", "$server/Videos/$itemId/master.m3u8?MediaSourceId=$itemId&VideoCodec=h264&AudioCodec=aac&api_key=${account.accessToken}", ExtractorLinkType.M3U8) { quality = 1080 })
+            callback(newExtractorLink(name, "$brand · Direct Play", "$server/Videos/$itemId/stream?static=true&MediaSourceId=$itemId&api_key=${account.accessToken}", ExtractorLinkType.VIDEO) { quality = 1080 })
+            callback(newExtractorLink(name, "$brand · HLS", "$server/Videos/$itemId/master.m3u8?MediaSourceId=$itemId&VideoCodec=h264&AudioCodec=aac&api_key=${account.accessToken}", ExtractorLinkType.M3U8) { quality = 1080 })
             return true
         }
         for (src in sources) {
@@ -605,8 +618,8 @@ class TvJellyfinProvider(val account: MediaServerAccount) : MainAPI() {
                 val sz = src.path("Size").asLong(0L)
                 if (sz > 0L) add(String.format(Locale.US, "%.1f Go", sz / (1024.0 * 1024.0 * 1024.0)))
             }
-            callback(newExtractorLink(name, "Jellyfin · Direct Play · ${tags.joinToString(" · ")}", "$server/Videos/$itemId/stream?static=true&MediaSourceId=$msId&api_key=${account.accessToken}", ExtractorLinkType.VIDEO) { quality = q })
-            callback(newExtractorLink(name, "Jellyfin · HLS · 1080p", "$server/Videos/$itemId/master.m3u8?MediaSourceId=$msId&VideoCodec=h264&AudioCodec=aac&api_key=${account.accessToken}", ExtractorLinkType.M3U8) { quality = minOf(q, 1080) })
+            callback(newExtractorLink(name, "$brand · Direct Play · ${tags.joinToString(" · ")}", "$server/Videos/$itemId/stream?static=true&MediaSourceId=$msId&api_key=${account.accessToken}", ExtractorLinkType.VIDEO) { quality = q })
+            callback(newExtractorLink(name, "$brand · HLS · 1080p", "$server/Videos/$itemId/master.m3u8?MediaSourceId=$msId&VideoCodec=h264&AudioCodec=aac&api_key=${account.accessToken}", ExtractorLinkType.M3U8) { quality = minOf(q, 1080) })
             streams.filter { it.str("Type") == "Subtitle" }.forEach { st ->
                 val idx = st.int("Index") ?: return@forEach
                 val codec = (st.str("Codec") ?: "srt").lowercase()

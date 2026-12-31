@@ -93,6 +93,9 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
     private var m3uEpisodes: Map<String, List<M3uEpisode>> = emptyMap()
     /** Guide address given in the M3U header (url-tvg / x-tvg-url). */
     private var m3uGuideUrl: String? = null
+    /** Active Stalker / Ministra bearer token + resolved portal.php endpoint. */
+    @Volatile private var stalkerToken: String? = null
+    @Volatile private var stalkerEndpoint: String? = null
 
     private val backgroundScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
     val guide = EpgStore(account.id.ifBlank { Integer.toHexString(account.url.hashCode()) })
@@ -142,6 +145,7 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
                 val items = when (account.type) {
                     IptvType.XTREAM -> loadXtream()
                     IptvType.M3U -> loadM3u()
+                    IptvType.STALKER -> loadStalker()
                 }.filter { wantedKind(it) && !matchesHiddenKeywords(it) }
                 rawCategories = items.map { it.kind to it.category }.distinct()
                 rawCatalog = items
@@ -311,6 +315,93 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
         return items
     }
 
+    // ----- Stalker / Ministra Portal -----
+
+    private fun stalkerHeaders(token: String? = stalkerToken): Map<String, String> = buildMap {
+        val mac = account.macAddress.trim().uppercase()
+        put("Cookie", "mac=${enc(mac)}; stb_lang=en; timezone=Europe/Paris")
+        put("X-User-Agent", "Model: MAG250; Link: WiFi")
+        put("User-Agent", account.userAgent.trim().ifBlank { "Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG200 stbapp ver: 2 rev: 250 Safari/533.3" })
+        if (!token.isNullOrBlank()) put("Authorization", "Bearer $token")
+    }
+
+    private suspend fun stalkerHandshake(): Pair<String, String> {
+        val mac = account.macAddress.trim()
+        require(mac.isNotBlank()) { "Adresse MAC manquante pour le portail Stalker." }
+        val candidates = stalkerCandidateEndpoints(account.url)
+        var lastError: Throwable? = null
+        for (ep in candidates) {
+            try {
+                val res = app.get("$ep?type=stb&action=handshake&token=&JsHttpRequest=1-xml", headers = stalkerHeaders(null), timeout = 25)
+                if (res.code !in 200..299) {
+                    runCatching { res.body.close() }
+                    continue
+                }
+                val token = parseStalkerHandshake(mapper.readTree(res.text))
+                if (!token.isNullOrBlank()) {
+                    stalkerEndpoint = ep
+                    stalkerToken = token
+                    // Many Ministra portals require get_profile right after handshake to activate the session.
+                    runCatching {
+                        app.get("$ep?type=stb&action=get_profile&hd=1&ver=ImageDescription&JsHttpRequest=1-xml", headers = stalkerHeaders(token), timeout = 15)
+                            .body.close()
+                    }
+                    return ep to token
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                lastError = t
+            }
+        }
+        error(lastError?.message ?: "Impossible d'effectuer le handshake Stalker (vérifiez l'URL du portail et l'adresse MAC).")
+    }
+
+    private suspend fun loadStalker(): List<IptvItem> {
+        val (ep, token) = stalkerHandshake()
+        val headers = stalkerHeaders(token)
+        val genres = runCatching {
+            val res = app.get("$ep?type=itv&action=get_genres&JsHttpRequest=1-xml", headers = headers, timeout = 30)
+            parseStalkerGenres(mapper.readTree(res.text))
+        }.getOrDefault(emptyMap())
+        val chRes = app.get("$ep?type=itv&action=get_all_channels&JsHttpRequest=1-xml", headers = headers, timeout = 120)
+        if (chRes.code !in 200..299) {
+            runCatching { chRes.body.close() }
+            error("HTTP ${chRes.code} lors de la lecture des chaînes Stalker")
+        }
+        val items = parseStalkerChannels(mapper.readTree(chRes.text), genres)
+        if (items.isEmpty()) error("Aucune chaîne trouvée sur le portail Stalker.")
+        return items
+    }
+
+    private suspend fun resolveStalkerLink(cmd: String): String? {
+        val (ep, token) = if (stalkerEndpoint != null && stalkerToken != null) {
+            stalkerEndpoint!! to stalkerToken!!
+        } else {
+            stalkerHandshake()
+        }
+        val created = runCatching {
+            val res = app.get(
+                "$ep?type=itv&action=create_link&cmd=${enc(cmd)}&series=&forced_storage=undefined&disable_ad=0&JsHttpRequest=1-xml",
+                headers = stalkerHeaders(token),
+                timeout = 20,
+            )
+            if (res.code in 200..299) parseStalkerStreamUrl(mapper.readTree(res.text)) else null
+        }.getOrNull()
+        if (!created.isNullOrBlank()) return created
+        // Retry once with a fresh handshake (Stalker tokens expire quickly on some portals).
+        val (ep2, tok2) = runCatching { stalkerHandshake() }.getOrNull() ?: return cleanStalkerCmd(cmd)
+        val retried = runCatching {
+            val res = app.get(
+                "$ep2?type=itv&action=create_link&cmd=${enc(cmd)}&JsHttpRequest=1-xml",
+                headers = stalkerHeaders(tok2),
+                timeout = 20,
+            )
+            if (res.code in 200..299) parseStalkerStreamUrl(mapper.readTree(res.text)) else null
+        }.getOrNull()
+        return retried ?: cleanStalkerCmd(cmd)
+    }
+
     // ----- MainAPI -----
 
     private fun IptvItem.toSearchResponse(): SearchResponse {
@@ -385,16 +476,24 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
     // ----- Guide TV -----
 
     /** A channel of the guide, with what is needed to open it. */
-    class GuideChannel(val name: String, val logo: String?, val category: String, val epgId: String?, val url: String)
+    class GuideChannel(
+        val name: String,
+        val logo: String?,
+        val category: String,
+        val epgId: String?,
+        val url: String,
+        val archiveDays: Int = 0,
+    )
 
     val guideUrl: String?
         get() = when (account.type) {
             IptvType.XTREAM -> "$server/xmltv.php?$auth"
             IptvType.M3U -> m3uGuideUrl
+            IptvType.STALKER -> null
         }
 
     suspend fun channels(): List<GuideChannel> = catalogOrLoad().filter { it.kind == IptvItem.Kind.LIVE }.map {
-        GuideChannel(it.name, it.poster, it.category, it.epgId, it.toSearchResponse().url)
+        GuideChannel(it.name, it.poster, it.category, it.epgId, it.toSearchResponse().url, it.archiveDays)
     }
 
     /** Downloads the XMLTV guide of the account's channels (cached for 12 hours). */
@@ -541,13 +640,20 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
         val user = pathUser
         val pass = pathPass
         val links: List<Pair<String, String>> = when (kind) {
-            "live" -> if (account.type == IptvType.XTREAM) {
-                liveFormats().map { format ->
+            "live" -> when (account.type) {
+                IptvType.XTREAM -> liveFormats().map { format ->
                     (if (format == "m3u8") "HLS" else "MPEG-TS") to "$server/live/$user/$pass/$value.$format"
                 }
-            } else {
-                val item = catalogOrLoad().firstOrNull { it.kind == IptvItem.Kind.LIVE && it.id == value }
-                listOfNotNull(item?.extra?.let { "Direct" to it })
+                IptvType.STALKER -> {
+                    val item = catalogOrLoad().firstOrNull { it.kind == IptvItem.Kind.LIVE && it.id == value }
+                    val cmd = item?.extra?.takeIf { it.isNotBlank() }
+                    val resolved = cmd?.let { resolveStalkerLink(it) }
+                    listOfNotNull(resolved?.let { "Stalker" to it })
+                }
+                IptvType.M3U -> {
+                    val item = catalogOrLoad().firstOrNull { it.kind == IptvItem.Kind.LIVE && it.id == value }
+                    listOfNotNull(item?.extra?.let { "Direct" to it })
+                }
             }
             "movie" -> listOf("Film" to "$server/movie/$user/$pass/$value")
             "series" -> listOf("Épisode" to "$server/series/$user/$pass/$value")
@@ -645,7 +751,7 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
     suspend fun neighbours(channelUrl: String): List<GuideChannel> {
         val item = liveItem(channelUrl) ?: return emptyList()
         return catalogOrLoad().filter { it.kind == IptvItem.Kind.LIVE && it.category == item.category }
-            .map { GuideChannel(it.name, it.poster, it.category, it.epgId, it.toSearchResponse().url) }
+            .map { GuideChannel(it.name, it.poster, it.category, it.epgId, it.toSearchResponse().url, it.archiveDays) }
     }
 
     companion object {
@@ -653,6 +759,63 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
         fun dec(value: String): String = URLDecoder.decode(value, Charsets.UTF_8)
         /** Encoding for a path segment (a space is %20, not +). */
         fun pathEnc(value: String): String = enc(value).replace("+", "%20")
+
+        /** Candidate `portal.php` / `server/load.php` URLs derived from a Stalker/Ministra portal address. */
+        internal fun stalkerCandidateEndpoints(rawUrl: String): List<String> {
+            val trimmed = rawUrl.trim().trimEnd('/')
+            if (trimmed.isEmpty()) return emptyList()
+            if (trimmed.endsWith(".php", ignoreCase = true)) return listOf(trimmed)
+            val withoutC = if (trimmed.endsWith("/c", ignoreCase = true)) trimmed.dropLast(2) else trimmed
+            return listOf(
+                "$withoutC/portal.php",
+                "$withoutC/server/load.php",
+                "$trimmed/portal.php",
+            ).distinct()
+        }
+
+        internal fun parseStalkerHandshake(root: JsonNode): String? =
+            root.path("js").str("token")?.ifBlank { null }
+
+        internal fun parseStalkerGenres(root: JsonNode): Map<String, String> =
+            root.path("js").items().mapNotNull { g ->
+                val id = g.str("id") ?: return@mapNotNull null
+                val title = g.str("title")?.ifBlank { null } ?: return@mapNotNull null
+                id to title
+            }.toMap()
+
+        internal fun parseStalkerChannels(root: JsonNode, genres: Map<String, String>): List<IptvItem> {
+            val js = root.path("js")
+            val data = if (js.has("data")) js.path("data") else js
+            return data.items().mapNotNull { ch ->
+                val id = ch.str("id") ?: return@mapNotNull null
+                val name = ch.str("name")?.ifBlank { null } ?: return@mapNotNull null
+                val genreId = ch.str("tv_genre_id").orEmpty()
+                val category = genres[genreId] ?: "Chaînes TV"
+                val cmd = ch.str("cmd") ?: ch.path("cmds").items().firstOrNull()?.str("url") ?: return@mapNotNull null
+                val logo = ch.str("logo")?.takeIf { it.startsWith("http", ignoreCase = true) }
+                val archive = if (ch.str("enable_tv_archive") == "1") ch.str("tv_archive_duration")?.toIntOrNull()?.div(24)?.coerceAtLeast(1) ?: 0 else 0
+                IptvItem(
+                    kind = IptvItem.Kind.LIVE,
+                    id = id,
+                    name = name,
+                    category = category,
+                    poster = logo,
+                    extra = cmd,
+                    epgId = ch.str("xmltv_id")?.ifBlank { null },
+                    archiveDays = archive,
+                )
+            }
+        }
+
+        /** Extracts a playable HTTP URL from a Stalker `create_link` JSON response (stripping `ffmpeg `/`ffrt `). */
+        internal fun parseStalkerStreamUrl(root: JsonNode): String? =
+            cleanStalkerCmd(root.path("js").str("cmd"))
+
+        internal fun cleanStalkerCmd(cmd: String?): String? {
+            val raw = cmd?.trim()?.ifBlank { null } ?: return null
+            val stripped = raw.replace(Regex("^(?i)(ffmpeg|ffrt\\d*|auto)\\s+"), "").trim()
+            return stripped.takeIf { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) || it.startsWith("rtsp://", ignoreCase = true) }
+        }
 
         /** "TF1 HD", "FR| TF1 FHD", "|FR| TF1 ᵁᴴᴰ", "TF1 (backup)" → "tf1": to recognize a channel across accounts. */
         fun channelKey(name: String): String = name.lowercase()

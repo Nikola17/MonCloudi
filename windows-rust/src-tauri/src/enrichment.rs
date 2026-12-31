@@ -208,6 +208,17 @@ impl EnrichmentEngine {
                                                 obj.insert("description".into(), Value::String(ov.to_string()));
                                             }
                                         }
+                                        if let Some(crew) = det["credits"]["crew"].as_array() {
+                                            let directors: Vec<Value> = crew
+                                                .iter()
+                                                .filter(|c| c["job"].as_str() == Some("Director"))
+                                                .filter_map(|c| c["name"].as_str().filter(|s| !s.is_empty()).map(|s| Value::String(s.to_string())))
+                                                .take(3)
+                                                .collect();
+                                            if !directors.is_empty() {
+                                                obj.insert("director".into(), Value::Array(directors));
+                                            }
+                                        }
                                         if let Some(cast) = det["credits"]["cast"].as_array() {
                                             let mapped_cast: Vec<Value> = cast
                                                 .iter()
@@ -256,11 +267,13 @@ impl EnrichmentEngine {
             }
         }
 
-        // 2. If cast or genres missing, fetch Cinemeta meta zero-config
+        // 2. If cast, genres, or director missing, fetch Cinemeta meta zero-config
         let has_cast = meta["castProfiles"].as_array().map(|a| !a.is_empty()).unwrap_or(false)
             || meta["cast"].as_array().map(|a| !a.is_empty()).unwrap_or(false);
         let has_genres = meta["genres"].as_array().map(|a| !a.is_empty()).unwrap_or(false);
-        if !has_cast || !has_genres {
+        let has_director = meta["director"].as_array().map(|a| !a.is_empty()).unwrap_or(false)
+            || meta["director"].as_str().map(|s| !s.trim().is_empty()).unwrap_or(false);
+        if !has_cast || !has_genres || (!has_director && cin_type == "movie") {
             let cm_id = meta["imdb_id"]
                 .as_str()
                 .or_else(|| meta["id"].as_str())
@@ -299,6 +312,14 @@ impl EnrichmentEngine {
                                 if !has_genres {
                                     if let Some(g) = cm.get("genres").filter(|v| v.as_array().map(|a| !a.is_empty()).unwrap_or(false)) {
                                         obj.insert("genres".into(), g.clone());
+                                    }
+                                }
+                                if !has_director {
+                                    if let Some(d) = cm.get("director").filter(|v| {
+                                        v.as_array().map(|a| !a.is_empty()).unwrap_or(false)
+                                            || v.as_str().map(|s| !s.trim().is_empty()).unwrap_or(false)
+                                    }) {
+                                        obj.insert("director".into(), d.clone());
                                     }
                                 }
                                 if obj.get("description").and_then(|v| v.as_str()).unwrap_or("").is_empty() {

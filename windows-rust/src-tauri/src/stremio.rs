@@ -607,6 +607,10 @@ impl StremioEngine {
                         continue;
                     }
                     let filename = st["behaviorHints"]["filename"].as_str().unwrap_or("");
+                    let binge_group = st["behaviorHints"]["bingeGroup"]
+                        .as_str()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty());
                     let full_hint = format!("{label} {filename}");
                     let quality = parse_quality(&full_hint);
                     let badges = parse_stream_badges(&full_hint);
@@ -623,6 +627,7 @@ impl StremioEngine {
                         "label": label,
                         "url": direct_url,
                         "infoHash": info_hash,
+                        "bingeGroup": binge_group,
                         "isTorrentOnly": is_torrent_only,
                         "quality": quality,
                         "badges": badges,
@@ -958,6 +963,31 @@ pub fn sort_streams_smart(streams: &mut [Value], prefs: &Value, preferred_qualit
     });
 }
 
+/// Picks the best playable stream index, prioritizing a matching Stremio `bingeGroup`
+/// when `prefer_binge_group` is enabled for seamless multi-episode playback.
+pub fn select_stream_with_binge_group(
+    streams: &[Value],
+    preferred_binge_group: Option<&str>,
+    prefer_binge_group: bool,
+) -> Option<usize> {
+    if prefer_binge_group {
+        if let Some(bg) = preferred_binge_group.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            if let Some(idx) = streams.iter().position(|s| {
+                s["url"].as_str().map(|u| !u.is_empty()).unwrap_or(false)
+                    && s["bingeGroup"]
+                        .as_str()
+                        .map(|g| g.eq_ignore_ascii_case(bg))
+                        .unwrap_or(false)
+            }) {
+                return Some(idx);
+            }
+        }
+    }
+    streams
+        .iter()
+        .position(|s| s["url"].as_str().map(|u| !u.is_empty()).unwrap_or(false))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1004,5 +1034,26 @@ mod tests {
         assert!(is_error_placeholder("DemoAddon · Aucun résultat", Some("https://x/error.mp4")));
         assert!(!is_error_placeholder("Real 2160p VF", Some("https://x/movie.mkv")));
         assert_eq!(parse_quality("Movie 2160p HDR10 VFF 8.5 Go"), 2160);
+    }
+
+    #[test]
+    fn selects_matching_binge_group_when_preferred() {
+        let streams = vec![
+            json!({"label": "4K HDR", "url": "https://ex/1.mkv", "bingeGroup": "group-a"}),
+            json!({"label": "1080p MULTI", "url": "https://ex/2.mkv", "bingeGroup": "comet|1080p|MULTI"}),
+            json!({"label": "720p", "url": "https://ex/3.mkv", "bingeGroup": "group-c"}),
+        ];
+        assert_eq!(
+            select_stream_with_binge_group(&streams, Some("comet|1080p|MULTI"), true),
+            Some(1)
+        );
+        assert_eq!(
+            select_stream_with_binge_group(&streams, Some("comet|1080p|MULTI"), false),
+            Some(0)
+        );
+        assert_eq!(
+            select_stream_with_binge_group(&streams, Some("missing-group"), true),
+            Some(0)
+        );
     }
 }

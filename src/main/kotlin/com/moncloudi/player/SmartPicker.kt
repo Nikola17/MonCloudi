@@ -17,9 +17,9 @@ object SmartPicker {
     fun qualityRank(link: ExtractorLink): Int =
         if (link.quality == Qualities.Unknown.value || link.quality <= 0) 719 else link.quality
 
-    /** True for the Direct Play links of a connected personal server (Plex / Jellyfin). */
+    /** True for the Direct Play links of a connected personal server (Plex / Jellyfin / Emby). */
     fun isLocalServer(link: ExtractorLink): Boolean =
-        link.name.startsWith("Plex ·") || link.name.startsWith("Jellyfin ·")
+        link.name.startsWith("Plex ·") || link.name.startsWith("Jellyfin ·") || link.name.startsWith("Emby ·")
 
     /**
      * CAM / telesync / screener rips. Deliberately no bare "TS" and no URL matching: MPEG-TS live

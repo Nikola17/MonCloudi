@@ -46,6 +46,11 @@ fun PlaybackOverlays(modifier: Modifier = Modifier) {
     PlaybackManager.nextUp?.let { next ->
         NextEpisodeDialog(next)
     }
+    if (!com.moncloudi.player.PlayerSurface.active) {
+        PlaybackManager.stillWatchingPrompt?.let { next ->
+            StillWatchingDialog(next)
+        }
+    }
     PlaybackManager.nowPlaying?.let { NowPlayingBar(it, modifier) }
     CastBar(modifier)
     (com.moncloudi.net.ChromiumBrowser.status ?: com.moncloudi.core.OnDemand.progress ?: PlaybackManager.status)?.let { message ->
@@ -93,6 +98,36 @@ private fun NextEpisodeDialog(next: PlayRequest) {
             }
         },
         dismissButton = { TextButton(onClick = { PlaybackManager.nextUp = null }) { Text("Annuler") } },
+    )
+}
+
+/** Netflix-style « Vous regardez toujours ? » prompt after N consecutive auto-played episodes. */
+@Composable
+fun StillWatchingDialog(next: PlayRequest) {
+    AlertDialog(
+        onDismissRequest = { PlaybackManager.dismissStillWatching() },
+        title = { Text("Vous regardez toujours ?", fontWeight = FontWeight.Bold) },
+        text = {
+            Column {
+                Text(
+                    "Vous avez enchaîné plusieurs épisodes automatiquement. Souhaitez-vous continuer ?",
+                    color = CsColors.TextMuted,
+                    fontSize = 14.sp,
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(next.playable.title, fontWeight = FontWeight.SemiBold)
+                next.playable.label?.let { Text(it, color = CsColors.Primary, fontSize = 13.sp) }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { PlaybackManager.confirmStillWatching() }) {
+                Icon(Icons.Default.PlayArrow, null)
+                Text(" Oui, continuer")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { PlaybackManager.dismissStillWatching() }) { Text("Non, arrêter") }
+        },
     )
 }
 

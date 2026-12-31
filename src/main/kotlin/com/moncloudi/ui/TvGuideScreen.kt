@@ -49,10 +49,18 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import com.moncloudi.core.ProgramReminder
 import com.moncloudi.core.Store
 import com.moncloudi.player.PlayQueue
 import com.moncloudi.plugins.PluginManager
@@ -76,6 +84,12 @@ private val clock = DateTimeFormatter.ofPattern("HH:mm")
 private fun hhmm(ms: Long) = Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).format(clock)
 private fun minutesWidth(ms: Long): Dp = MinuteWidth * (ms / 60_000f)
 
+/** Detects radio channels/categories by name or category keyword. */
+internal fun isRadioChannel(channel: IptvProvider.GuideChannel): Boolean {
+    val hay = "${channel.name} ${channel.category}".lowercase()
+    return "radio" in hay || "fm " in hay || hay.endsWith(" fm")
+}
+
 /** Programme grid of the IPTV accounts: channels in rows, time in columns, like a TV box guide. */
 @Composable
 fun TvGuideScreen() {
@@ -88,6 +102,10 @@ fun TvGuideScreen() {
     var category by remember(provider) { mutableStateOf<String?>(null) }
     var onlyFavorites by remember(provider) { mutableStateOf(false) }
     var onlyRecent by remember(provider) { mutableStateOf(false) }
+    var onlyRadio by remember(provider) { mutableStateOf(false) }
+    var selectedCustomGroup by remember(provider) { mutableStateOf<String?>(null) }
+    var searchQuery by remember(provider) { mutableStateOf("") }
+    var showManageDialog by remember { mutableStateOf(false) }
     /** Bumped on each pin/unpin so the rows re-read the favorites. */
     var favoritesVersion by remember(provider) { mutableStateOf(0) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -146,13 +164,14 @@ fun TvGuideScreen() {
 
     Column(Modifier.fillMaxSize()) {
         ScreenHeader("Guide TV", onBack = { nav.back() }) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { showManageDialog = true }) { Text("Catégories & Groupes") }
                 TextButton(onClick = { nav.push(Route.MultiLive) }) { Text("Multi-Live (2–4)") }
                 TextButton(onClick = { scrollToNow() }) { Text("Maintenant") }
             }
         }
         if (provider == null) {
-            MessageBox("Aucun compte IPTV", "Ajoutez un compte Xtream ou une playlist M3U dans Paramètres > Comptes et Sécurité.")
+            MessageBox("Aucun compte IPTV", "Ajoutez un compte Xtream, Stalker ou une playlist M3U dans Paramètres > Comptes et Sécurité.")
             return@Column
         }
         val list = channels
@@ -160,39 +179,103 @@ fun TvGuideScreen() {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             return@Column
         }
-        val categories = remember(list) { list.map { it.category }.distinct() }
+        // EPG Program & Channel Search bar
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                singleLine = true,
+                leadingIcon = { Icon(Icons.Default.Search, null, tint = CsColors.TextMuted) },
+                trailingIcon = if (searchQuery.isNotBlank()) {
+                    { IconButton(onClick = { searchQuery = "" }) { Icon(Icons.Default.Close, I18n.tr("Effacer")) } }
+                } else null,
+                placeholder = { Text("Rechercher une chaîne ou un programme EPG…") },
+                modifier = Modifier.weight(1f),
+            )
+        }
+        val settings = Store.settings
+        val pinnedCats = settings.pinnedIptvCategories
+        val hiddenCats = settings.hiddenIptvCategories
+        val customGroups = settings.customChannelGroups
+        val reminders = settings.programReminders
+        val allCategories = remember(list) { list.map { it.category }.distinct() }
+        val visibleCategories = remember(allCategories, pinnedCats, hiddenCats) {
+            val filtered = allCategories.filterNot { it in hiddenCats }
+            filtered.filter { it in pinnedCats } + filtered.filterNot { it in pinnedCats }
+        }
+        val hasRadio = remember(list) { list.any(::isRadioChannel) }
         LazyRow(
-            Modifier.padding(start = 24.dp, bottom = 8.dp),
+            Modifier.padding(start = 24.dp, end = 24.dp, bottom = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (providers.size > 1) {
                 items(providers, key = { "account:" + it.name }) { p ->
                     FilterChip(p == provider, { provider = p }, { Text(p.account.name) })
                 }
-                item { Spacer(Modifier.width(16.dp)) }
+                item { Spacer(Modifier.width(12.dp)) }
             }
             item {
                 FilterChip(
-                    category == null && !onlyFavorites && !onlyRecent,
-                    { category = null; onlyFavorites = false; onlyRecent = false },
+                    category == null && !onlyFavorites && !onlyRecent && !onlyRadio && selectedCustomGroup == null,
+                    { category = null; onlyFavorites = false; onlyRecent = false; onlyRadio = false; selectedCustomGroup = null },
                     { Text("Toutes les chaînes") },
                 )
             }
             item {
                 FilterChip(
                     onlyFavorites,
-                    { onlyFavorites = !onlyFavorites; if (onlyFavorites) { category = null; onlyRecent = false } },
+                    {
+                        onlyFavorites = !onlyFavorites
+                        if (onlyFavorites) { category = null; onlyRecent = false; onlyRadio = false; selectedCustomGroup = null }
+                    },
                     { Text("Favoris") },
                 )
             }
             item {
                 FilterChip(
                     onlyRecent,
-                    { onlyRecent = !onlyRecent; if (onlyRecent) { category = null; onlyFavorites = false } },
+                    {
+                        onlyRecent = !onlyRecent
+                        if (onlyRecent) { category = null; onlyFavorites = false; onlyRadio = false; selectedCustomGroup = null }
+                    },
                     { Text("Dernières chaînes") },
                 )
             }
-            items(categories, key = { "cat:$it" }) { name -> FilterChip(category == name, { category = name; onlyFavorites = false; onlyRecent = false }, { Text(name) }) }
+            if (hasRadio) {
+                item {
+                    FilterChip(
+                        onlyRadio,
+                        {
+                            onlyRadio = !onlyRadio
+                            if (onlyRadio) { category = null; onlyFavorites = false; onlyRecent = false; selectedCustomGroup = null }
+                        },
+                        { Text("Radio") },
+                        leadingIcon = { Icon(AppIcons.Radio, null, modifier = Modifier.size(16.dp)) },
+                    )
+                }
+            }
+            items(customGroups.keys.toList(), key = { "grp:$it" }) { groupName ->
+                FilterChip(
+                    selectedCustomGroup == groupName,
+                    {
+                        selectedCustomGroup = if (selectedCustomGroup == groupName) null else groupName
+                        if (selectedCustomGroup != null) { category = null; onlyFavorites = false; onlyRecent = false; onlyRadio = false }
+                    },
+                    { Text("★ $groupName") },
+                )
+            }
+            items(visibleCategories, key = { "cat:$it" }) { name ->
+                val pinned = name in pinnedCats
+                FilterChip(
+                    category == name,
+                    { category = name; onlyFavorites = false; onlyRecent = false; onlyRadio = false; selectedCustomGroup = null },
+                    { Text(if (pinned) "📌 $name" else name) },
+                )
+            }
         }
         if (loadingGuide) {
             Text("Chargement du guide des programmes…", color = CsColors.TextMuted, fontSize = 13.sp, modifier = Modifier.padding(start = 24.dp, bottom = 6.dp))
@@ -207,20 +290,39 @@ fun TvGuideScreen() {
         TimeHeader(windowStart, windowEnd, now, timeline)
         val api = provider
         val recentUrls = remember(onlyRecent) { Store.recentChannels().map { it.url }.toSet() }
-        val shown = remember(list, category, onlyFavorites, onlyRecent, favoritesVersion) {
-            when {
+        val shown = remember(list, category, onlyFavorites, onlyRecent, onlyRadio, selectedCustomGroup, searchQuery, programmes, hiddenCats, customGroups, favoritesVersion) {
+            val base = when {
                 onlyFavorites && api != null -> list.filter { Store.isChannelFavorite(api.name, it.url) }
                 onlyRecent -> list.filter { it.url in recentUrls }
-                else -> list.filter { category == null || it.category == category }
+                onlyRadio -> list.filter(::isRadioChannel)
+                selectedCustomGroup != null -> {
+                    val urls = customGroups[selectedCustomGroup].orEmpty().toSet()
+                    list.filter { it.url in urls }
+                }
+                category != null -> list.filter { it.category == category }
+                else -> list.filterNot { it.category in hiddenCats }
+            }
+            val q = searchQuery.trim().lowercase()
+            if (q.isBlank()) base else base.filter { ch ->
+                ch.name.lowercase().contains(q) ||
+                    ch.category.lowercase().contains(q) ||
+                    ch.epgId?.lowercase()?.let { programmes[it] }?.any { p ->
+                        p.stop > windowStart && p.start < windowEnd &&
+                            (p.title.lowercase().contains(q) || (p.description?.lowercase()?.contains(q) == true))
+                    } == true
             }
         }
         LazyColumn(Modifier.fillMaxSize()) {
             itemsIndexed(shown, key = { i, channel -> "$i/" + channel.url }) { _, channel ->
                 val entries = channel.epgId?.lowercase()?.let { programmes[it] }.orEmpty()
                     .filter { it.stop > windowStart && it.start < windowEnd }
+                val channelReminders = reminders.filter { it.channelUrl == channel.url }.map { it.startMs }.toSet()
                 GuideRow(
                     channel, entries, windowStart, windowEnd, now, timeline,
                     favorite = api?.let { Store.isChannelFavorite(it.name, channel.url) } == true,
+                    hasReplay = channel.archiveDays > 0,
+                    reminderStarts = channelReminders,
+                    searchHighlight = searchQuery.trim().lowercase(),
                     onToggleFavorite = {
                         api?.let {
                             Store.toggleChannelFavorite(
@@ -237,8 +339,19 @@ fun TvGuideScreen() {
         }
     }
 
+    if (showManageDialog && channels != null) {
+        ManageIptvCategoriesDialog(
+            allCategories = channels!!.map { it.category }.distinct(),
+            allChannels = channels!!,
+            onDismiss = { showManageDialog = false },
+        )
+    }
+
     selected?.let { (channel, programme) ->
         val onAir = programme.isOn(now)
+        val future = programme.start > now
+        val reminderId = "epg:${channel.url}:${programme.start}"
+        val hasReminder = Store.settings.programReminders.any { it.id == reminderId }
         var replayable by remember(programme) { mutableStateOf(false) }
         LaunchedEffect(programme) {
             if (programme.stop <= now) replayable = runCatching { provider?.canReplay(channel.url, programme.start) == true }.getOrDefault(false)
@@ -253,16 +366,42 @@ fun TvGuideScreen() {
             },
             text = { Text(programme.description ?: "Pas de résumé.", color = CsColors.TextMuted) },
             confirmButton = {
-                if (replayable) {
-                    Button(onClick = { selected = null; replay(channel, programme) }) {
-                        Icon(androidx.compose.material.icons.Icons.Default.PlayArrow, null)
-                        Text("  Revoir")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (future && provider != null) {
+                        OutlinedButton(onClick = {
+                            if (hasReminder) {
+                                Store.removeReminder(reminderId)
+                                nav.toast("Rappel supprimé")
+                            } else {
+                                Store.addReminder(
+                                    ProgramReminder(
+                                        id = reminderId,
+                                        channelName = channel.name,
+                                        channelUrl = channel.url,
+                                        apiName = provider!!.name,
+                                        title = programme.title,
+                                        startMs = programme.start,
+                                    ),
+                                )
+                                nav.toast("Rappel programmé à ${hhmm(programme.start)}")
+                            }
+                            selected = null
+                        }) {
+                            Icon(AppIcons.Notifications, null, modifier = Modifier.size(16.dp))
+                            Text(if (hasReminder) " Retirer rappel" else " Rappel")
+                        }
                     }
-                }
-                if (onAir) {
-                    Button(onClick = { selected = null; play(channel) }) {
-                        Icon(androidx.compose.material.icons.Icons.Default.PlayArrow, null)
-                        Text("  Regarder")
+                    if (replayable) {
+                        Button(onClick = { selected = null; replay(channel, programme) }) {
+                            Icon(Icons.Default.PlayArrow, null)
+                            Text("  Revoir (Replay)")
+                        }
+                    }
+                    if (onAir) {
+                        Button(onClick = { selected = null; play(channel) }) {
+                            Icon(Icons.Default.PlayArrow, null)
+                            Text("  Regarder")
+                        }
                     }
                 }
             },
@@ -309,6 +448,9 @@ private fun GuideRow(
     now: Long,
     timeline: ScrollState,
     favorite: Boolean,
+    hasReplay: Boolean = false,
+    reminderStarts: Set<Long> = emptySet(),
+    searchHighlight: String = "",
     onToggleFavorite: () -> Unit,
     onChannel: () -> Unit,
     onProgramme: (Programme) -> Unit,
@@ -324,10 +466,15 @@ private fun GuideRow(
                 RemoteImage(channel.logo, Modifier.fillMaxSize(), contentScale = ContentScale.Fit, placeholder = {})
             }
             Spacer(Modifier.width(10.dp))
-            Text(
-                channel.name, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-                maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
-            )
+            Column(Modifier.weight(1f)) {
+                Text(
+                    channel.name, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+                if (hasReplay) {
+                    Text("↺ Replay", fontSize = 10.sp, color = CsColors.Primary, fontWeight = FontWeight.Medium)
+                }
+            }
             IconButton(
                 onClick = onToggleFavorite,
                 modifier = Modifier.size(30.dp),
@@ -349,7 +496,19 @@ private fun GuideRow(
                         contentAlignment = Alignment.CenterStart,
                     ) { Text("Programme non disponible", fontSize = 12.sp, color = CsColors.TextMuted) }
                 }
-                entries.forEach { programme -> ProgrammeCell(programme, windowStart, now, timeline) { onProgramme(programme) } }
+                entries.forEach { programme ->
+                    val highlighted = searchHighlight.isNotBlank() &&
+                        (programme.title.lowercase().contains(searchHighlight) || programme.description?.lowercase()?.contains(searchHighlight) == true)
+                    ProgrammeCell(
+                        programme = programme,
+                        windowStart = windowStart,
+                        now = now,
+                        timeline = timeline,
+                        replayable = hasReplay && programme.stop <= now,
+                        hasReminder = programme.start in reminderStarts,
+                        highlighted = highlighted,
+                    ) { onProgramme(programme) }
+                }
                 NowMarker(now - windowStart)
             }
         }
@@ -357,7 +516,16 @@ private fun GuideRow(
 }
 
 @Composable
-private fun ProgrammeCell(programme: Programme, windowStart: Long, now: Long, timeline: ScrollState, onClick: () -> Unit) {
+private fun ProgrammeCell(
+    programme: Programme,
+    windowStart: Long,
+    now: Long,
+    timeline: ScrollState,
+    replayable: Boolean = false,
+    hasReminder: Boolean = false,
+    highlighted: Boolean = false,
+    onClick: () -> Unit,
+) {
     val start = maxOf(programme.start, windowStart)
     val onAir = programme.isOn(now)
     val past = programme.stop <= now
@@ -368,7 +536,13 @@ private fun ProgrammeCell(programme: Programme, windowStart: Long, now: Long, ti
     Box(
         Modifier.offset(x = minutesWidth(start - windowStart)).width(minutesWidth(programme.stop - start)).fillMaxHeight()
             .padding(2.dp).clip(RoundedCornerShape(6.dp))
-            .background(if (onAir) CsColors.SurfaceHigh else CsColors.Surface)
+            .background(
+                when {
+                    highlighted -> CsColors.Primary.copy(alpha = 0.35f)
+                    onAir -> CsColors.SurfaceHigh
+                    else -> CsColors.Surface
+                },
+            )
             .clickable(onClick = onClick),
     ) {
         // A programme that began before the visible part keeps its title at the left edge.
@@ -381,8 +555,12 @@ private fun ProgrammeCell(programme: Programme, windowStart: Long, now: Long, ti
                 .padding(horizontal = 10.dp, vertical = 8.dp),
         ) {
             Text(
-                programme.title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                color = if (past) CsColors.TextMuted else Color.White,
+                (if (hasReminder) "🔔 " else if (replayable) "↺ " else "") + programme.title,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = if (past && !replayable) CsColors.TextMuted else Color.White,
             )
             Text("${hhmm(programme.start)} – ${hhmm(programme.stop)}", fontSize = 11.sp, color = CsColors.TextMuted, maxLines = 1)
         }
@@ -392,4 +570,130 @@ private fun ProgrammeCell(programme: Programme, windowStart: Long, now: Long, ti
             }
         }
     }
+}
+
+/** Dialog to pin/hide IPTV categories and create/edit custom channel groups. */
+@Composable
+private fun ManageIptvCategoriesDialog(
+    allCategories: List<String>,
+    allChannels: List<IptvProvider.GuideChannel>,
+    onDismiss: () -> Unit,
+) {
+    var tab by remember { mutableStateOf("categories") } // categories | groups
+    var newGroupName by remember { mutableStateOf("") }
+    var editingGroup by remember { mutableStateOf<String?>(null) }
+    var channelFilter by remember { mutableStateOf("") }
+    val settings = Store.settings
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Catégories IPTV & Groupes personnalisés") },
+        text = {
+            Column(Modifier.width(520.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(tab == "categories", { tab = "categories"; editingGroup = null }, { Text("Catégories (${allCategories.size})") })
+                    FilterChip(tab == "groups", { tab = "groups" }, { Text("Groupes (${settings.customChannelGroups.size})") })
+                }
+                if (tab == "categories") {
+                    Text("Épinglez vos catégories préférées en tête ou masquez celles dont vous n'avez pas besoin.", fontSize = 12.sp, color = CsColors.TextMuted)
+                    LazyColumn(Modifier.height(340.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        items(allCategories, key = { it }) { cat ->
+                            val pinned = cat in settings.pinnedIptvCategories
+                            val hidden = cat in settings.hiddenIptvCategories
+                            Row(
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(CsColors.Surface).padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(cat, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (hidden) CsColors.TextMuted else Color.White)
+                                FilterChip(pinned, { Store.togglePinnedIptvCategory(cat) }, { Text(if (pinned) "Épinglée" else "Épingler", fontSize = 11.sp) })
+                                FilterChip(hidden, { Store.toggleHiddenIptvCategory(cat) }, { Text(if (hidden) "Masquée" else "Masquer", fontSize = 11.sp) })
+                            }
+                        }
+                    }
+                } else if (editingGroup == null) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            newGroupName, { newGroupName = it }, singleLine = true,
+                            label = { Text("Nom du groupe (ex: Mes Sports)") },
+                            modifier = Modifier.weight(1f),
+                        )
+                        Button(
+                            enabled = newGroupName.isNotBlank(),
+                            onClick = {
+                                val g = newGroupName.trim()
+                                Store.updateSettings { st ->
+                                    if (g in st.customChannelGroups) st
+                                    else st.copy(customChannelGroups = st.customChannelGroups + (g to emptyList()))
+                                }
+                                newGroupName = ""
+                                editingGroup = g
+                            },
+                        ) {
+                            Icon(Icons.Default.Add, null, modifier = Modifier.size(16.dp))
+                            Text(" Créer")
+                        }
+                    }
+                    LazyColumn(Modifier.height(290.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(settings.customChannelGroups.entries.toList(), key = { it.key }) { (name, urls) ->
+                            Row(
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(CsColors.Surface)
+                                    .clickable { editingGroup = name }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(name, fontWeight = FontWeight.SemiBold)
+                                    Text("${urls.size} chaîne(s)", fontSize = 12.sp, color = CsColors.TextMuted)
+                                }
+                                TextButton(onClick = { editingGroup = name }) { Text("Chaînes") }
+                                IconButton(onClick = {
+                                    Store.updateSettings { st -> st.copy(customChannelGroups = st.customChannelGroups - name) }
+                                }) { Icon(Icons.Default.Delete, I18n.tr("Supprimer")) }
+                            }
+                        }
+                    }
+                } else {
+                    val grp = editingGroup!!
+                    val selectedUrls = settings.customChannelGroups[grp].orEmpty().toSet()
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Chaînes de « $grp » (${selectedUrls.size})", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { editingGroup = null; channelFilter = "" }) { Text("Retour") }
+                    }
+                    OutlinedTextField(
+                        channelFilter, { channelFilter = it }, singleLine = true,
+                        placeholder = { Text("Filtrer les chaînes…") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    val matching = remember(allChannels, channelFilter) {
+                        val q = channelFilter.trim().lowercase()
+                        if (q.isBlank()) allChannels.take(120)
+                        else allChannels.filter { it.name.lowercase().contains(q) || it.category.lowercase().contains(q) }.take(120)
+                    }
+                    LazyColumn(Modifier.height(260.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        items(matching, key = { it.url }) { ch ->
+                            val checked = ch.url in selectedUrls
+                            Row(
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable {
+                                    Store.updateSettings { st ->
+                                        val cur = st.customChannelGroups[grp].orEmpty()
+                                        val updated = if (checked) cur - ch.url else cur + ch.url
+                                        st.copy(customChannelGroups = st.customChannelGroups + (grp to updated))
+                                    }
+                                }.padding(horizontal = 6.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(checked, onCheckedChange = null)
+                                Column(Modifier.padding(start = 6.dp)) {
+                                    Text(ch.name, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(ch.category, fontSize = 11.sp, color = CsColors.TextMuted)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Fermer") } },
+    )
 }

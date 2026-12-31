@@ -112,6 +112,10 @@ sealed interface TvRoute {
     data class Category(val apiName: String, val page: MainPageData) : TvRoute
     data class Actor(val person: TvPerson) : TvRoute
     data object TvGuide : TvRoute
+    data object Sports : TvRoute
+    data object Calendar : TvRoute
+    data object MultiLive : TvRoute
+    data object Downloads : TvRoute
     data object Stats : TvRoute
     data class SettingsSub(val page: TvSettingsPage) : TvRoute
 }
@@ -205,7 +209,9 @@ enum class TvHomeTab(val label: String, val types: Set<TvType>?) {
 }
 
 @Composable
-fun MonCloudiTvRoot() {
+fun MonCloudiTvRoot(
+    initialDeepLink: Pair<String, String>? = null,
+) {
     MonCloudiTvTheme {
         // Démarrage : le profil courant est « à valider » s'il est protégé par un PIN — dans ce cas le
         // sélecteur s'affiche même avec un seul profil et ne pourra pas être fermé sans validation.
@@ -217,8 +223,29 @@ fun MonCloudiTvRoot() {
             )
         }
         var activePlayer by remember { mutableStateOf<PlaySession?>(null) }
-        var tab by remember { mutableStateOf(TvTab.Home) }
-        val backStack = remember { mutableStateListOf<TvRoute>() }
+        var tab by remember {
+            mutableStateOf(
+                when (TvStore.settings.startupScreen) {
+                    "search" -> TvTab.Search
+                    "library" -> TvTab.Library
+                    else -> TvTab.Home
+                },
+            )
+        }
+        val backStack = remember {
+            mutableStateListOf<TvRoute>().apply {
+                if (initialDeepLink != null) {
+                    add(TvRoute.Details(initialDeepLink.first, initialDeepLink.second))
+                } else {
+                    when (TvStore.settings.startupScreen) {
+                        "guide" -> add(TvRoute.TvGuide)
+                        "sports" -> add(TvRoute.Sports)
+                        "calendar" -> add(TvRoute.Calendar)
+                        "downloads" -> add(TvRoute.Downloads)
+                    }
+                }
+            }
+        }
         var pendingSearchQuery by remember { mutableStateOf<String?>(null) }
         var toastMsg by remember { mutableStateOf<String?>(null) }
 
@@ -236,6 +263,21 @@ fun MonCloudiTvRoot() {
             if (toastMsg != null) {
                 delay(3_200)
                 toastMsg = null
+            }
+        }
+
+        // Program & match reminder watcher (checks every 30 s and alerts user when a reminded show starts)
+        val firedReminders = remember { mutableSetOf<String>() }
+        LaunchedEffect(Unit) {
+            while (true) {
+                delay(30_000)
+                val now = System.currentTimeMillis()
+                TvStore.settings.programReminders.forEach { rem ->
+                    if (rem.id !in firedReminders && now in (rem.startMs - 60_000L)..(rem.startMs + 5 * 60_000L)) {
+                        firedReminders += rem.id
+                        showToast("🔔 Rappel : ${rem.programTitle} commence sur ${rem.channelName}")
+                    }
+                }
             }
         }
 
@@ -312,6 +354,28 @@ fun MonCloudiTvRoot() {
                                     backStack.clear()
                                     tab = TvTab.Addons
                                 },
+                                onOpenMultiLive = { backStack += TvRoute.MultiLive },
+                                onPlaySession = { activePlayer = it },
+                                onToast = ::showToast,
+                            )
+                            TvRoute.Sports -> TvSportsScreen(
+                                onBack = { if (backStack.isNotEmpty()) backStack.removeAt(backStack.lastIndex) },
+                                onPlaySession = { activePlayer = it },
+                                onToast = ::showToast,
+                            )
+                            TvRoute.Calendar -> TvCalendarScreen(
+                                onBack = { if (backStack.isNotEmpty()) backStack.removeAt(backStack.lastIndex) },
+                                onOpenDetails = { apiName, url, title, poster ->
+                                    backStack += TvRoute.Details(apiName, url, title, poster)
+                                },
+                            )
+                            TvRoute.MultiLive -> TvMultiLiveScreen(
+                                onBack = { if (backStack.isNotEmpty()) backStack.removeAt(backStack.lastIndex) },
+                                onPlaySession = { activePlayer = it },
+                                onToast = ::showToast,
+                            )
+                            TvRoute.Downloads -> TvDownloadsScreen(
+                                onBack = { if (backStack.isNotEmpty()) backStack.removeAt(backStack.lastIndex) },
                                 onPlaySession = { activePlayer = it },
                                 onToast = ::showToast,
                             )
@@ -333,6 +397,10 @@ fun MonCloudiTvRoot() {
                                         backStack += TvRoute.Category(apiName, page)
                                     },
                                     onOpenGuide = { backStack += TvRoute.TvGuide },
+                                    onOpenSports = { backStack += TvRoute.Sports },
+                                    onOpenCalendar = { backStack += TvRoute.Calendar },
+                                    onOpenMultiLive = { backStack += TvRoute.MultiLive },
+                                    onOpenDownloads = { backStack += TvRoute.Downloads },
                                     onOpenAddons = { tab = TvTab.Addons },
                                     onPlaySession = { activePlayer = it },
                                     onToast = ::showToast,
@@ -349,6 +417,8 @@ fun MonCloudiTvRoot() {
                                         backStack += TvRoute.Details(item.apiName, item.url, item.name, item.posterUrl)
                                     },
                                     onOpenStats = { backStack += TvRoute.Stats },
+                                    onOpenCalendar = { backStack += TvRoute.Calendar },
+                                    onOpenDownloads = { backStack += TvRoute.Downloads },
                                     onToast = ::showToast,
                                 )
                                 TvTab.Addons -> TvAddonsScreen(onToast = ::showToast)

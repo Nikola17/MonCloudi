@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -29,22 +30,30 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -78,7 +87,39 @@ fun rememberNavigator(): Navigator {
 @Composable
 fun App(nav: Navigator) {
     val tabs = rememberSaveableStateHolder()
+    val scope = rememberCoroutineScope()
     var showProfileSwitcher by remember { mutableStateOf(false) }
+    var activeReminder by remember { mutableStateOf<com.moncloudi.core.ProgramReminder?>(null) }
+
+    // Apply user-configured startup screen once on launch.
+    LaunchedEffect(Unit) {
+        when (com.moncloudi.core.Store.settings.startupScreen.lowercase()) {
+            "guide" -> nav.push(Route.TvGuide)
+            "sports" -> nav.push(Route.Sports)
+            "calendar" -> nav.push(Route.Calendar)
+            "library" -> nav.select(Tab.Library)
+            "search" -> nav.select(Tab.Search)
+        }
+    }
+
+    // Background Program Reminder checker (fires when a scheduled TV/Sports programme starts).
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(15_000)
+            val now = System.currentTimeMillis()
+            val reminders = com.moncloudi.core.Store.settings.programReminders
+            val due = reminders.firstOrNull { now >= it.startMs && now - it.startMs < 15 * 60_000L }
+            if (due != null) {
+                com.moncloudi.core.Store.removeReminder(due.id)
+                activeReminder = due
+            }
+            // Prune expired reminders (> 15 min past start)
+            reminders.filter { now - it.startMs >= 15 * 60_000L }.forEach {
+                com.moncloudi.core.Store.removeReminder(it.id)
+            }
+        }
+    }
+
     CloudStreamTheme {
         CompositionLocalProvider(LocalNavigator provides nav) {
             val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
@@ -86,10 +127,15 @@ fun App(nav: Navigator) {
                 // Keyboard / gamepad: the arrows move between posters, buttons and the sidebar (Enter opens).
                 Modifier.fillMaxSize().onKeyEvent { event ->
                     if (event.type != androidx.compose.ui.input.key.KeyEventType.KeyDown) return@onKeyEvent false
+                    if (CommandPaletteState.open && event.key == androidx.compose.ui.input.key.Key.Escape) {
+                        CommandPaletteState.open = false
+                        return@onKeyEvent true
+                    }
                     if (showProfileSwitcher && event.key == androidx.compose.ui.input.key.Key.Escape) {
                         showProfileSwitcher = false
                         return@onKeyEvent true
                     }
+                    if (CommandPaletteState.open) return@onKeyEvent false
                     if (com.moncloudi.player.PlayerSurface.active && !com.moncloudi.player.PlayerSurface.panelOpen) return@onKeyEvent false
                     val direction = when (event.key) {
                         androidx.compose.ui.input.key.Key.DirectionLeft -> androidx.compose.ui.focus.FocusDirection.Left
@@ -130,10 +176,51 @@ fun App(nav: Navigator) {
                                     Route.TvGuide -> TvGuideScreen()
                                     Route.MultiLive -> MultiLiveScreen()
                                     Route.Stats -> StatsScreen()
+                                    Route.Sports -> SportsScreen()
+                                    Route.Calendar -> CalendarScreen()
                                 }
                             }
                         }
                         PlaybackOverlays(Modifier.align(Alignment.BottomStart))
+                        activeReminder?.let { rem ->
+                            Row(
+                                Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 18.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(CsColors.SurfaceHigh)
+                                    .border(1.dp, CsColors.Primary, RoundedCornerShape(14.dp))
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Icon(AppIcons.Notifications, null, tint = CsColors.Primary, modifier = Modifier.size(22.dp))
+                                Column {
+                                    Text("Rappel : ${rem.title}", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Color.White)
+                                    Text("Démarre maintenant sur ${rem.channelName}", fontSize = 12.sp, color = CsColors.TextMuted)
+                                }
+                                if (rem.channelUrl.isNotBlank() && rem.apiName.isNotBlank()) {
+                                    Button(onClick = {
+                                        activeReminder = null
+                                        scope.launch {
+                                            val prov = com.moncloudi.plugins.PluginManager.providers
+                                                .filterIsInstance<com.moncloudi.providers.IptvProvider>()
+                                                .firstOrNull { it.name == rem.apiName }
+                                            val resp = prov?.let { runCatching { withContext(Dispatchers.IO) { it.load(rem.channelUrl) } }.getOrNull() }
+                                            if (prov != null && resp != null) {
+                                                com.moncloudi.player.PlayQueue.play(prov, resp, autoPlay = true)
+                                            } else {
+                                                nav.toast("Impossible d'ouvrir ${rem.channelName}")
+                                            }
+                                        }
+                                    }) {
+                                        Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(16.dp))
+                                        Text(" Regarder")
+                                    }
+                                }
+                                TextButton(onClick = { activeReminder = null }) { Text("Fermer") }
+                            }
+                        }
                         // Dark snackbar: the material3 default is a light bar in a dark theme,
                         // which showed as a white strip at the bottom of the screen.
                         SnackbarHost(nav.snackbar, Modifier.align(Alignment.BottomCenter).padding(16.dp)) { data ->
@@ -156,6 +243,8 @@ fun App(nav: Navigator) {
                         onClose = { showProfileSwitcher = false },
                     )
                 }
+                // Ctrl+K Command Palette modal overlay
+                CommandPaletteOverlay(nav)
                 // The video inside the window, above everything (the pages stay as they were underneath).
                 if (com.moncloudi.player.PlayerSurface.active) EmbeddedPlayer()
                 }
@@ -277,6 +366,29 @@ private fun Sidebar(nav: Navigator, onSwitchProfile: () -> Unit) {
                 }
             }
         }
+        }
+        // Subtle Ctrl+K quick launcher pill at the bottom of the sidebar.
+        TooltipArea(
+            tooltip = {
+                Text(
+                    "Palette rapide (Ctrl+K)", fontSize = 13.sp, color = Color.White,
+                    modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(CsColors.SurfaceHigh)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                )
+            },
+            delayMillis = 300,
+        ) {
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color.White.copy(alpha = 0.08f))
+                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(8.dp))
+                    .clickable { CommandPaletteState.open = true }
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("Ctrl+K", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = CsColors.TextMuted)
+            }
         }
     }
 }

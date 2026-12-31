@@ -242,10 +242,23 @@ fun HomeScreen() {
                     if (Store.settings.showHero && featured.isNotEmpty()) {
                         Box {
                             HeroCarousel(selected, featured, heroHeight)
-                            HomeTabs(tabs, tab, Modifier.padding(start = HomeInset, top = 30.dp), onGuide = guide, onCinema = { HomeState.cinema = true }) { HomeState.tab = it }
+                            HomeTabs(
+                                tabs, tab, Modifier.padding(start = HomeInset, top = 30.dp),
+                                onGuide = guide,
+                                onSports = { nav.push(Route.Sports) },
+                                onCalendar = { nav.push(Route.Calendar) },
+                                onPalette = { CommandPaletteState.open = true },
+                                onCinema = { HomeState.cinema = true },
+                            ) { HomeState.tab = it }
                         }
                     } else {
-                        HomeTabs(tabs, tab, Modifier.padding(start = HomeInset, top = 30.dp, bottom = 24.dp), onGuide = guide) { HomeState.tab = it }
+                        HomeTabs(
+                            tabs, tab, Modifier.padding(start = HomeInset, top = 30.dp, bottom = 24.dp),
+                            onGuide = guide,
+                            onSports = { nav.push(Route.Sports) },
+                            onCalendar = { nav.push(Route.Calendar) },
+                            onPalette = { CommandPaletteState.open = true },
+                        ) { HomeState.tab = it }
                     }
                 }
                 if (Store.settings.showSourceSwitcher && providers.size > 1) {

@@ -31,23 +31,29 @@ object JellyfinClient {
     /** Normalizes a typed URL: trims spaces and removes the trailing slash. */
     private fun normalize(serverUrl: String): String = serverUrl.trim().trimEnd('/')
 
-    /** Client identification header, without token (login) — the provider adds the token itself. */
-    private fun authHeader(clientId: String): String =
-        "MediaBrowser Client=\"MonCloudi\", Device=\"PC\", DeviceId=\"$clientId\", Version=\"4.6.0\""
+    /** Client identification headers for Jellyfin and Emby (both Authorization & X-Emby-Authorization). */
+    private fun authHeaders(clientId: String, isEmby: Boolean = false): Map<String, String> {
+        val value = "MediaBrowser Client=\"MonCloudi\", Device=\"PC\", DeviceId=\"$clientId\", Version=\"5.0.0\""
+        return if (isEmby) mapOf("X-Emby-Authorization" to value, "Authorization" to value)
+        else mapOf("Authorization" to value, "X-Emby-Authorization" to value)
+    }
 
     /**
-     * Broadcasts "Who is JellyfinServer?" on UDP port 7359 to auto-discover Jellyfin servers on LAN.
+     * Broadcasts Jellyfin & Emby UDP discovery probes on port 7359 to auto-discover servers on LAN.
      * Best-effort: returns empty list if broadcast is unavailable or no server answers.
      */
-    suspend fun discoverLanServers(timeoutMs: Int = 1_500): List<DiscoveredServer> = withContext(Dispatchers.IO) {
+    suspend fun discoverLanServers(timeoutMs: Int = 1_500, isEmby: Boolean = false): List<DiscoveredServer> = withContext(Dispatchers.IO) {
         val found = LinkedHashMap<String, DiscoveredServer>()
         runCatching {
             DatagramSocket().use { socket ->
                 socket.broadcast = true
                 socket.soTimeout = 400
-                val payload = "Who is JellyfinServer?".toByteArray(Charsets.UTF_8)
                 val target = InetAddress.getByName("255.255.255.255")
-                socket.send(DatagramPacket(payload, payload.size, target, 7359))
+                val probes = if (isEmby) listOf("who is EmbyServer?", "Who is JellyfinServer?") else listOf("Who is JellyfinServer?", "who is EmbyServer?")
+                probes.forEach { probe ->
+                    val payload = probe.toByteArray(Charsets.UTF_8)
+                    socket.send(DatagramPacket(payload, payload.size, target, 7359))
+                }
                 val deadline = System.currentTimeMillis() + timeoutMs
                 val buffer = ByteArray(2048)
                 while (System.currentTimeMillis() < deadline) {
@@ -90,7 +96,7 @@ object JellyfinClient {
             app.post(
                 "$server/QuickConnect/Initiate",
                 requestBody = "{}".toRequestBody("application/json".toMediaType()),
-                headers = mapOf("Authorization" to authHeader(clientId)),
+                headers = authHeaders(clientId),
                 timeout = 15,
             )
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -117,7 +123,7 @@ object JellyfinClient {
         val server = normalize(serverUrl)
         val encoded = URLEncoder.encode(secret, Charsets.UTF_8)
         val check = runCatching {
-            app.get("$server/QuickConnect/Connect?secret=$encoded", headers = mapOf("Authorization" to authHeader(clientId)), timeout = 10, cacheTime = 0)
+            app.get("$server/QuickConnect/Connect?secret=$encoded", headers = authHeaders(clientId), timeout = 10, cacheTime = 0)
         }.getOrNull() ?: return null
         if (check.code !in 200..299) {
             runCatching { check.body.close() }
@@ -130,7 +136,7 @@ object JellyfinClient {
         val authRes = app.post(
             "$server/Users/AuthenticateWithQuickConnect",
             requestBody = body,
-            headers = mapOf("Authorization" to authHeader(clientId)),
+            headers = authHeaders(clientId),
             timeout = 15,
         )
         if (authRes.code !in 200..299) {
@@ -145,7 +151,8 @@ object JellyfinClient {
      * Throws a clear French error on failure (bad credentials, unreachable server…); the
      * settings screen displays [Throwable.message] as-is.
      */
-    suspend fun authenticate(serverUrl: String, clientId: String, username: String, password: String): Auth {
+    suspend fun authenticate(serverUrl: String, clientId: String, username: String, password: String, isEmby: Boolean = false): Auth {
+        val brand = if (isEmby) "Emby" else "Jellyfin"
         val server = normalize(serverUrl)
         require(server.isNotEmpty()) { "Adresse du serveur vide." }
         val body = mapper.writeValueAsString(mapOf("Username" to username, "Pw" to password))
@@ -154,13 +161,13 @@ object JellyfinClient {
             app.post(
                 "$server/Users/AuthenticateByName",
                 requestBody = body,
-                headers = mapOf("Authorization" to authHeader(clientId)),
+                headers = authHeaders(clientId, isEmby),
                 timeout = 15,
             )
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Throwable) {
-            error("Serveur injoignable : vérifiez l'adresse et que Jellyfin est démarré.")
+            error("Serveur injoignable : vérifiez l'adresse et que $brand est démarré.")
         }
         if (response.code == 401) {
             runCatching { response.body.close() }
@@ -173,15 +180,15 @@ object JellyfinClient {
         val root = try {
             mapper.readTree(response.text)
         } catch (e: Throwable) {
-            error("Réponse illisible du serveur Jellyfin.")
+            error("Réponse illisible du serveur $brand.")
         }
-        return parseAuth(server, root, fallbackUser = username)
+        return parseAuth(server, root, fallbackUser = username, defaultBrand = brand)
     }
 
-    private suspend fun parseAuth(server: String, root: com.fasterxml.jackson.databind.JsonNode, fallbackUser: String): Auth {
+    private suspend fun parseAuth(server: String, root: com.fasterxml.jackson.databind.JsonNode, fallbackUser: String, defaultBrand: String = "Jellyfin"): Auth {
         val realName = serverName(server)?.takeIf { it.isNotBlank() }
             ?: runCatching { java.net.URI(server).host }.getOrNull()?.takeIf { it.isNotBlank() }
-            ?: "Jellyfin"
+            ?: defaultBrand
         return Auth(
             token = root.str("AccessToken") ?: error("Le serveur n'a pas retourné de token d'accès."),
             userId = root.get("User").str("Id") ?: error("Le serveur n'a pas retourné l'identifiant utilisateur."),

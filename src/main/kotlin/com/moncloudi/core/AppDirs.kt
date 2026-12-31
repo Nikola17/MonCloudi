@@ -42,4 +42,18 @@ object AppDirs {
 
     val backups: File get() = File(root, "backups").apply { mkdirs() }
     val cache: File get() = File(root, "cache").apply { mkdirs() }
+
+    /** Downloads directory (matches DownloadManager.folder), plus Recordings subfolder for Live DVR. */
+    val downloads: File
+        get() {
+            val configured = runCatching { Store.settings.downloadDir }.getOrNull()?.takeIf { it.isNotBlank() }
+            val dir = configured?.let(::File) ?: run {
+                val home = System.getProperty("user.home")
+                val isMac = System.getProperty("os.name").lowercase().contains("mac")
+                File(home, if (isMac) "Movies/MonCloudi" else "Videos/MonCloudi")
+            }
+            return dir.apply { mkdirs() }
+        }
+
+    val recordings: File get() = File(downloads, "Recordings").apply { mkdirs() }
 }

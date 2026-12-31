@@ -35,6 +35,9 @@ import kotlinx.coroutines.withContext
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.URLEncoder
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 data class IptvChannel(
     val id: String,
@@ -46,7 +49,13 @@ data class IptvChannel(
     val streamId: String? = null,
     val containerExt: String? = null,
     val epgId: String? = null,
-)
+    val tvArchive: Int = 0,
+    val tvArchiveDuration: Int = 0,
+    val stalkerCmd: String? = null,
+    val isRadio: Boolean = false,
+) {
+    val supportsCatchup: Boolean get() = tvArchive > 0 && !streamId.isNullOrBlank()
+}
 
 data class EpgProgram(
     val title: String,
@@ -69,6 +78,7 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
     private val loadMutex = Mutex()
     @Volatile private var allItems: List<IptvChannel>? = null
     @Volatile private var m3uGuideUrl: String? = null
+    @Volatile private var stalkerToken: String? = null
 
     val guide = EpgStore(account.id.ifBlank { Integer.toHexString(account.url.hashCode()) })
 
@@ -87,6 +97,16 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
     private fun headersMap(): Map<String, String> =
         if (account.userAgent.isNotBlank()) mapOf("User-Agent" to account.userAgent) else emptyMap()
 
+    private fun stalkerHeaders(token: String? = stalkerToken): Map<String, String> = buildMap {
+        val mac = account.macAddress.trim().uppercase().ifBlank { "00:1A:79:00:00:00" }
+        val encodedMac = URLEncoder.encode(mac, "UTF-8")
+        put("Cookie", "mac=$encodedMac; stb_lang=fr; timezone=Europe/Paris")
+        put("User-Agent", account.userAgent.ifBlank { "Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG200 stbapp ver: 2 rev: 250 Safari/533.3" })
+        put("X-User-Agent", "Model: MAG250; Link: WiFi")
+        put("Accept", "application/json, text/plain, */*")
+        if (!token.isNullOrBlank()) put("Authorization", "Bearer $token")
+    }
+
     private fun xtreamUrl(action: String, extra: String = ""): String {
         val u = URLEncoder.encode(account.username, "UTF-8")
         val p = URLEncoder.encode(account.password, "UTF-8")
@@ -100,6 +120,22 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
             "$mainUrl/xmltv.php?username=$u&password=$p"
         }
         IptvType.M3U -> m3uGuideUrl
+        IptvType.STALKER -> null
+    }
+
+    fun buildCatchupUrl(ch: IptvChannel, startMs: Long, stopMs: Long): String? {
+        if (account.type != IptvType.XTREAM || !ch.supportsCatchup) return null
+        val sid = ch.streamId ?: return null
+        val durationMin = (((stopMs - startMs) / 60_000L).toInt()).coerceIn(5, 360)
+        return buildXtreamCatchupUrl(
+            baseUrl = mainUrl,
+            username = account.username,
+            password = account.password,
+            streamId = sid,
+            startMs = startMs,
+            durationMinutes = durationMin,
+            ext = "ts",
+        )
     }
 
     suspend fun ensureLoaded(): List<IptvChannel> {
@@ -107,7 +143,11 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
         return loadMutex.withLock {
             allItems?.let { return@withLock it }
             val items = withContext(Dispatchers.IO) {
-                if (account.type == IptvType.XTREAM) loadXtream() else loadM3u()
+                when (account.type) {
+                    IptvType.XTREAM -> loadXtream()
+                    IptvType.M3U -> loadM3u()
+                    IptvType.STALKER -> loadStalker()
+                }
             }
             allItems = items
             TvLogger.info("IPTV ${account.name} : ${items.size} éléments chargés")
@@ -153,11 +193,66 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
             .getOrElse { raw.trim() }
     }
 
-    private suspend fun fetchJson(url: String): JsonNode? = runCatching {
-        val res = app.get(url, headers = headersMap(), timeout = 30)
+    private suspend fun fetchJson(url: String, customHeaders: Map<String, String> = headersMap()): JsonNode? = runCatching {
+        val res = app.get(url, headers = customHeaders, timeout = 30)
         if (res.code !in 200..299) return null
         tvMapper.readTree(res.text)
     }.getOrNull()
+
+    private suspend fun ensureStalkerToken(): String {
+        stalkerToken?.takeIf { it.isNotBlank() }?.let { return it }
+        val portal = normalizeStalkerPortalUrl(account.url)
+        val hsResp = app.get("$portal?type=stb&action=handshake&token=&JsHttpRequest=1-xml", headers = stalkerHeaders(null), timeout = 20)
+        val tok = parseStalkerHandshake(hsResp.text) ?: error("Stalker handshake refusé (vérifiez URL et MAC)")
+        stalkerToken = tok
+        // Profile registration activates the STB session on Ministra/Stalker servers
+        runCatching {
+            val macEnc = URLEncoder.encode(account.macAddress.trim().uppercase(), "UTF-8")
+            app.get(
+                "$portal?type=stb&action=get_profile&hd=1&stb_type=MAG250&sn=0000000000000&device_id=$macEnc&JsHttpRequest=1-xml",
+                headers = stalkerHeaders(tok),
+                timeout = 15,
+            )
+        }
+        return tok
+    }
+
+    private suspend fun loadStalker(): List<IptvChannel> {
+        val portal = normalizeStalkerPortalUrl(account.url)
+        val tok = ensureStalkerToken()
+        val hdrs = stalkerHeaders(tok)
+        val genresText = runCatching {
+            app.get("$portal?type=itv&action=get_genres&JsHttpRequest=1-xml", headers = hdrs, timeout = 20).text
+        }.getOrDefault("")
+        val genres = parseStalkerGenres(genresText)
+        val chResp = app.get("$portal?type=itv&action=get_all_channels&JsHttpRequest=1-xml", headers = hdrs, timeout = 35)
+        if (chResp.code !in 200..299) return emptyList()
+        val baseOrigin = portal.substringBefore("/portal.php").substringBefore("/server/load.php").trimEnd('/')
+        return parseStalkerChannels(chResp.text, genres, baseOrigin)
+    }
+
+    private suspend fun resolveStalkerLink(cmd: String): String? {
+        val direct = cleanStalkerCmd(cmd)
+        if (direct.startsWith("http", ignoreCase = true) && !cmd.contains("localhost", true) && !cmd.contains("127.0.0.1")) {
+            // Try create_link first (required by tokenized portals), fall back to direct URL
+            val portal = normalizeStalkerPortalUrl(account.url)
+            val tok = runCatching { ensureStalkerToken() }.getOrNull()
+            if (tok != null) {
+                val encCmd = URLEncoder.encode(cmd, "UTF-8")
+                val res = runCatching {
+                    app.get("$portal?type=itv&action=create_link&cmd=$encCmd&series=&forced_storage=0&disable_ad=0&JsHttpRequest=1-xml", headers = stalkerHeaders(tok), timeout = 15)
+                }.getOrNull()
+                val created = res?.text?.let(::parseStalkerCreateLink)
+                if (!created.isNullOrBlank()) return created
+            }
+            return direct
+        }
+        val portal = normalizeStalkerPortalUrl(account.url)
+        val tok = ensureStalkerToken()
+        val encCmd = URLEncoder.encode(cmd, "UTF-8")
+        val res = app.get("$portal?type=itv&action=create_link&cmd=$encCmd&series=&forced_storage=0&disable_ad=0&JsHttpRequest=1-xml", headers = stalkerHeaders(tok), timeout = 15)
+        return parseStalkerCreateLink(res.text)
+    }
 
     private suspend fun loadXtream(): List<IptvChannel> {
         val result = mutableListOf<IptvChannel>()
@@ -174,6 +269,10 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
                 val group = cats[n.path("category_id").asText()] ?: "TV en direct"
                 val logo = n.path("stream_icon").asText().takeIf { it.startsWith("http") }
                 val epgId = n.path("epg_channel_id").asText().takeIf { it.isNotBlank() }
+                val archive = n.path("tv_archive").asInt(0)
+                val archiveDur = n.path("tv_archive_duration").asInt(0)
+                val streamType = n.path("stream_type").asText("").lowercase()
+                val radio = streamType.contains("radio") || isRadioChannel(title, group)
                 result += IptvChannel(
                     id = "live:$id",
                     name = title,
@@ -183,6 +282,9 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
                     type = TvType.Live,
                     streamId = id,
                     epgId = epgId,
+                    tvArchive = archive,
+                    tvArchiveDuration = archiveDur,
+                    isRadio = radio,
                 )
             }
         }
@@ -240,11 +342,13 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
         val logoRx = Regex("""tvg-logo="([^"]+)"""")
         val groupRx = Regex("""group-title="([^"]+)"""")
         val idRx = Regex("""tvg-id="([^"]+)"""")
+        val radioRx = Regex("""radio="true"""", RegexOption.IGNORE_CASE)
         val epgHeaderRx = Regex("""(?:url-tvg|x-tvg-url)="([^"]+)"""")
         var curName = ""
         var curGroup = "TV en direct"
         var curLogo: String? = null
         var curEpgId: String? = null
+        var curRadio = false
         var idx = 0
         BufferedReader(InputStreamReader(res.body.byteStream(), Charsets.UTF_8)).use { reader ->
             while (true) {
@@ -256,6 +360,7 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
                     curGroup = groupRx.find(line)?.groupValues?.getOrNull(1)?.ifBlank { "TV en direct" } ?: "TV en direct"
                     curEpgId = idRx.find(line)?.groupValues?.getOrNull(1)?.ifBlank { null }
                     curName = line.substringAfterLast(",", "").trim()
+                    curRadio = radioRx.containsMatchIn(line) || isRadioChannel(curName, curGroup)
                 } else if (line.startsWith("http")) {
                     val tvType = when {
                         line.contains("/movie/", true) -> TvType.Movie
@@ -274,10 +379,12 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
                             streamUrl = line,
                             type = tvType,
                             epgId = curEpgId,
+                            isRadio = curRadio,
                         )
                     }
                     curName = ""
                     curEpgId = null
+                    curRadio = false
                 }
             }
         }
@@ -329,7 +436,6 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
                     plot = nowText
                 }
             }
-            // Playlist M3U : une entrée "série" est déjà l'épisode unitaire (URL directe) → lisible comme un film.
             TvType.TvSeries -> if (account.type == IptvType.M3U) loadM3uEntryAsMovie(ch, url) else loadXtreamSeries(ch, url)
             else -> newMovieLoadResponse(ch.name, url, TvType.Movie, ch.streamUrl) {
                 posterUrl = ch.logo
@@ -338,8 +444,6 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
         }
     }
 
-    /** Entrée "série" d'une playlist M3U : l'URL de la playlist est déjà l'épisode unitaire.
-     *  Exposée comme un MovieLoadResponse lisible ; le label SxxExx du nom est parsé s'il est présent. */
     private suspend fun loadM3uEntryAsMovie(ch: IptvChannel, url: String): LoadResponse {
         val epMatch = Regex("""[Ss](\d{1,2})\s*[Ee](\d{1,3})""").find(ch.name)
         val epLabel = epMatch?.let { "S${it.groupValues[1].toInt()}·E${it.groupValues[2].toInt()}" }
@@ -412,22 +516,29 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit,
     ): Boolean {
-        if (!data.startsWith("http")) return false
+        val resolvedData = if (data.startsWith("stalker-cmd:")) {
+            val cmd = data.removePrefix("stalker-cmd:")
+            runCatching { resolveStalkerLink(cmd) }.getOrNull() ?: return false
+        } else {
+            data
+        }
+        if (!resolvedData.startsWith("http")) return false
         val linkType = when {
-            data.contains(".m3u8", ignoreCase = true) -> ExtractorLinkType.M3U8
-            data.contains(".mpd", ignoreCase = true) -> ExtractorLinkType.DASH
+            resolvedData.contains(".m3u8", ignoreCase = true) -> ExtractorLinkType.M3U8
+            resolvedData.contains(".mpd", ignoreCase = true) -> ExtractorLinkType.DASH
             else -> ExtractorLinkType.VIDEO
         }
+        val hdrs = if (account.type == IptvType.STALKER) stalkerHeaders() else headersMap()
         callback(
-            newExtractorLink(name, "$name · Direct", data, linkType) {
-                this.headers = headersMap()
+            newExtractorLink(name, "$name · Direct", resolvedData, linkType) {
+                this.headers = hdrs
             },
         )
-        if (account.type == IptvType.XTREAM && data.endsWith(".m3u8")) {
-            val tsUrl = data.removeSuffix(".m3u8") + ".ts"
+        if (account.type == IptvType.XTREAM && resolvedData.endsWith(".m3u8")) {
+            val tsUrl = resolvedData.removeSuffix(".m3u8") + ".ts"
             callback(
                 newExtractorLink(name, "$name · MPEG-TS", tsUrl, ExtractorLinkType.VIDEO) {
-                    this.headers = headersMap()
+                    this.headers = hdrs
                 },
             )
         }
@@ -435,6 +546,110 @@ class IptvProvider(val account: IptvAccount) : MainAPI() {
     }
 
     companion object {
+        private val catchupFmt = DateTimeFormatter.ofPattern("yyyy-MM-dd:HH-mm")
+
+        fun isRadioChannel(name: String, group: String): Boolean {
+            val hay = "$name $group".lowercase()
+            return "radio" in hay || "fm " in hay || " fm" in hay || "webradio" in hay
+        }
+
+        /** Standard Xtream Codes timeshift / catch-up URL builder (unit tested). */
+        fun buildXtreamCatchupUrl(
+            baseUrl: String,
+            username: String,
+            password: String,
+            streamId: String,
+            startMs: Long,
+            durationMinutes: Int,
+            ext: String = "ts",
+            zoneId: ZoneId = ZoneId.of("UTC"),
+        ): String {
+            val base = baseUrl.trim().trimEnd('/')
+            val u = URLEncoder.encode(username, "UTF-8")
+            val p = URLEncoder.encode(password, "UTF-8")
+            val startStr = Instant.ofEpochMilli(startMs).atZone(zoneId).format(catchupFmt)
+            val dur = durationMinutes.coerceAtLeast(1)
+            return "$base/timeshift/$u/$p/$dur/$startStr/$streamId.$ext"
+        }
+
+        /** Normalizes a Stalker / Ministra portal URL to its `portal.php` or `server/load.php` endpoint. */
+        fun normalizeStalkerPortalUrl(rawUrl: String): String {
+            val trimmed = rawUrl.trim().trimEnd('/')
+            return when {
+                trimmed.endsWith(".php", ignoreCase = true) -> trimmed
+                trimmed.endsWith("/c", ignoreCase = true) -> "${trimmed.dropLast(2)}/portal.php"
+                trimmed.contains("/stalker_portal", ignoreCase = true) -> "$trimmed/server/load.php"
+                else -> "$trimmed/portal.php"
+            }
+        }
+
+        fun parseStalkerHandshake(json: String): String? = runCatching {
+            tvMapper.readTree(json).path("js").path("token").asText().trim().takeIf { it.isNotEmpty() }
+        }.getOrNull()
+
+        fun parseStalkerGenres(json: String): Map<String, String> = runCatching {
+            val js = tvMapper.readTree(json).path("js")
+            if (!js.isArray) return emptyMap()
+            js.associate { g ->
+                g.path("id").asText() to g.path("title").asText("TV en direct").ifBlank { "TV en direct" }
+            }
+        }.getOrDefault(emptyMap())
+
+        fun cleanStalkerCmd(rawCmd: String): String {
+            val trimmed = rawCmd.trim()
+            val prefixes = listOf("ffmpeg ", "ffrt ", "ffrt2 ", "ffrt3 ", "ffrt4 ", "auto ", "solution ")
+            var out = trimmed
+            for (p in prefixes) {
+                if (out.startsWith(p, ignoreCase = true)) {
+                    out = out.substring(p.length).trim()
+                }
+            }
+            return out
+        }
+
+        fun parseStalkerCreateLink(json: String): String? = runCatching {
+            val cmd = tvMapper.readTree(json).path("js").path("cmd").asText().trim()
+            val cleaned = cleanStalkerCmd(cmd)
+            cleaned.takeIf { it.startsWith("http", ignoreCase = true) || it.startsWith("rtmp", ignoreCase = true) }
+        }.getOrNull()
+
+        fun parseStalkerChannels(
+            json: String,
+            genres: Map<String, String>,
+            portalOrigin: String = "",
+        ): List<IptvChannel> = runCatching {
+            val js = tvMapper.readTree(json).path("js")
+            val dataNode = if (js.isArray) js else js.path("data")
+            if (!dataNode.isArray) return emptyList()
+            dataNode.mapNotNull { ch ->
+                val id = ch.path("id").asText().takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val title = ch.path("name").asText().takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val cmd = ch.path("cmd").asText().trim().takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val group = genres[ch.path("tv_genre_id").asText()] ?: "TV en direct"
+                val rawLogo = ch.path("logo").asText().trim()
+                val logo = when {
+                    rawLogo.startsWith("http", true) -> rawLogo
+                    rawLogo.isNotBlank() && portalOrigin.isNotBlank() -> "$portalOrigin/misc/logos/320/$rawLogo"
+                    else -> null
+                }
+                val epgId = ch.path("xmltv_id").asText().takeIf { it.isNotBlank() }
+                IptvChannel(
+                    id = "stalker:$id",
+                    name = title,
+                    group = group,
+                    logo = logo,
+                    streamUrl = "stalker-cmd:$cmd",
+                    type = TvType.Live,
+                    streamId = id,
+                    epgId = epgId,
+                    tvArchive = ch.path("tv_archive").asInt(0),
+                    tvArchiveDuration = ch.path("tv_archive_duration").asInt(0),
+                    stalkerCmd = cmd,
+                    isRadio = isRadioChannel(title, group),
+                )
+            }
+        }.getOrDefault(emptyList())
+
         suspend fun test(account: IptvAccount): String {
             val provider = IptvProvider(account)
             val items = provider.ensureLoaded()

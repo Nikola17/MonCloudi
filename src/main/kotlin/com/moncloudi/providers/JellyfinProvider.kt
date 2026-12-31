@@ -43,20 +43,25 @@ private const val PAGE_SIZE = 60
  * and the player load directly. Never logged.
  */
 class JellyfinProvider(val account: MediaServerAccount) : MainAPI() {
-    override var name = "Jellyfin · ${account.name}"
+    private val isEmby get() = account.kind == com.moncloudi.core.MediaServerKind.EMBY
+    private val brand get() = if (isEmby) "Emby" else "Jellyfin"
+    override var name = "${if (account.kind == com.moncloudi.core.MediaServerKind.EMBY) "Emby" else "Jellyfin"} · ${account.name}"
     override var mainUrl = account.serverUrl.trimEnd('/')
     override var lang = "fr"
     override val hasMainPage = true
     override val supportedTypes = setOf(TvType.Movie, TvType.TvSeries)
 
-    private val scheme = "jellyfin://${account.id}"
+    private val scheme = "${if (account.kind == com.moncloudi.core.MediaServerKind.EMBY) "emby" else "jellyfin"}://${account.id}"
     private val server get() = account.serverUrl.trimEnd('/')
     private val uid = account.userId
 
-    /** Header sent with every API request; the token must never end up in a log message. */
-    private val authHeaders = mapOf(
-        "Authorization" to "MediaBrowser Client=\"MonCloudi\", Device=\"PC\", DeviceId=\"${account.clientId}\", Version=\"4.0.0\", Token=\"${account.accessToken}\"",
-    )
+    /** Headers sent with every API request (Jellyfin + Emby compatible); the token must never end up in a log message. */
+    private val authHeaders = buildMap {
+        val authVal = "MediaBrowser Client=\"MonCloudi\", Device=\"PC\", DeviceId=\"${account.clientId}\", Version=\"5.0.0\", Token=\"${account.accessToken}\""
+        put("Authorization", authVal)
+        put("X-Emby-Authorization", authVal)
+        if (account.accessToken.isNotBlank()) put("X-Emby-Token", account.accessToken)
+    }
 
     /**
      * Image URL carrying the auth as a query parameter: the UI loads images itself, so no
@@ -328,10 +333,10 @@ class JellyfinProvider(val account: MediaServerAccount) : MainAPI() {
 
         if (mediaSources.isEmpty()) {
             // Fallback when server returned no MediaSources array (older/custom servers).
-            callback(newExtractorLink(name, "Jellyfin · Direct Play",
+            callback(newExtractorLink(name, "$brand · Direct Play",
                 "$server/Videos/$itemId/stream?static=true&MediaSourceId=$itemId&api_key=${account.accessToken}",
                 ExtractorLinkType.VIDEO) { quality = 1080 })
-            callback(newExtractorLink(name, "Jellyfin · HLS",
+            callback(newExtractorLink(name, "$brand · HLS",
                 "$server/Videos/$itemId/master.m3u8?MediaSourceId=$itemId&VideoCodec=h264&AudioCodec=aac&api_key=${account.accessToken}",
                 ExtractorLinkType.M3U8) { quality = 1080 })
             return true
@@ -351,11 +356,11 @@ class JellyfinProvider(val account: MediaServerAccount) : MainAPI() {
                 else -> 1080
             }
             val summary = mediaSourceSummary(source, streams, quality)
-            val directLabel = listOf("Jellyfin · Direct Play", summary).filter { it.isNotBlank() }.joinToString(" · ")
+            val directLabel = listOf("$brand · Direct Play", summary).filter { it.isNotBlank() }.joinToString(" · ")
             callback(newExtractorLink(name, directLabel,
                 "$server/Videos/$itemId/stream?static=true&MediaSourceId=$msId&api_key=${account.accessToken}",
                 ExtractorLinkType.VIDEO) { this.quality = quality })
-            callback(newExtractorLink(name, "Jellyfin · HLS · ${if (quality >= 2160) "1080p" else "${quality}p"}",
+            callback(newExtractorLink(name, "$brand · HLS · ${if (quality >= 2160) "1080p" else "${quality}p"}",
                 "$server/Videos/$itemId/master.m3u8?MediaSourceId=$msId&VideoCodec=h264&AudioCodec=aac&api_key=${account.accessToken}",
                 ExtractorLinkType.M3U8) { this.quality = minOf(quality, 1080) })
 

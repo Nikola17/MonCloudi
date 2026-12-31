@@ -1,6 +1,7 @@
 package com.moncloudi.tv.player
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Typeface
 import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
@@ -15,9 +16,11 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -47,13 +50,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
+import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ClosedCaption
+import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.LiveTv
@@ -63,8 +70,10 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -108,11 +117,16 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.text.TextOutput
 import androidx.media3.exoplayer.text.TextRenderer
@@ -121,13 +135,19 @@ import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import com.lagradost.cloudstream3.TvType
 import com.moncloudi.tv.core.ExternalSubtitle
+import com.moncloudi.tv.core.LiveEpgSlot
 import com.moncloudi.tv.core.PlaySession
 import com.moncloudi.tv.core.TvLogger
 import com.moncloudi.tv.core.TvStore
 import com.moncloudi.tv.plugins.TvPluginManager
+import com.moncloudi.tv.providers.LiveRecordingHandle
 import com.moncloudi.tv.providers.StremioHub
+import com.moncloudi.tv.providers.TvBingeMatcher
+import com.moncloudi.tv.providers.TvDownloadManager
 import com.moncloudi.tv.providers.TvEnrichment
 import com.moncloudi.tv.providers.TvMediaServerSync
+import com.moncloudi.tv.providers.TvTrackers
+import com.moncloudi.tv.providers.TvWatchNext
 import com.moncloudi.tv.ui.AppFonts
 import com.moncloudi.tv.ui.CsColors
 import com.moncloudi.tv.ui.Text
@@ -136,13 +156,170 @@ import com.moncloudi.tv.ui.TvFocusBox
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
+import java.nio.ByteBuffer
 import java.time.Instant
 import java.time.ZoneId
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
+import kotlin.math.min
 import kotlin.math.roundToInt
 
-private enum class TrackPanel { NONE, SOURCES, AUDIO, SUBTITLES, SPEED, EPISODES, CHANNELS }
+private enum class TrackPanel { NONE, SOURCES, AUDIO, SUBTITLES, SPEED, EPISODES, CHANNELS, EPG_OVERLAY }
+
+internal data class BufferPresetConfig(
+    val minBufferMs: Int,
+    val maxBufferMs: Int,
+    val playbackBufferMs: Int,
+    val rebufferMs: Int,
+)
+
+internal fun bufferPresetConfig(preset: String): BufferPresetConfig = when (preset.lowercase()) {
+    "low" -> BufferPresetConfig(3_000, 10_000, 1_000, 2_000)
+    "large" -> BufferPresetConfig(30_000, 120_000, 4_000, 8_000)
+    else -> BufferPresetConfig(15_000, 50_000, 2_500, 5_000)
+}
+
+internal fun formatAudioDelayMs(delayMs: Long): String = when {
+    delayMs > 0L -> "+$delayMs ms"
+    delayMs < 0L -> "−${abs(delayMs)} ms"
+    else -> "0 ms"
+}
+
+/** Bounds consecutive auto-skip attempts on dead live channels so playback never infinite-loops. */
+private object TvLiveDeadSkipState {
+    private val streak = AtomicInteger(0)
+    fun reset() { streak.set(0) }
+    fun recordFailAndCanSkip(maxStreak: Int = 5): Boolean = streak.incrementAndGet() <= maxStreak
+}
+
+/**
+ * Real-time PCM lip-sync AudioProcessor for Media3 1.6.1:
+ * - Positive delayMs buffers PCM frames in a circular FIFO to delay audio cleanly without rebuffering.
+ * - Negative delayMs trims initial PCM frames to advance audio relative to video.
+ */
+@OptIn(UnstableApi::class)
+private class AudioDelayProcessor(
+    private val delayMsProvider: () -> Long,
+) : BaseAudioProcessor() {
+    private var sampleRate = 48_000
+    private var bytesPerFrame = 4
+    private var ring = ByteArray(0)
+    private var head = 0
+    private var size = 0
+    private var lastAppliedDelayMs = 0L
+    private var dropBytesRemaining = 0
+
+    override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
+        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT || inputAudioFormat.bytesPerFrame <= 0) {
+            return AudioProcessor.AudioFormat.NOT_SET
+        }
+        sampleRate = inputAudioFormat.sampleRate.coerceAtLeast(8_000)
+        bytesPerFrame = inputAudioFormat.bytesPerFrame
+        // Ring capacity up to 4 seconds of PCM audio
+        val maxBytes = (sampleRate * 4 * bytesPerFrame).coerceAtLeast(bytesPerFrame * 1024)
+        ring = ByteArray(maxBytes)
+        head = 0
+        size = 0
+        lastAppliedDelayMs = delayMsProvider()
+        dropBytesRemaining = if (lastAppliedDelayMs < 0L) msToAlignedBytes(abs(lastAppliedDelayMs)) else 0
+        return inputAudioFormat
+    }
+
+    private fun msToAlignedBytes(ms: Long): Int {
+        val frames = ((ms.coerceIn(0L, 3_500L) * sampleRate) / 1000L).toInt()
+        return frames * bytesPerFrame
+    }
+
+    private fun writeRing(src: ByteBuffer, count: Int) {
+        if (ring.isEmpty() || count <= 0) return
+        val cap = ring.size
+        var rem = count
+        while (rem > 0) {
+            val writePos = (head + size) % cap
+            val space = cap - size
+            if (space <= 0) {
+                // Overwrite oldest frame if capacity hit
+                head = (head + bytesPerFrame) % cap
+                size -= bytesPerFrame
+                continue
+            }
+            val chunk = min(rem, min(space, cap - writePos))
+            src.get(ring, writePos, chunk)
+            size += chunk
+            rem -= chunk
+        }
+    }
+
+    private fun readRing(dst: ByteBuffer, count: Int) {
+        val cap = ring.size
+        var rem = min(count, size)
+        while (rem > 0) {
+            val chunk = min(rem, cap - head)
+            dst.put(ring, head, chunk)
+            head = (head + chunk) % cap
+            size -= chunk
+            rem -= chunk
+        }
+    }
+
+    override fun queueInput(inputBuffer: ByteBuffer) {
+        val remaining = inputBuffer.remaining()
+        if (remaining <= 0) return
+        val curDelay = delayMsProvider()
+        if (curDelay != lastAppliedDelayMs) {
+            if (curDelay < lastAppliedDelayMs && curDelay < 0L) {
+                dropBytesRemaining += msToAlignedBytes(lastAppliedDelayMs.coerceAtMost(0L) - curDelay)
+            } else if (curDelay >= 0L) {
+                dropBytesRemaining = 0
+            }
+            lastAppliedDelayMs = curDelay
+        }
+
+        if (curDelay < 0L && dropBytesRemaining > 0) {
+            val toDrop = min(remaining, dropBytesRemaining) / bytesPerFrame * bytesPerFrame
+            if (toDrop > 0) {
+                inputBuffer.position(inputBuffer.position() + toDrop)
+                dropBytesRemaining -= toDrop
+            }
+        }
+
+        val left = inputBuffer.remaining()
+        if (left <= 0) return
+
+        val targetDelayBytes = if (curDelay > 0L) msToAlignedBytes(curDelay) else 0
+        if (targetDelayBytes == 0 && size == 0) {
+            val out = replaceOutputBuffer(left)
+            out.put(inputBuffer)
+            out.flip()
+            return
+        }
+
+        writeRing(inputBuffer, left)
+        val avail = (size - targetDelayBytes).coerceAtLeast(0) / bytesPerFrame * bytesPerFrame
+        if (avail > 0) {
+            val out = replaceOutputBuffer(avail)
+            readRing(out, avail)
+            out.flip()
+        }
+    }
+
+    override fun onFlush() {
+        head = 0
+        size = 0
+        val d = delayMsProvider()
+        lastAppliedDelayMs = d
+        dropBytesRemaining = if (d < 0L) msToAlignedBytes(abs(d)) else 0
+    }
+
+    override fun onReset() {
+        ring = ByteArray(0)
+        head = 0
+        size = 0
+        dropBytesRemaining = 0
+    }
+}
 
 private data class ExoTrackOption(
     val label: String,
@@ -289,9 +466,21 @@ fun TvPlayerScreen(
     // Subtitle sync delay (real-time via OffsetTextRenderer) + dynamic OpenSubtitles v3 lookup
     var subDelaySec by remember(session) { mutableFloatStateOf(settings.subtitleDelaySec) }
     val subtitleDelayUs = remember(session) { AtomicLong((settings.subtitleDelaySec * 1_000_000f).toLong()) }
+    // Audio lip-sync delay (real-time via AudioDelayProcessor)
+    var audioDelayMs by remember(session) { mutableLongStateOf(settings.audioDelayMs) }
+    val audioDelayMsAtomic = remember(session) { AtomicLong(settings.audioDelayMs) }
     var extraSubtitles by remember(session) { mutableStateOf<List<ExternalSubtitle>>(emptyList()) }
     var onlineSubsLoading by remember(session) { mutableStateOf(false) }
     var subtitleReloadVersion by remember(session) { mutableIntStateOf(0) }
+
+    // v5 Cinema Pro & Live TV Pro states
+    var showStillWatching by remember(session) { mutableStateOf(false) }
+    var prefetchedNext by remember(session) { mutableStateOf(false) }
+    var scrobbledStart by remember(session) { mutableStateOf(false) }
+    var numericChannelDigits by remember(session) { mutableStateOf("") }
+    var liveEpgList by remember(session) { mutableStateOf(session.liveEpgSlots) }
+    var activeRecording by remember(session) { mutableStateOf<LiveRecordingHandle?>(null) }
+    var recordingSec by remember(session) { mutableLongStateOf(0L) }
 
     // Async director & IMDb ID backfill (for movies launched quickly before Details enrichment finished)
     var resolvedDirector by remember(session) { mutableStateOf(session.director) }
@@ -326,6 +515,7 @@ fun TvPlayerScreen(
     }
 
     val player = remember(session) {
+        val audioDelayProc = AudioDelayProcessor { audioDelayMsAtomic.get() }
         val renderersFactory = object : DefaultRenderersFactory(context) {
             override fun buildTextRenderers(
                 ctx: Context,
@@ -344,8 +534,24 @@ fun TvPlayerScreen(
                     }
                 }
             }
+
+            override fun buildAudioSink(
+                ctx: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean,
+            ): AudioSink = DefaultAudioSink.Builder(ctx)
+                .setEnableFloatOutput(enableFloatOutput)
+                .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                .setAudioProcessors(arrayOf(audioDelayProc))
+                .build()
         }
-        ExoPlayer.Builder(context, renderersFactory).build().apply {
+        val bufCfg = bufferPresetConfig(settings.networkBufferPreset)
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(bufCfg.minBufferMs, bufCfg.maxBufferMs, bufCfg.playbackBufferMs, bufCfg.rebufferMs)
+            .build()
+        ExoPlayer.Builder(context, renderersFactory)
+            .setLoadControl(loadControl)
+            .build().apply {
             playWhenReady = true
             playbackParameters = PlaybackParameters(if (session.isLive) 1.0f else settings.playbackSpeed)
             videoChangeFrameRateStrategy = if (settings.autoFrameRate) {
@@ -359,6 +565,87 @@ fun TvPlayerScreen(
                 .setPreferredAudioLanguages(*audioLangs)
                 .setPreferredTextLanguages(*subLangs)
                 .build()
+        }
+    }
+
+    fun adjustAudioDelay(deltaMs: Long, reset: Boolean = false) {
+        val next = if (reset) 0L else (audioDelayMs + deltaMs).coerceIn(-2_000L, 2_000L)
+        audioDelayMs = next
+        audioDelayMsAtomic.set(next)
+        TvStore.updateSettings { it.copy(audioDelayMs = next) }
+        fallbackNotice = "Décalage audio : ${formatAudioDelayMs(next)}"
+        bumpHud(true)
+    }
+
+    fun quickToggleSubtitles() {
+        val currentlyDisabled = player.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !currentlyDisabled)
+            .build()
+        fallbackNotice = if (currentlyDisabled) "Sous-titres activés" else "Sous-titres désactivés"
+        bumpHud(true)
+    }
+
+    fun openInExternalPlayer() {
+        runCatching {
+            player.pause()
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(Uri.parse(currentLink.url), "video/*")
+                putExtra("title", session.title)
+                if (currentLink.headers.isNotEmpty()) {
+                    val hdrArray = currentLink.headers.entries.flatMap { listOf(it.key, it.value) }.toTypedArray()
+                    putExtra("headers", hdrArray)
+                }
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(Intent.createChooser(intent, "Ouvrir avec un lecteur externe / Cast").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure {
+            fallbackNotice = "Aucun lecteur externe compatible trouvé"
+        }
+    }
+
+    fun toggleLiveRecording() {
+        val cur = activeRecording
+        if (cur != null) {
+            cur.stop()
+            activeRecording = null
+            recordingSec = 0L
+            fallbackNotice = "Enregistrement DVR sauvegardé dans Téléchargements & DVR"
+        } else {
+            val handle = TvDownloadManager.startLiveRecording(
+                context = context,
+                channelTitle = session.title,
+                programSubtitle = session.liveProgramLabel ?: session.subtitle,
+                posterUrl = session.posterUrl,
+                streamUrl = currentLink.url,
+                headers = currentLink.headers,
+            )
+            activeRecording = handle
+            recordingSec = 0L
+            fallbackNotice = "● Enregistrement DVR démarré"
+        }
+        bumpHud(true)
+    }
+
+    fun openLiveEpgOverlay() {
+        activePanel = if (activePanel == TrackPanel.EPG_OVERLAY) TrackPanel.NONE else TrackPanel.EPG_OVERLAY
+        bumpHud(true)
+        if (activePanel == TrackPanel.EPG_OVERLAY && session.onRefreshLiveEpg != null) {
+            scope.launch {
+                runCatching { session.onRefreshLiveEpg.invoke() }.onSuccess { if (it.isNotEmpty()) liveEpgList = it }
+            }
+        }
+    }
+
+    fun commitNumericChannel() {
+        val digits = numericChannelDigits
+        numericChannelDigits = ""
+        val num = digits.toIntOrNull() ?: return
+        val idx = num - 1
+        if (idx in session.channels.indices && session.onPickChannel != null) {
+            session.onPickChannel.invoke(idx)
+        } else {
+            fallbackNotice = "Chaîne #$num introuvable"
         }
     }
 
@@ -529,19 +816,46 @@ fun TvPlayerScreen(
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+                if (!session.isLive && durMs > 10_000L && scrobbledStart) {
+                    val pct = (player.currentPosition.toFloat() / durMs.toFloat()) * 100f
+                    TvTrackers.scrobble(
+                        action = if (playing) "start" else "pause",
+                        title = session.title,
+                        imdbId = resolvedImdbId,
+                        isSeries = isSeries,
+                        season = session.season,
+                        episode = session.episodeNumber,
+                        progressPercent = pct,
+                    )
+                }
             }
 
             override fun onPlaybackStateChanged(state: Int) {
                 isBuffering = state == Player.STATE_BUFFERING
                 if (state == Player.STATE_READY) {
+                    if (session.isLive) TvLiveDeadSkipState.reset()
                     val d = player.duration
                     if (d > 0) durMs = d
+                    if (!session.isLive && !scrobbledStart) {
+                        scrobbledStart = true
+                        val pct = if (d > 0L) (player.currentPosition.toFloat() / d.toFloat()) * 100f else 0f
+                        TvTrackers.scrobble("start", session.title, resolvedImdbId, isSeries, session.season, session.episodeNumber, pct)
+                    }
                 }
                 if (state == Player.STATE_ENDED && !session.isLive) {
                     if (player.duration >= 30_000L) {
                         TvStore.setWatched(session.apiName, session.episodeData, true)
-                        if (TvStore.settings.autoPlayNextEpisode && session.nextEpisode != null) {
-                            session.nextEpisode.invoke()
+                        TvTrackers.scrobble("stop", session.title, resolvedImdbId, isSeries, session.season, session.episodeNumber, 100f)
+                        val hasNext = session.onAutoNextEpisode != null || session.nextEpisode != null
+                        if (TvStore.settings.autoPlayNextEpisode && hasNext) {
+                            val limit = TvStore.settings.stillWatchingEpisodes
+                            if (limit > 0 && (session.consecutiveAutoPlayCount + 1) >= limit) {
+                                player.pause()
+                                showStillWatching = true
+                            } else {
+                                session.onAutoNextEpisode?.invoke(session.consecutiveAutoPlayCount + 1)
+                                    ?: session.nextEpisode?.invoke()
+                            }
                         } else {
                             bumpHud(true)
                         }
@@ -565,6 +879,12 @@ fun TvPlayerScreen(
                 if (nextIdx != null) {
                     fallbackNotice = "Source « ${currentLink.name} » en échec — bascule sur ${session.links[nextIdx].name}…"
                     sourceIndex = nextIdx
+                } else if (session.isLive && TvStore.settings.autoSkipDeadChannels && session.onNextChannel != null && TvLiveDeadSkipState.recordFailAndCanSkip()) {
+                    fallbackNotice = "Chaîne indisponible — passage automatique à la suivante…"
+                    scope.launch {
+                        delay(700)
+                        session.onNextChannel.invoke()
+                    }
                 } else {
                     errorMsg = "Erreur lecture (${error.errorCodeName}) : ${error.cause?.localizedMessage ?: error.localizedMessage ?: "flux illisible"}"
                     bumpHud(true)
@@ -573,12 +893,16 @@ fun TvPlayerScreen(
         }
         player.addListener(listener)
         onDispose {
+            runCatching { activeRecording?.stop(); activeRecording = null }
             runCatching { enhancer?.release(); enhancer = null }
             if (!session.isLive && player.duration > 10_000L && player.currentPosition > 5_000L) {
                 val pSec = player.currentPosition / 1000.0
                 val dSec = player.duration / 1000.0
                 TvStore.updateProgress(session.apiName, session.episodeData, pSec, dSec)
                 TvMediaServerSync.report(providerRef, session.episodeData, pSec, dSec, "stopped")
+                val pct = ((pSec / dSec) * 100.0).toFloat()
+                TvTrackers.scrobble("stop", session.title, resolvedImdbId, isSeries, session.season, session.episodeNumber, pct)
+                TvWatchNext.syncContinueWatching(context)
             }
             TvStore.flushWrites()
             player.removeListener(listener)
@@ -586,7 +910,15 @@ fun TvPlayerScreen(
         }
     }
 
-    // Periodic position, finish-time clock tick & progress saver (+ Plex/Jellyfin reporting)
+    // Numeric channel entry auto-zap after 1.2 s
+    LaunchedEffect(numericChannelDigits) {
+        if (numericChannelDigits.isNotEmpty()) {
+            delay(1_200)
+            commitNumericChannel()
+        }
+    }
+
+    // Periodic position, DVR timer, next-episode 45s prefetch, finish-time clock tick & progress saver
     var clockMinuteTick by remember { mutableLongStateOf(System.currentTimeMillis() / 30_000L) }
     LaunchedEffect(player) {
         var tick = 0
@@ -595,8 +927,16 @@ fun TvPlayerScreen(
             posMs = player.currentPosition.coerceAtLeast(0L)
             val d = player.duration
             if (d > 0) durMs = d
+            activeRecording?.let { rec -> recordingSec = rec.elapsedSec }
             clockMinuteTick = System.currentTimeMillis() / 30_000L
             tick++
+            if (!session.isLive && !prefetchedNext && session.onPrefetchNextEpisode != null && durMs > 60_000L) {
+                val rem = (durMs - posMs) / 1000L
+                if (rem in 1L..45L) {
+                    prefetchedNext = true
+                    launch { runCatching { session.onPrefetchNextEpisode.invoke() } }
+                }
+            }
             if (!session.isLive && tick % 8 == 0 && durMs > 10_000L && posMs > 5_000L) {
                 TvStore.updateProgress(session.apiName, session.episodeData, posMs / 1000.0, durMs / 1000.0)
                 TvMediaServerSync.report(providerRef, session.episodeData, posMs / 1000.0, durMs / 1000.0, if (isPlaying) "playing" else "paused")
@@ -688,6 +1028,36 @@ fun TvPlayerScreen(
                             true
                         } else false
                     }
+                    KeyEvent.KEYCODE_GUIDE, KeyEvent.KEYCODE_TV_DATA_SERVICE, KeyEvent.KEYCODE_G -> {
+                        if (session.isLive) {
+                            openLiveEpgOverlay()
+                            true
+                        } else false
+                    }
+                    KeyEvent.KEYCODE_LAST_CHANNEL, KeyEvent.KEYCODE_L -> {
+                        if (session.isLive && session.onLastChannel != null) {
+                            session.onLastChannel.invoke()
+                            true
+                        } else false
+                    }
+                    KeyEvent.KEYCODE_CAPTIONS, KeyEvent.KEYCODE_S -> {
+                        quickToggleSubtitles()
+                        true
+                    }
+                    in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9,
+                    in KeyEvent.KEYCODE_NUMPAD_0..KeyEvent.KEYCODE_NUMPAD_9 -> {
+                        if (session.isLive && session.onPickChannel != null) {
+                            val digit = if (native.keyCode in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9) {
+                                native.keyCode - KeyEvent.KEYCODE_0
+                            } else {
+                                native.keyCode - KeyEvent.KEYCODE_NUMPAD_0
+                            }
+                            if (numericChannelDigits.length < 4) {
+                                numericChannelDigits += digit.toString()
+                            }
+                            true
+                        } else false
+                    }
                     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
                         if (player.isPlaying) player.pause() else player.play()
                         bumpHud(true)
@@ -704,7 +1074,10 @@ fun TvPlayerScreen(
                         true
                     }
                     KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                        if (scrubMs != null) {
+                        if (numericChannelDigits.isNotEmpty()) {
+                            commitNumericChannel()
+                            true
+                        } else if (scrubMs != null) {
                             commitScrubNow()
                             true
                         } else if (!hudVisible) {
@@ -789,6 +1162,89 @@ fun TvPlayerScreen(
                     .padding(horizontal = 20.dp, vertical = 10.dp),
             ) {
                 Text(notice, color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
+            }
+        }
+
+        // Always-visible Live DVR Recording indicator pill at top-right (even when HUD hides!)
+        if (activeRecording != null) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 24.dp, end = 36.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(CsColors.Error.copy(alpha = 0.92f))
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(Icons.Default.FiberManualRecord, null, tint = Color.White, modifier = Modifier.size(12.dp))
+                androidx.compose.material3.Text(
+                    "REC ${formatMs(recordingSec * 1000L)}",
+                    color = Color.White,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                )
+            }
+        }
+
+        // Numeric channel entry OSD pill (0-9 remote keys)
+        if (numericChannelDigits.isNotEmpty()) {
+            val targetNum = numericChannelDigits.toIntOrNull()
+            val previewName = targetNum?.let { session.channels.getOrNull(it - 1)?.name }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = if (activeRecording != null) 66.dp else 24.dp, end = 36.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xF212141E))
+                    .border(1.5.dp, CsColors.Primary, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 22.dp, vertical = 12.dp),
+            ) {
+                Column(horizontalAlignment = Alignment.End) {
+                    androidx.compose.material3.Text(
+                        "CH ${numericChannelDigits.padStart(3, '0')}",
+                        color = Color.White,
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 2.sp,
+                    )
+                    if (!previewName.isNullOrBlank()) {
+                        androidx.compose.material3.Text(previewName, color = CsColors.Primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+
+        // « Vous regardez toujours ? » Still-Watching modal overlay
+        if (showStillWatching) {
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.82f)), contentAlignment = Alignment.Center) {
+                Column(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(CsColors.Surface)
+                        .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(18.dp))
+                        .padding(28.dp)
+                        .widthIn(max = 520.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text("Vous regardez toujours ?", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    Text(
+                        session.nextEpisodeTitle?.let { "Prochain épisode : $it" } ?: "La lecture a été mise en pause après plusieurs épisodes consécutifs.",
+                        color = CsColors.TextMuted,
+                        fontSize = 14.sp,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        TvButton("Continuer à regarder", whiteHero = true, onClick = {
+                            showStillWatching = false
+                            session.onAutoNextEpisode?.invoke(0) ?: session.nextEpisode?.invoke()
+                        })
+                        TvButton("Arrêter la lecture", onClick = {
+                            showStillWatching = false
+                            onClose()
+                        })
+                    }
+                }
             }
         }
 
@@ -1154,6 +1610,20 @@ fun TvPlayerScreen(
                                 if (session.onNextChannel != null) {
                                     OsdToolPill(label = "CH +", compact = true, onClick = { session.onNextChannel.invoke() })
                                 }
+                                if (session.onLastChannel != null) {
+                                    OsdToolPill(
+                                        label = "Préc.",
+                                        icon = Icons.Default.History,
+                                        compact = true,
+                                        onClick = { session.onLastChannel.invoke() },
+                                    )
+                                }
+                                OsdToolPill(
+                                    label = "Guide",
+                                    icon = Icons.AutoMirrored.Filled.ViewList,
+                                    active = activePanel == TrackPanel.EPG_OVERLAY,
+                                    onClick = { openLiveEpgOverlay() },
+                                )
                                 if (session.channels.size > 1) {
                                     OsdToolPill(
                                         label = "Chaînes",
@@ -1165,6 +1635,13 @@ fun TvPlayerScreen(
                                         },
                                     )
                                 }
+                                OsdToolPill(
+                                    label = if (activeRecording != null) "STOP" else "REC",
+                                    icon = if (activeRecording != null) Icons.Default.Stop else Icons.Default.FiberManualRecord,
+                                    active = activeRecording != null,
+                                    compact = true,
+                                    onClick = { toggleLiveRecording() },
+                                )
                             }
                         }
 
@@ -1209,10 +1686,16 @@ fun TvPlayerScreen(
                                 label = "Sous-titres",
                                 icon = Icons.Default.ClosedCaption,
                                 active = activePanel == TrackPanel.SUBTITLES,
+                                onLongClick = { quickToggleSubtitles() },
                                 onClick = {
                                     activePanel = if (activePanel == TrackPanel.SUBTITLES) TrackPanel.NONE else TrackPanel.SUBTITLES
                                     bumpHud(true)
                                 },
+                            )
+                            OsdCircleIconButton(
+                                icon = Icons.AutoMirrored.Filled.OpenInNew,
+                                contentDescription = "Ouvrir dans un lecteur externe / Cast",
+                                onClick = { openInExternalPlayer() },
                             )
                             Box(
                                 Modifier
@@ -1294,6 +1777,7 @@ fun TvPlayerScreen(
                         TrackPanel.SPEED -> "Vitesse de lecture"
                         TrackPanel.EPISODES -> "Épisodes (${session.episodes.size})"
                         TrackPanel.CHANNELS -> "Chaînes TV (${session.channels.size})"
+                        TrackPanel.EPG_OVERLAY -> "Guide EPG en direct"
                         TrackPanel.NONE -> ""
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1359,11 +1843,30 @@ fun TvPlayerScreen(
 
                         TrackPanel.AUDIO -> {
                             val opts = remember(tracks) { extractTrackOptions(tracks, C.TRACK_TYPE_AUDIO) }
+                            // Real-time Audio Lip-Sync Delay (-50 ms / 0 ms / +50 ms)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    "Synchro audio : ${formatAudioDelayMs(audioDelayMs)}",
+                                    color = CsColors.TextMuted,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                OsdToolPill(label = "−50 ms", compact = true, onClick = { adjustAudioDelay(-50L) })
+                                OsdToolPill(label = "0 ms", compact = true, onClick = { adjustAudioDelay(0L, reset = true) })
+                                OsdToolPill(label = "+50 ms", compact = true, onClick = { adjustAudioDelay(50L) })
+                            }
+                            Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.10f)))
+
                             if (opts.isEmpty()) {
                                 Box(Modifier.weight(1f).padding(8.dp)) {
                                     Text("Piste audio par défaut uniquement.", color = CsColors.TextMuted, fontSize = 13.5.sp)
                                 }
-                                LaunchedEffect(Unit) { runCatching { playBtnFocus.requestFocus() } }
                             } else {
                                 LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                                     itemsIndexed(opts) { idx, opt ->
@@ -1482,7 +1985,7 @@ fun TvPlayerScreen(
                                 itemsIndexed(session.channels.take(150)) { idx, ch ->
                                     val active = idx == session.currentChannelIndex
                                     OsdPanelRow(
-                                        label = ch.name,
+                                        label = "${idx + 1}. ${ch.name}",
                                         trailingBadge = if (active) "En direct" else null,
                                         selected = active,
                                         modifier = if (idx == 0) Modifier.focusRequester(panelFocus) else Modifier,
@@ -1491,6 +1994,85 @@ fun TvPlayerScreen(
                                             session.onPickChannel?.invoke(idx)
                                         },
                                     )
+                                }
+                            }
+                        }
+
+                        TrackPanel.EPG_OVERLAY -> {
+                            val slots: List<LiveEpgSlot> = liveEpgList.ifEmpty {
+                                session.channels.mapIndexed { idx, ch ->
+                                    LiveEpgSlot(
+                                        channelIndex = idx,
+                                        channelName = ch.name,
+                                        group = ch.group.orEmpty(),
+                                        currentTitle = if (idx == session.currentChannelIndex) session.liveProgramLabel else null,
+                                    )
+                                }
+                            }
+                            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                itemsIndexed(slots.take(150)) { idx, slot ->
+                                    val active = slot.channelIndex == session.currentChannelIndex
+                                    TvFocusBox(
+                                        onClick = {
+                                            activePanel = TrackPanel.NONE
+                                            session.onPickChannel?.invoke(slot.channelIndex)
+                                        },
+                                        containerColor = if (active) CsColors.Primary.copy(alpha = 0.28f) else CsColors.SurfaceHigh.copy(alpha = 0.78f),
+                                        focusedColor = CsColors.Primary.copy(alpha = 0.45f),
+                                        unfocusedBorderColor = if (active) CsColors.Primary else Color.White.copy(alpha = 0.10f),
+                                        focusScale = 1.02f,
+                                        modifier = (if (idx == 0) Modifier.focusRequester(panelFocus) else Modifier).fillMaxWidth(),
+                                        contentAlignment = Alignment.CenterStart,
+                                    ) {
+                                        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                androidx.compose.material3.Text(
+                                                    "${slot.channelIndex + 1}",
+                                                    color = CsColors.Primary,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                )
+                                                androidx.compose.material3.Text(
+                                                    slot.channelName,
+                                                    color = Color.White,
+                                                    fontSize = 13.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                if (!slot.currentTime.isNullOrBlank()) {
+                                                    androidx.compose.material3.Text(slot.currentTime, color = CsColors.TextMuted, fontSize = 10.5.sp)
+                                                }
+                                            }
+                                            if (!slot.currentTitle.isNullOrBlank()) {
+                                                androidx.compose.material3.Text(
+                                                    "En cours : ${slot.currentTitle}",
+                                                    color = Color(0xFFE0E0EA),
+                                                    fontSize = 12.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            if (!slot.nextTitle.isNullOrBlank()) {
+                                                androidx.compose.material3.Text(
+                                                    "Ensuite : ${slot.nextTitle}",
+                                                    color = CsColors.TextMuted,
+                                                    fontSize = 11.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            if (slot.progress > 0f) {
+                                                LinearProgressIndicator(
+                                                    progress = { slot.progress },
+                                                    modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)),
+                                                    color = CsColors.Primary,
+                                                    trackColor = Color.White.copy(alpha = 0.20f),
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1732,6 +2314,7 @@ private fun OsdCircleIconButton(
     }
 }
 
+@kotlin.OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun OsdToolPill(
     label: String,
@@ -1740,6 +2323,7 @@ private fun OsdToolPill(
     icon: ImageVector? = null,
     active: Boolean = false,
     compact: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
@@ -1760,7 +2344,12 @@ private fun OsdToolPill(
                 RoundedCornerShape(999.dp),
             )
             .focusable(interactionSource = interaction)
-            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .combinedClickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
             .padding(horizontal = if (compact) 11.dp else 13.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),

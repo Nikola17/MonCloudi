@@ -1,8 +1,10 @@
 package com.moncloudi.ui
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -75,6 +77,7 @@ private enum class PlayerPanel(val title: String) {
     AUDIO("Pistes audio"),
     SOURCES("Sources (VF / VOSTFR)"),
     EPISODES("Épisodes"),
+    EPG_GUIDE("Guide TV en direct (G)"),
     SETTINGS("Lecture & Image"),
 }
 
@@ -90,16 +93,26 @@ private enum class PlayerPanel(val title: String) {
 fun EmbeddedPlayer(modifier: Modifier = Modifier) {
     var activePanel by remember { mutableStateOf<PlayerPanel?>(null) }
 
-    // Sync Escape handling with Main.kt (Escape closes the side panel first before leaving the player).
+    // Sync Escape handling & Live EPG overlay shortcut (G) with Main.kt.
     LaunchedEffect(activePanel) {
         PlayerSurface.panelOpen = activePanel != null
+        PlayerSurface.epgOverlayOpen = activePanel == PlayerPanel.EPG_GUIDE
         if (activePanel == null) PlayerSurface.onFocusVideo?.invoke()
     }
     LaunchedEffect(PlayerSurface.panelOpen) {
         if (!PlayerSurface.panelOpen && activePanel != null) activePanel = null
     }
+    LaunchedEffect(PlayerSurface.epgOverlayOpen) {
+        if (PlayerSurface.epgOverlayOpen && activePanel != PlayerPanel.EPG_GUIDE) {
+            activePanel = PlayerPanel.EPG_GUIDE
+            PlayerSurface.showControlsNow()
+        } else if (!PlayerSurface.epgOverlayOpen && activePanel == PlayerPanel.EPG_GUIDE) {
+            activePanel = null
+        }
+    }
     LaunchedEffect(PlayerSurface.fullscreen, PlayerSurface.pip) {
-        if (PlayerSurface.fullscreen || PlayerSurface.pip) activePanel = null
+        if (PlayerSurface.pip) activePanel = null
+        else if (PlayerSurface.fullscreen && activePanel != PlayerPanel.EPG_GUIDE) activePanel = null
     }
 
     // Controls visibility, Netflix / myCANAL style:
@@ -206,6 +219,7 @@ fun EmbeddedPlayer(modifier: Modifier = Modifier) {
                 PlayerBottomBar(nowPlaying, isLive, barClickActivity, onDraggingChange = { sliderDragging = it })
             }
         }
+        PlaybackManager.stillWatchingPrompt?.let { StillWatchingDialog(it) }
     }
 }
 
@@ -267,6 +281,60 @@ private fun PlayerTopBar(
             }
         }
         if (!PlayerSurface.pip) {
+            if (isLive) {
+                val recording = PlayerController.isRecording
+                val recStarted = PlayerController.recordingStartedAt
+                var recElapsedSec by remember(recording, recStarted) { mutableStateOf(0L) }
+                LaunchedEffect(recording, recStarted) {
+                    if (!recording || recStarted == null) {
+                        recElapsedSec = 0L
+                        return@LaunchedEffect
+                    }
+                    while (PlayerController.isRecording) {
+                        recElapsedSec = ((System.currentTimeMillis() - recStarted) / 1000L).coerceAtLeast(0L)
+                        kotlinx.coroutines.delay(1000)
+                    }
+                }
+                val recLabel = if (recording) {
+                    val m = recElapsedSec / 60
+                    val s = recElapsedSec % 60
+                    "● REC %02d:%02d".format(m, s)
+                } else "REC"
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (recording) Color(0xFFD32F2F) else Color.White.copy(alpha = 0.08f))
+                        .border(1.dp, if (recording) Color(0xFFFF6659) else Color.Transparent, RoundedCornerShape(8.dp))
+                        .clickable {
+                            PlayerController.toggleRecording(nowPlaying?.request?.response?.name ?: PlayerSurface.title)
+                        }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        AppIcons.FiberManualRecord,
+                        null,
+                        tint = if (recording) Color.White else Color(0xFFE53935),
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(recLabel, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                }
+                if (PlaybackManager.canZapLastChannel) {
+                    PlayerBarPill(
+                        icon = AppIcons.History,
+                        label = PlaybackManager.lastChannelName?.take(16)?.let { "↩ $it" } ?: "Précédente",
+                        active = false,
+                        onClick = { PlaybackManager.zapToLastChannel() },
+                    )
+                }
+                PlayerBarPill(
+                    icon = AppIcons.Tv,
+                    label = "Guide (G)",
+                    active = activePanel == PlayerPanel.EPG_GUIDE,
+                    onClick = { togglePanel(PlayerPanel.EPG_GUIDE) },
+                )
+            }
             if (sources.size > 1) {
                 PlayerBarPill(
                     icon = AppIcons.Tune,
@@ -294,6 +362,7 @@ private fun PlayerTopBar(
                     },
                     active = activePanel == PlayerPanel.SUBTITLES,
                     highlight = activeSub != null,
+                    onLongClick = { PlayerController.toggleSubtitles() },
                     onClick = { togglePanel(PlayerPanel.SUBTITLES) },
                 )
             }
@@ -335,12 +404,14 @@ private fun PlayerTopBar(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PlayerBarPill(
     icon: ImageVector,
     label: String,
     active: Boolean,
     highlight: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val bg = when {
@@ -355,7 +426,7 @@ private fun PlayerBarPill(
             .clip(RoundedCornerShape(8.dp))
             .background(bg)
             .border(1.dp, border, RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -503,6 +574,18 @@ private fun PlayerBottomBar(
                     color = CsColors.TextMuted, fontSize = 12.sp, modifier = Modifier.width(52.dp), textAlign = TextAlign.End,
                 )
             }
+            val isSeries = (request?.queue?.size ?: 0) > 1 || request?.playable?.season != null
+            val finishText = com.moncloudi.player.formatFinishTime(
+                positionSec = if (dragging) dragValue.toDouble() else position,
+                durationSec = duration,
+                isSeries = isSeries,
+                speed = PlayerController.speed,
+            )
+            if (finishText != null) {
+                Row(Modifier.fillMaxWidth().padding(end = 4.dp), horizontalArrangement = Arrangement.End) {
+                    Text(finishText, color = CsColors.TextMuted, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                }
+            }
         }
         Row(
             Modifier.fillMaxWidth(),
@@ -575,9 +658,9 @@ private fun PlayerSeekPill(label: String, onClick: () -> Unit) {
 private fun PlayerSidePanel(panel: PlayerPanel, onClose: () -> Unit) {
     Column(
         Modifier
-            .width(340.dp)
+            .width(if (panel == PlayerPanel.EPG_GUIDE) 390.dp else 340.dp)
             .fillMaxHeight()
-            .background(Color(0xFF13131A))
+            .background(if (panel == PlayerPanel.EPG_GUIDE) Color(0xE80B0C14) else Color(0xFF13131A))
             .padding(14.dp),
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -593,6 +676,7 @@ private fun PlayerSidePanel(panel: PlayerPanel, onClose: () -> Unit) {
             PlayerPanel.AUDIO -> AudioPanelContent()
             PlayerPanel.SOURCES -> SourcesPanelContent(onPicked = onClose)
             PlayerPanel.EPISODES -> EpisodesPanelContent(onPicked = onClose)
+            PlayerPanel.EPG_GUIDE -> LiveEpgOverlayContent(onPicked = onClose)
             PlayerPanel.SETTINGS -> QuickSettingsPanelContent()
         }
     }
@@ -607,6 +691,14 @@ private fun SubtitlesPanelContent() {
     val scale = PlayerController.subScale
 
     Column(Modifier.fillMaxSize()) {
+        // Quick ON/OFF toggle (also available by long-pressing ST or pressing V).
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            SmallActionChip(
+                label = if (activeId != null) "Sous-titres : ON (clic pour masquer)" else "Sous-titres : OFF (clic pour activer)",
+                highlighted = activeId != null,
+            ) { PlayerController.toggleSubtitles() }
+        }
+        Spacer(Modifier.height(10.dp))
         // Quick subtitle delay & scale controls
         Text("Synchronisation", color = CsColors.TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
         Spacer(Modifier.height(6.dp))
@@ -696,32 +788,142 @@ private fun AudioPanelContent() {
     val tracks = PlayerController.audioTracks
     val activeId = PlayerController.activeAudioId
     val sources = PlaybackManager.availableSources
+    val audioDelayMs = (PlayerController.audioDelay * 1000.0).roundToInt()
 
-    LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (tracks.isEmpty()) {
-            item {
-                Text("Chargement des pistes audio…", color = CsColors.TextMuted, fontSize = 13.sp, modifier = Modifier.padding(8.dp))
+    Column(Modifier.fillMaxSize()) {
+        Text("Synchro audio (Lip-Sync)", color = CsColors.TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            SmallActionChip("−50 ms") { PlayerController.adjustAudioDelay(-0.05) }
+            SmallActionChip(
+                if (audioDelayMs == 0) "0 ms" else "%+d ms".format(audioDelayMs),
+                highlighted = audioDelayMs != 0,
+            ) { PlayerController.changeAudioDelay(0.0) }
+            SmallActionChip("+50 ms") { PlayerController.adjustAudioDelay(0.05) }
+        }
+        HorizontalDivider(Modifier.padding(vertical = 10.dp), color = Color.White.copy(alpha = 0.08f))
+        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (tracks.isEmpty()) {
+                item {
+                    Text("Chargement des pistes audio…", color = CsColors.TextMuted, fontSize = 13.sp, modifier = Modifier.padding(8.dp))
+                }
+            } else {
+                items(tracks, key = { it.id }) { track ->
+                    val isSelected = if (activeId != null) track.id == activeId else track.selected
+                    PanelChoiceRow(
+                        title = track.label,
+                        subtitle = listOfNotNull(track.codec?.uppercase(), track.channels?.let { "${it}ch" }).joinToString(" · "),
+                        selected = isSelected,
+                        onClick = { PlayerController.selectAudio(track.id) },
+                    )
+                }
             }
-        } else {
-            items(tracks, key = { it.id }) { track ->
-                val isSelected = if (activeId != null) track.id == activeId else track.selected
-                PanelChoiceRow(
-                    title = track.label,
-                    subtitle = listOfNotNull(track.codec?.uppercase(), track.channels?.let { "${it}ch" }).joinToString(" · "),
-                    selected = isSelected,
-                    onClick = { PlayerController.selectAudio(track.id) },
-                )
+            if (tracks.size <= 1 && sources.size > 1) {
+                item {
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        "Ce flux ne contient qu'une piste audio. Utilisez l'onglet « Sources » en haut pour basculer entre VF et VOSTFR.",
+                        color = CsColors.TextMuted,
+                        fontSize = 12.sp,
+                        modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(Color.White.copy(alpha = 0.05f)).padding(10.dp),
+                    )
+                }
             }
         }
-        if (tracks.size <= 1 && sources.size > 1) {
-            item {
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    "Ce flux ne contient qu'une piste audio. Utilisez l'onglet « Sources » en haut pour basculer entre VF et VOSTFR.",
-                    color = CsColors.TextMuted,
-                    fontSize = 12.sp,
-                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(Color.White.copy(alpha = 0.05f)).padding(10.dp),
-                )
+    }
+}
+
+/** Transparent live EPG overlay inside the player (G shortcut or Guide button) for instant channel zapping. */
+@Composable
+private fun LiveEpgOverlayContent(onPicked: () -> Unit) {
+    val request = PlaybackManager.nowPlaying?.request
+    val currentUrl = request?.response?.url
+    val iptvProviders = remember { com.moncloudi.player.LiveTv.iptvProviders() }
+    val activeProvider = (request?.api as? com.moncloudi.providers.IptvProvider) ?: iptvProviders.firstOrNull()
+    var channels by remember(activeProvider) { mutableStateOf<List<com.moncloudi.providers.IptvProvider.GuideChannel>>(emptyList()) }
+    var programmes by remember(activeProvider) { mutableStateOf<Map<String, List<com.moncloudi.providers.Programme>>>(emptyMap()) }
+    var search by remember { mutableStateOf("") }
+    var loading by remember(activeProvider) { mutableStateOf(true) }
+
+    LaunchedEffect(activeProvider) {
+        val prov = activeProvider ?: run { loading = false; return@LaunchedEffect }
+        loading = true
+        channels = withContext(Dispatchers.IO) { runCatching { prov.channels() }.getOrDefault(emptyList()) }
+        programmes = withContext(Dispatchers.IO) { runCatching { prov.loadGuide() }.getOrDefault(emptyMap()) }
+        loading = false
+    }
+
+    val now = System.currentTimeMillis()
+    val filtered = remember(channels, programmes, search) {
+        val q = search.trim().lowercase()
+        val list = if (q.isBlank()) channels else channels.filter { ch ->
+            ch.name.lowercase().contains(q) ||
+                ch.category.lowercase().contains(q) ||
+                ch.epgId?.lowercase()?.let { programmes[it] }?.firstOrNull { it.isOn(now) }?.title?.lowercase()?.contains(q) == true
+        }
+        list.take(150)
+    }
+
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        androidx.compose.material3.OutlinedTextField(
+            value = search,
+            onValueChange = { search = it },
+            singleLine = true,
+            placeholder = { Text("Filtrer chaînes ou programme…", fontSize = 12.sp) },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (loading) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(28.dp)) }
+        } else if (activeProvider == null || filtered.isEmpty()) {
+            Text("Aucune chaîne IPTV disponible.", color = CsColors.TextMuted, fontSize = 13.sp, modifier = Modifier.padding(8.dp))
+        } else {
+            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                itemsIndexed(filtered, key = { i, ch -> "$i/${ch.url}" }) { _, ch ->
+                    val currentProg = ch.epgId?.lowercase()?.let { programmes[it] }?.firstOrNull { it.isOn(now) }
+                    val nextProg = ch.epgId?.lowercase()?.let { programmes[it] }?.firstOrNull { it.start >= now }
+                    val isCurrent = ch.url == currentUrl
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (isCurrent) CsColors.Primary.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.05f))
+                            .border(1.dp, if (isCurrent) CsColors.Primary else Color.Transparent, RoundedCornerShape(8.dp))
+                            .clickable {
+                                if (!isCurrent) PlaybackManager.zapToChannel(activeProvider, ch.url)
+                                onPicked()
+                            }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                ch.name,
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(ch.category, color = CsColors.TextMuted, fontSize = 10.sp, maxLines = 1)
+                        }
+                        if (currentProg != null) {
+                            Text(
+                                currentProg.title,
+                                color = Color(0xFFDDE3FF),
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                            Box(Modifier.fillMaxWidth().padding(top = 4.dp).height(3.dp).clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = 0.12f))) {
+                                Box(Modifier.fillMaxWidth(currentProg.progress(now)).fillMaxHeight().background(CsColors.Primary))
+                            }
+                            nextProg?.let {
+                                Text("Ensuite : ${it.title}", color = CsColors.TextMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -830,6 +1032,15 @@ private fun QuickSettingsPanelContent() {
         }
 
         Text("Audio & Affichage", color = CsColors.TextMuted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        val audioDelayMs = (PlayerController.audioDelay * 1000.0).roundToInt()
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Lip-Sync", color = CsColors.TextMuted, fontSize = 11.sp, modifier = Modifier.width(56.dp))
+            SmallActionChip("−50 ms") { PlayerController.adjustAudioDelay(-0.05) }
+            SmallActionChip(if (audioDelayMs == 0) "0 ms" else "%+d ms".format(audioDelayMs), highlighted = audioDelayMs != 0) {
+                PlayerController.changeAudioDelay(0.0)
+            }
+            SmallActionChip("+50 ms") { PlayerController.adjustAudioDelay(0.05) }
+        }
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             PanelChoiceRow(
                 title = "Mode nuit (voix boostées)",

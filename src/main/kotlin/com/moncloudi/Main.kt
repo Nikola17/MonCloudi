@@ -279,14 +279,40 @@ fun main(args: Array<String>) {
                 val surface = com.moncloudi.player.PlayerSurface
                 when {
                     event.type != KeyEventType.KeyDown -> false
+                    // Ctrl+K Command Palette (anywhere outside active video playback)
+                    !surface.active && event.isCtrlPressed && event.key == Key.K -> true.also {
+                        com.moncloudi.ui.CommandPaletteState.toggle()
+                    }
+                    !surface.active && com.moncloudi.ui.CommandPaletteState.open && isEsc -> true.also {
+                        com.moncloudi.ui.CommandPaletteState.open = false
+                    }
                     // Let uosc popup menus handle Escape (close menu) and Backspace (menu search) instead of killing playback.
                     surface.active && surface.menuOpen && isEsc -> true.also { surface.key("ESC") }
                     surface.active && surface.menuOpen && isBackspace -> true.also { surface.key("BS") }
-                    // Close the embedded side panel (Subtitles/Audio/Sources/Episodes) first on Escape.
-                    surface.active && surface.panelOpen && isEsc -> true.also { surface.panelOpen = false }
+                    // Close the embedded side panel (Subtitles/Audio/Sources/Episodes/EPG) first on Escape.
+                    surface.active && surface.panelOpen && isEsc -> true.also {
+                        surface.panelOpen = false
+                        surface.epgOverlayOpen = false
+                    }
                     surface.active && surface.panelOpen && isBackspace -> false
                     surface.active && isBackspace -> true.also { surface.stop() }
                     surface.active && event.key == Key.F11 -> true.also { surface.switchFullscreen(!surface.fullscreen, hideControlsImmediately = !surface.fullscreen) }
+                    // Live TV transparent EPG overlay (G) & Last Channel (L) & quick Subtitles toggle (V)
+                    surface.active && !surface.menuOpen && event.key == Key.G && com.moncloudi.player.PlaybackManager.nowPlaying?.request?.isLive == true -> true.also {
+                        surface.epgOverlayOpen = !surface.epgOverlayOpen
+                        surface.showControlsNow()
+                    }
+                    surface.active && !surface.panelOpen && !surface.menuOpen && event.key == Key.L &&
+                        com.moncloudi.player.PlaybackManager.nowPlaying?.request?.isLive == true &&
+                        com.moncloudi.player.PlaybackManager.canZapLastChannel -> true.also {
+                        com.moncloudi.player.PlaybackManager.zapToLastChannel()
+                        surface.showControlsNow()
+                    }
+                    surface.active && !surface.panelOpen && !surface.menuOpen && event.key == Key.V &&
+                        com.moncloudi.player.PlaybackManager.nowPlaying?.request?.isLive != true -> true.also {
+                        com.moncloudi.player.PlayerController.toggleSubtitles()
+                        surface.showControlsNow()
+                    }
                     // Netflix / myCANAL player shortcuts: work even when a bar button or slider has focus.
                     surface.active && !surface.panelOpen && !surface.menuOpen && event.key == Key.F -> true.also {
                         surface.switchFullscreen(!surface.fullscreen, hideControlsImmediately = !surface.fullscreen)

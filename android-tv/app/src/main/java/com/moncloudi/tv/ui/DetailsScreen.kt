@@ -27,6 +27,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CollectionsBookmark
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.PlayArrow
@@ -53,6 +54,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -76,6 +78,8 @@ import com.moncloudi.tv.core.TvStore
 import com.moncloudi.tv.core.WatchStatus
 import com.moncloudi.tv.core.toSavedItem
 import com.moncloudi.tv.plugins.TvPluginManager
+import com.moncloudi.tv.providers.TvBingeMatcher
+import com.moncloudi.tv.providers.TvDownloadManager
 import com.moncloudi.tv.providers.TvEnriched
 import com.moncloudi.tv.providers.TvEnrichment
 import com.moncloudi.tv.providers.TvEpisodeExtra
@@ -115,6 +119,8 @@ suspend fun launchBestPlayback(
     onPlaySession: (PlaySession) -> Unit,
     onToast: (String) -> Unit,
     episodeIndex: Int = 0,
+    bingeGroupHint: String? = null,
+    consecutiveAutoPlayCount: Int = 0,
 ) {
     val allEps = episodesByDubOf(response).values.firstOrNull().orEmpty()
     val playerEps = buildPlayerEpisodes(allEps)
@@ -145,15 +151,38 @@ suspend fun launchBestPlayback(
     val director = if (isMovie) enrichedQuick?.directors?.take(2)?.joinToString(", ")?.ifBlank { null } else null
     val imdbId = enrichedQuick?.imdbId ?: Regex("tt\\d{5,}").find(response.url)?.value ?: Regex("tt\\d{5,}").find(data)?.value
     val preferred = TvStore.preferredSource(api.name, response.url)
-    val startIdx = if (preferred != null) links.indexOfFirst { it.name == preferred }.coerceAtLeast(0) else 0
+    val startIdx = when {
+        !bingeGroupHint.isNullOrBlank() && TvStore.settings.preferBingeGroup ->
+            TvBingeMatcher.findBestMatchIndex(links, bingeGroupHint, true)
+        preferred != null -> links.indexOfFirst { it.name == preferred }.coerceAtLeast(0)
+        else -> 0
+    }
+    val chosenBingeSig = links.getOrNull(startIdx)?.let { TvBingeMatcher.signatureOf(it) } ?: bingeGroupHint
     TvStore.recordHistory(response.toSavedItem(), epLabel, data)
     val resumeSec = if (!isLive && TvStore.settings.resumePlayback) {
         TvStore.progressOf(api.name, data)?.takeIf { !it.finished }?.positionSec ?: 0.0
     } else 0.0
-    val nextEp: Pair<String, () -> Unit>? = allEps.getOrNull(safeEpIdx + 1)?.let { nxt ->
-        val nxtLabel = "S${nxt.season ?: 1}·E${nxt.episode ?: (safeEpIdx + 2)}" + (nxt.name?.let { " · $it" } ?: "")
-        nxtLabel to {
-            TvAppScope.launch { launchBestPlayback(api, response, onPlaySession, onToast, safeEpIdx + 1) }
+    val nextEpObj = allEps.getOrNull(safeEpIdx + 1)
+    val nextEpTitle = nextEpObj?.let { nxt ->
+        "S${nxt.season ?: 1}·E${nxt.episode ?: (safeEpIdx + 2)}" + (nxt.name?.let { " · $it" } ?: "")
+    }
+    val nextEpManual: (() -> Unit)? = nextEpObj?.let {
+        {
+            TvAppScope.launch {
+                launchBestPlayback(api, response, onPlaySession, onToast, safeEpIdx + 1, chosenBingeSig, 0)
+            }
+        }
+    }
+    val nextEpAuto: ((Int) -> Unit)? = nextEpObj?.let {
+        { nextStreak ->
+            TvAppScope.launch {
+                launchBestPlayback(api, response, onPlaySession, onToast, safeEpIdx + 1, chosenBingeSig, nextStreak)
+            }
+        }
+    }
+    val prefetchNext: (suspend () -> Unit)? = nextEpObj?.let { nxt ->
+        {
+            TvLinkResolver.resolve(api, nxt.data, false, response = response, season = nxt.season, episode = nxt.episode)
         }
     }
     onPlaySession(
@@ -174,16 +203,20 @@ suspend fun launchBestPlayback(
             subtitles = subs,
             isLive = isLive,
             resumeFromSec = resumeSec,
-            nextEpisodeTitle = nextEp?.first,
-            nextEpisode = nextEp?.second,
+            nextEpisodeTitle = nextEpTitle,
+            nextEpisode = nextEpManual,
             episodes = playerEps,
             currentEpisodeIndex = safeEpIdx,
             onPickEpisode = if (allEps.size > 1) {
                 { targetIdx ->
-                    TvAppScope.launch { launchBestPlayback(api, response, onPlaySession, onToast, targetIdx) }
+                    TvAppScope.launch { launchBestPlayback(api, response, onPlaySession, onToast, targetIdx, chosenBingeSig, 0) }
                 }
             } else null,
             skipSegments = skipSegs,
+            bingeGroupHint = chosenBingeSig,
+            consecutiveAutoPlayCount = consecutiveAutoPlayCount,
+            onAutoNextEpisode = nextEpAuto,
+            onPrefetchNextEpisode = prefetchNext,
         ),
     )
 }
@@ -209,6 +242,7 @@ fun TvDetailsScreen(
     onPlaySession: (PlaySession) -> Unit,
     onToast: (String) -> Unit,
 ) {
+    val context = LocalContext.current
     val api = TvPluginManager.providers.firstOrNull { it.name == route.apiName }
     var details by remember(route) { mutableStateOf(TvDetailsCache.cached(route.apiName, route.url)) }
     var enriched by remember(route) { mutableStateOf<TvEnriched?>(null) }
@@ -288,6 +322,10 @@ fun TvDetailsScreen(
                 episode: Int? = null,
                 episodeIndex: Int = -1,
                 onPickEp: ((Int) -> Unit)? = null,
+                bingeGroupHint: String? = null,
+                consecutiveAutoPlayCount: Int = 0,
+                onAutoNext: ((Int) -> Unit)? = null,
+                onPrefetchNext: (suspend () -> Unit)? = null,
             ) {
                 if (resolving) return
                 val isLive = loaded is LiveStreamLoadResponse
@@ -305,7 +343,13 @@ fun TvDetailsScreen(
                         } else {
                             val skipSegs = if (!isLive) TvLinkResolver.skipSegmentsFor(api, dataUrl) else emptyList()
                             val pref = TvStore.preferredSource(api.name, loaded.url)
-                            val startIdx = if (pref != null) links.indexOfFirst { it.name == pref }.coerceAtLeast(0) else 0
+                            val startIdx = when {
+                                !bingeGroupHint.isNullOrBlank() && TvStore.settings.preferBingeGroup ->
+                                    TvBingeMatcher.findBestMatchIndex(links, bingeGroupHint, true)
+                                pref != null -> links.indexOfFirst { it.name == pref }.coerceAtLeast(0)
+                                else -> 0
+                            }
+                            val activeBingeSig = links.getOrNull(startIdx)?.let { TvBingeMatcher.signatureOf(it) } ?: bingeGroupHint
                             TvStore.recordHistory(saved, epLabel, dataUrl)
                             val resumeSec = if (!isLive && TvStore.settings.resumePlayback) {
                                 TvStore.progressOf(api.name, dataUrl)?.takeIf { !it.finished }?.positionSec ?: 0.0
@@ -335,6 +379,10 @@ fun TvDetailsScreen(
                                     currentEpisodeIndex = episodeIndex,
                                     onPickEpisode = onPickEp,
                                     skipSegments = skipSegs,
+                                    bingeGroupHint = activeBingeSig,
+                                    consecutiveAutoPlayCount = consecutiveAutoPlayCount,
+                                    onAutoNextEpisode = onAutoNext,
+                                    onPrefetchNextEpisode = onPrefetchNext,
                                 ),
                             )
                         }
@@ -344,21 +392,67 @@ fun TvDetailsScreen(
                 }
             }
 
-            fun playEpisodeAt(index: Int, chooseSource: Boolean = false) {
+            fun playEpisodeAt(
+                index: Int,
+                chooseSource: Boolean = false,
+                bingeGroupHint: String? = null,
+                consecutiveAutoPlayCount: Int = 0,
+            ) {
                 val ep = episodes.getOrNull(index) ?: return
                 val s = ep.season
                 val epNum = ep.episode ?: (index + 1)
                 val prefix = if (s == 0) "Spécial $epNum" else "S${s ?: 1}·E$epNum"
                 val epLabel = prefix + (ep.name?.takeIf { it.isNotBlank() }?.let { " — $it" } ?: "")
-                val next = episodes.getOrNull(index + 1)?.let { nxt ->
+                val nextEpObj = episodes.getOrNull(index + 1)
+                val next = nextEpObj?.let { nxt ->
                     val nxtS = nxt.season
                     val nxtE = nxt.episode ?: (index + 2)
                     val nxtPrefix = if (nxtS == 0) "Spécial $nxtE" else "S${nxtS ?: 1}·E$nxtE"
                     val nxtLabel = nxtPrefix + (nxt.name?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: "")
-                    nxtLabel to { playEpisodeAt(index + 1, false) }
+                    nxtLabel to { playEpisodeAt(index + 1, false, bingeGroupHint, 0) }
                 }
-                val picker: ((Int) -> Unit)? = if (episodes.size > 1) { targetIdx -> playEpisodeAt(targetIdx, false) } else null
-                startPlay(ep.data, epLabel, chooseSource, next, season = s, episode = epNum, episodeIndex = index, onPickEp = picker)
+                val onAutoNext: ((Int) -> Unit)? = nextEpObj?.let {
+                    { nextStreak -> playEpisodeAt(index + 1, false, bingeGroupHint, nextStreak) }
+                }
+                val onPrefetch: (suspend () -> Unit)? = nextEpObj?.let { nxt ->
+                    { TvLinkResolver.resolve(api, nxt.data, false, response = loaded, season = nxt.season, episode = nxt.episode) }
+                }
+                val picker: ((Int) -> Unit)? = if (episodes.size > 1) { targetIdx -> playEpisodeAt(targetIdx, false, bingeGroupHint, 0) } else null
+                startPlay(
+                    dataUrl = ep.data,
+                    epLabel = epLabel,
+                    chooseSource = chooseSource,
+                    nextEp = next,
+                    season = s,
+                    episode = epNum,
+                    episodeIndex = index,
+                    onPickEp = picker,
+                    bingeGroupHint = bingeGroupHint,
+                    consecutiveAutoPlayCount = consecutiveAutoPlayCount,
+                    onAutoNext = onAutoNext,
+                    onPrefetchNext = onPrefetch,
+                )
+            }
+
+            fun downloadVod(dataUrl: String, epLabel: String?, season: Int? = null, episode: Int? = null) {
+                TvAppScope.launch {
+                    onToast("Préparation du téléchargement…")
+                    val (links, _) = TvLinkResolver.resolve(api, dataUrl, false, response = loaded, season = season, episode = episode)
+                    val best = links.firstOrNull()
+                    if (best == null) {
+                        onToast("Aucune source téléchargeable")
+                        return@launch
+                    }
+                    TvDownloadManager.startVodDownload(
+                        context = context,
+                        title = loaded.name,
+                        subtitle = epLabel,
+                        posterUrl = loaded.posterUrl,
+                        url = best.url,
+                        headers = best.headers,
+                    )
+                    onToast("Téléchargement démarré : ${loaded.name}")
+                }
             }
 
             // Pick smart start target (resume last watched episode or next unwatched, identical to PC PlayQueue.startIndex)
@@ -526,6 +620,15 @@ fun TvDetailsScreen(
                                             Icon(Icons.Default.Tune, null, tint = fg, modifier = Modifier.size(17.dp))
                                             Spacer(Modifier.width(5.dp))
                                         }
+                                        if (loaded !is LiveStreamLoadResponse) {
+                                            TvButton("Télécharger", onClick = {
+                                                val ep = episodes.getOrNull(mainEpIndex)
+                                                downloadVod(mainDataUrl, mainEpShort, ep?.season, ep?.episode)
+                                            }) { fg ->
+                                                Icon(Icons.Default.Download, null, tint = fg, modifier = Modifier.size(17.dp))
+                                                Spacer(Modifier.width(5.dp))
+                                            }
+                                        }
                                     }
                                     val isFav = TvStore.isFavorite(loaded.apiName, loaded.url)
                                     TvButton(if (isFav) "Favori" else "Ajouter aux favoris", onClick = {
@@ -640,6 +743,10 @@ fun TvDetailsScreen(
                             progress = prog?.fraction,
                             onPlay = { playEpisodeAt(idx, false) },
                             onSources = { playEpisodeAt(idx, true) },
+                            onDownload = {
+                                val epLabel = "S${ep.season ?: 1}·E${ep.episode ?: (idx + 1)}"
+                                downloadVod(ep.data, epLabel, ep.season, ep.episode ?: (idx + 1))
+                            },
                             onToggleWatched = { TvStore.setWatched(loaded.apiName, ep.data, !watched) },
                         )
                     }
@@ -933,6 +1040,7 @@ private fun TvEpisodeListRow(
     progress: Float?,
     onPlay: () -> Unit,
     onSources: () -> Unit,
+    onDownload: () -> Unit,
     onToggleWatched: () -> Unit,
 ) {
     Row(
@@ -990,6 +1098,15 @@ private fun TvEpisodeListRow(
             modifier = Modifier.size(42.dp),
         ) {
             Icon(Icons.Default.Tune, "Sources", tint = Color.White, modifier = Modifier.size(18.dp))
+        }
+        TvFocusBox(
+            onClick = onDownload,
+            shape = CircleShape,
+            containerColor = CsColors.Surface,
+            focusedColor = CsColors.Primary,
+            modifier = Modifier.size(42.dp),
+        ) {
+            Icon(Icons.Default.Download, "Télécharger", tint = Color.White, modifier = Modifier.size(18.dp))
         }
         TvFocusBox(
             onClick = onToggleWatched,

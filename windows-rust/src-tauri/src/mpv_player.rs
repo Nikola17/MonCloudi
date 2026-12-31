@@ -68,6 +68,10 @@ pub struct MpvLiveState {
     pub sub_visible: bool,
     pub sub_delay: f64,
     pub sub_scale: f64,
+    pub audio_delay: f64,
+    pub recording: bool,
+    pub recording_path: Option<String>,
+    pub recording_started_at: Option<i64>,
     pub audio_tracks: Vec<MpvTrackDto>,
     pub subtitle_tracks: Vec<MpvTrackDto>,
     pub chapters: Vec<Value>,
@@ -96,6 +100,10 @@ impl Default for MpvLiveState {
             sub_visible: true,
             sub_delay: 0.0,
             sub_scale: 1.0,
+            audio_delay: 0.0,
+            recording: false,
+            recording_path: None,
+            recording_started_at: None,
             audio_tracks: Vec::new(),
             subtitle_tracks: Vec::new(),
             chapters: Vec::new(),
@@ -153,6 +161,7 @@ struct MpvSession {
     pipe_name: String,
     host_hwnd: isize,
     mpv_child_hwnds: Vec<isize>,
+    title: String,
     imdb_id: Option<String>,
     media_type: String,
     season: Option<i32>,
@@ -160,6 +169,9 @@ struct MpvSession {
     is_live: bool,
     fullscreen: bool,
     pip: bool,
+    recording: bool,
+    recording_path: Option<String>,
+    recording_started_at: Option<i64>,
 }
 
 #[cfg(windows)]
@@ -312,46 +324,20 @@ impl MpvController {
             }
         }
 
-        // Cache & network resilience (matching ExternalPlayer.kt)
-        if req.is_live {
-            let live_buf = settings["liveBuffer"].as_i64().unwrap_or(8).clamp(2, 60);
-            cmd.arg("--cache=yes")
-                .arg("--cache-pause=yes")
-                .arg("--cache-pause-initial=yes")
-                .arg(format!("--cache-pause-wait={live_buf}"))
-                .arg("--demuxer-max-bytes=256MiB")
-                .arg("--demuxer-max-back-bytes=64MiB")
-                .arg(format!("--demuxer-readahead-secs={}", (live_buf * 4).max(60)))
-                .arg("--network-timeout=20")
-                .arg("--hls-bitrate=max")
-                .arg("--demuxer-lavf-o-append=fflags=+discardcorrupt")
-                .arg("--demuxer-lavf-analyzeduration=1.0")
-                .arg("--demuxer-lavf-probesize=1000000")
-                .arg("--stream-lavf-o-append=reconnect=1")
-                .arg("--stream-lavf-o-append=reconnect_streamed=1")
-                .arg("--stream-lavf-o-append=reconnect_on_network_error=1")
-                .arg("--stream-lavf-o-append=reconnect_delay_max=4");
-        } else {
-            cmd.arg("--cache=yes")
-                .arg("--cache-secs=45")
-                .arg("--cache-pause=yes")
-                .arg("--cache-pause-initial=yes")
-                .arg("--cache-pause-wait=1.5")
-                .arg("--demuxer-max-bytes=128MiB")
-                .arg("--demuxer-max-back-bytes=32MiB")
-                .arg("--demuxer-readahead-secs=30")
-                .arg("--network-timeout=20")
-                .arg("--hls-bitrate=max")
-                .arg("--demuxer-lavf-o-append=fflags=+discardcorrupt")
-                .arg("--stream-lavf-o-append=reconnect=1")
-                .arg("--stream-lavf-o-append=reconnect_streamed=1")
-                .arg("--stream-lavf-o-append=reconnect_on_network_error=1")
-                .arg("--stream-lavf-o-append=reconnect_delay_max=3")
-                .arg("--stream-lavf-o-append=rw_timeout=15000000");
+        // Cache & network buffer preset (low / balanced / large)
+        let buffer_preset = settings["networkBufferPreset"].as_str().unwrap_or("balanced");
+        let live_buf = settings["liveBuffer"].as_i64().unwrap_or(8).clamp(2, 60);
+        for arg in network_buffer_args(buffer_preset, req.is_live, live_buf) {
+            cmd.arg(arg);
         }
 
         if req.resume_sec > 5.0 && !req.is_live {
             cmd.arg(format!("--start=+{:.0}", req.resume_sec));
+        }
+
+        let audio_delay = settings["audioDelaySec"].as_f64().unwrap_or(0.0).clamp(-5.0, 5.0);
+        if audio_delay.abs() > 0.001 {
+            cmd.arg(format!("--audio-delay={audio_delay:.3}"));
         }
 
         // Audio / Subtitle languages & style from settings
@@ -441,6 +427,7 @@ impl MpvController {
                 speed: if req.is_live { 1.0 } else { speed },
                 night_mode: settings["nightAudioMode"].as_bool().unwrap_or(false),
                 sub_delay,
+                audio_delay,
                 ..Default::default()
             };
         }
@@ -452,6 +439,7 @@ impl MpvController {
             guard.pipe_name = pipe_name.clone();
             guard.host_hwnd = host_hwnd;
             guard.mpv_child_hwnds.clear();
+            guard.title = req.title.clone();
             guard.imdb_id = req.imdb_id.clone();
             guard.media_type = req.media_type.clone().unwrap_or_else(|| "movie".to_string());
             guard.season = req.season;
@@ -459,6 +447,9 @@ impl MpvController {
             guard.is_live = req.is_live;
             guard.fullscreen = false;
             guard.pip = false;
+            guard.recording = false;
+            guard.recording_path = None;
+            guard.recording_started_at = None;
         }
 
         // 1. Enable click-through on mpv's inner D3D11 HWND so clicks/double-clicks/wheel hit our WndProc
@@ -922,6 +913,88 @@ impl MpvController {
         Ok(())
     }
 
+    pub async fn set_audio_delay(&self, delay_sec: f64) -> Result<f64, String> {
+        let clamped = ((delay_sec.clamp(-5.0, 5.0)) * 1000.0).round() / 1000.0;
+        self.command(vec![json!("set_property"), json!("audio-delay"), json!(clamped)]).await?;
+        if let Ok(mut l) = self.live.write() {
+            l.audio_delay = clamped;
+        }
+        emit_live_state(&self.live);
+        Ok(clamped)
+    }
+
+    pub async fn toggle_record(&self, label_hint: Option<String>) -> Result<Value, String> {
+        let (pipe, currently_recording, prev_path, fallback_title) = {
+            let g = self.state.lock().await;
+            if g.pipe_name.is_empty() {
+                return Err("mpv n'est pas actif".to_string());
+            }
+            (g.pipe_name.clone(), g.recording, g.recording_path.clone(), g.title.clone())
+        };
+
+        if currently_recording {
+            let p_clone = pipe.clone();
+            let cmds = vec![json!(["set_property", "stream-record", ""])];
+            tokio::task::spawn_blocking(move || send_pipe_commands(&p_clone, &cmds))
+                .await
+                .map_err(|e| e.to_string())??;
+            {
+                let mut g = self.state.lock().await;
+                g.recording = false;
+                g.recording_path = None;
+                g.recording_started_at = None;
+            }
+            if let Ok(mut l) = self.live.write() {
+                l.recording = false;
+                l.recording_path = None;
+                l.recording_started_at = None;
+            }
+            emit_live_state(&self.live);
+            return Ok(json!({
+                "recording": false,
+                "path": prev_path
+            }));
+        }
+
+        let dir = recordings_dir();
+        std::fs::create_dir_all(&dir).map_err(|e| format!("Dossier d'enregistrement inaccessible : {e}"))?;
+        let base_title = label_hint
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| if fallback_title.is_empty() { "MonCloudi_Live".into() } else { fallback_title });
+        let filename = build_recording_filename(&base_title);
+        let full_path = dir.join(filename);
+        let path_str = full_path.to_string_lossy().to_string();
+
+        let p_clone = pipe.clone();
+        let path_for_ipc = path_str.clone();
+        let cmds = vec![json!(["set_property", "stream-record", path_for_ipc])];
+        tokio::task::spawn_blocking(move || send_pipe_commands(&p_clone, &cmds))
+            .await
+            .map_err(|e| e.to_string())??;
+
+        let started_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        {
+            let mut g = self.state.lock().await;
+            g.recording = true;
+            g.recording_path = Some(path_str.clone());
+            g.recording_started_at = Some(started_at);
+        }
+        if let Ok(mut l) = self.live.write() {
+            l.recording = true;
+            l.recording_path = Some(path_str.clone());
+            l.recording_started_at = Some(started_at);
+        }
+        emit_live_state(&self.live);
+        Ok(json!({
+            "recording": true,
+            "path": path_str,
+            "startedAt": started_at
+        }))
+    }
+
     async fn active_pipe(&self) -> Result<String, String> {
         let g = self.state.lock().await;
         if g.pipe_name.is_empty() {
@@ -991,7 +1064,10 @@ impl MpvController {
         if !pipe.is_empty() {
             let p_clone = pipe.clone();
             let _ = tokio::task::spawn_blocking(move || {
-                let _ = send_pipe_ipc(&p_clone, "{\"command\":[\"quit\",0]}\n");
+                let _ = send_pipe_commands(
+                    &p_clone,
+                    &[json!(["set_property", "stream-record", ""]), json!(["quit", 0])],
+                );
             })
             .await;
         }
@@ -1095,6 +1171,8 @@ fn watch_mpv_ipc(pipe_path: String, session_id: u64, live: Arc<StdRwLock<MpvLive
         "sub-visibility",
         "sub-delay",
         "sub-scale",
+        "audio-delay",
+        "stream-record",
         "speed",
         "volume",
         "mute",
@@ -1192,6 +1270,17 @@ fn watch_mpv_ipc(pipe_path: String, session_id: u64, live: Arc<StdRwLock<MpvLive
                 }
                 "sub-scale" => {
                     st.sub_scale = (data.as_f64().unwrap_or(1.0) * 100.0).round() / 100.0;
+                }
+                "audio-delay" => {
+                    st.audio_delay = (data.as_f64().unwrap_or(0.0) * 1000.0).round() / 1000.0;
+                }
+                "stream-record" => {
+                    let rec_path = data.as_str().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+                    st.recording = rec_path.is_some();
+                    st.recording_path = rec_path;
+                    if !st.recording {
+                        st.recording_started_at = None;
+                    }
                 }
                 "af" => {
                     let s = data.as_str().unwrap_or("");
@@ -1763,5 +1852,137 @@ fn win32_restore_window(hwnd: isize) {
         if p.was_maximized {
             ShowWindow(hwnd as _, SW_MAXIMIZE);
         }
+    }
+}
+
+pub fn network_buffer_args(preset: &str, is_live: bool, live_buf: i64) -> Vec<String> {
+    let lb = live_buf.clamp(2, 60);
+    let mode = preset.trim().to_lowercase();
+    let mut args = vec![
+        "--cache=yes".to_string(),
+        "--cache-pause=yes".to_string(),
+        "--cache-pause-initial=yes".to_string(),
+        "--network-timeout=20".to_string(),
+        "--hls-bitrate=max".to_string(),
+        "--demuxer-lavf-o-append=fflags=+discardcorrupt".to_string(),
+        "--stream-lavf-o-append=reconnect=1".to_string(),
+        "--stream-lavf-o-append=reconnect_streamed=1".to_string(),
+        "--stream-lavf-o-append=reconnect_on_network_error=1".to_string(),
+    ];
+
+    if is_live {
+        match mode.as_str() {
+            "low" => {
+                args.push(format!("--cache-pause-wait={}", lb.min(3)));
+                args.push("--demuxer-max-bytes=48MiB".into());
+                args.push("--demuxer-max-back-bytes=16MiB".into());
+                args.push("--demuxer-readahead-secs=15".into());
+                args.push("--demuxer-lavf-analyzeduration=0.5".into());
+                args.push("--demuxer-lavf-probesize=500000".into());
+                args.push("--stream-lavf-o-append=reconnect_delay_max=2".into());
+            }
+            "large" => {
+                args.push(format!("--cache-pause-wait={}", lb.max(12)));
+                args.push("--demuxer-max-bytes=512MiB".into());
+                args.push("--demuxer-max-back-bytes=128MiB".into());
+                args.push(format!("--demuxer-readahead-secs={}", (lb * 6).max(180)));
+                args.push("--demuxer-lavf-analyzeduration=1.5".into());
+                args.push("--demuxer-lavf-probesize=1500000".into());
+                args.push("--stream-lavf-o-append=reconnect_delay_max=6".into());
+            }
+            _ => {
+                args.push(format!("--cache-pause-wait={lb}"));
+                args.push("--demuxer-max-bytes=256MiB".into());
+                args.push("--demuxer-max-back-bytes=64MiB".into());
+                args.push(format!("--demuxer-readahead-secs={}", (lb * 4).max(60)));
+                args.push("--demuxer-lavf-analyzeduration=1.0".into());
+                args.push("--demuxer-lavf-probesize=1000000".into());
+                args.push("--stream-lavf-o-append=reconnect_delay_max=4".into());
+            }
+        }
+    } else {
+        match mode.as_str() {
+            "low" => {
+                args.push("--cache-secs=20".into());
+                args.push("--cache-pause-wait=0.8".into());
+                args.push("--demuxer-max-bytes=48MiB".into());
+                args.push("--demuxer-max-back-bytes=16MiB".into());
+                args.push("--demuxer-readahead-secs=15".into());
+                args.push("--stream-lavf-o-append=reconnect_delay_max=2".into());
+            }
+            "large" => {
+                args.push("--cache-secs=120".into());
+                args.push("--cache-pause-wait=2.5".into());
+                args.push("--demuxer-max-bytes=512MiB".into());
+                args.push("--demuxer-max-back-bytes=128MiB".into());
+                args.push("--demuxer-readahead-secs=120".into());
+                args.push("--stream-lavf-o-append=reconnect_delay_max=5".into());
+            }
+            _ => {
+                args.push("--cache-secs=45".into());
+                args.push("--cache-pause-wait=1.5".into());
+                args.push("--demuxer-max-bytes=128MiB".into());
+                args.push("--demuxer-max-back-bytes=32MiB".into());
+                args.push("--demuxer-readahead-secs=30".into());
+                args.push("--stream-lavf-o-append=reconnect_delay_max=3".into());
+            }
+        }
+        args.push("--stream-lavf-o-append=rw_timeout=15000000".into());
+    }
+    args
+}
+
+pub fn recordings_dir() -> PathBuf {
+    if let Some(vid) = dirs::video_dir() {
+        let target = vid.join("MonCloudi Recordings");
+        if std::fs::create_dir_all(&target).is_ok() {
+            return target;
+        }
+    }
+    app_data_dir().join("recordings")
+}
+
+pub fn build_recording_filename(title: &str) -> String {
+    let clean: String = title
+        .chars()
+        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' { c } else { '_' })
+        .collect::<String>()
+        .trim()
+        .replace(' ', "_");
+    let stem = if clean.is_empty() {
+        "MonCloudi_DVR".to_string()
+    } else {
+        clean.chars().take(48).collect()
+    };
+    let stamp = chrono::Local::now().format("%Y%m%d_%H%M%S");
+    format!("{stem}_{stamp}.ts")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generates_distinct_network_buffer_preset_args() {
+        let low = network_buffer_args("low", true, 8);
+        assert!(low.iter().any(|a| a == "--demuxer-max-bytes=48MiB"));
+        assert!(low.iter().any(|a| a == "--cache-pause-wait=3"));
+
+        let balanced = network_buffer_args("balanced", false, 8);
+        assert!(balanced.iter().any(|a| a == "--demuxer-max-bytes=128MiB"));
+        assert!(balanced.iter().any(|a| a == "--cache-secs=45"));
+
+        let large = network_buffer_args("large", false, 8);
+        assert!(large.iter().any(|a| a == "--demuxer-max-bytes=512MiB"));
+        assert!(large.iter().any(|a| a == "--cache-secs=120"));
+    }
+
+    #[test]
+    fn sanitizes_dvr_recording_filename() {
+        let f = build_recording_filename("FR | Canal+ Foot: PSG / OM!");
+        assert!(f.ends_with(".ts"));
+        assert!(!f.contains(':'));
+        assert!(!f.contains('/'));
+        assert!(!f.contains('|'));
     }
 }

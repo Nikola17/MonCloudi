@@ -40,7 +40,7 @@ object CrashReport {
     /** Values that must never leave the computer. */
     private fun secrets(): List<String> = runCatching {
         val s = Store.settings
-        s.iptvAccounts.flatMap { listOf(it.username, it.password) } +
+        s.iptvAccounts.flatMap { listOf(it.username, it.password, it.macAddress) } +
             s.mediaServerAccounts.map { it.accessToken } +
             s.trackers.values.flatMap { listOfNotNull(it.clientSecret, it.accessToken, it.refreshToken) } +
             listOfNotNull(

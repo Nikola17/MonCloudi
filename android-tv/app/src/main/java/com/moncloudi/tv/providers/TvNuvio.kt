@@ -277,7 +277,8 @@ object TvSmartPicker {
     private val errorPlaceholderTitle = Regex("(?i)(aucun r[ée]sultat|no results? found|no streams? found|aucune source|invalid api key|api key invalid|cl[ée] api invalide|abonnement expir[ée]|subscription expired|rate limit|erreur de configuration|compte non configur[ée]|error\\.mp4)")
 
     fun qualityRank(link: PlayableLink): Int = if (link.quality <= 0) 719 else link.quality
-    fun isLocalServer(link: PlayableLink): Boolean = link.name.startsWith("Plex ·") || link.name.startsWith("Jellyfin ·")
+    fun isLocalServer(link: PlayableLink): Boolean =
+        link.name.startsWith("Plex ·") || link.name.startsWith("Jellyfin ·") || link.name.startsWith("Emby ·")
     fun isCamTs(link: PlayableLink): Boolean = camTs.containsMatchIn(link.name)
     fun isErrorPlaceholder(name: String, url: String): Boolean =
         errorPlaceholderUrl.containsMatchIn(url) || errorPlaceholderTitle.containsMatchIn(name)

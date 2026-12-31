@@ -24,17 +24,29 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Radio
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,9 +65,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.lagradost.cloudstream3.TvType
+import com.moncloudi.tv.core.LiveEpgSlot
 import com.moncloudi.tv.core.PlaySession
+import com.moncloudi.tv.core.PlayableLink
 import com.moncloudi.tv.core.PlayerChannel
 import com.moncloudi.tv.core.SavedItem
+import com.moncloudi.tv.core.TvProgramReminder
 import com.moncloudi.tv.core.TvStore
 import com.moncloudi.tv.plugins.TvPluginManager
 import com.moncloudi.tv.providers.IptvChannel
@@ -70,26 +85,29 @@ import java.time.format.DateTimeFormatter
 
 private val MinuteWidth = 4.dp
 private val RowHeight = 68.dp
-private val ChannelColWidth = 220.dp
+private val ChannelColWidth = 224.dp
 private const val HALF_HOUR_MS = 30 * 60_000L
-private const val WINDOW_HOURS = 12
+private const val PAST_HOURS = 6
+private const val WINDOW_HOURS = 18
 private val clockFmt = DateTimeFormatter.ofPattern("HH:mm")
 
 private fun hhmm(ms: Long): String = Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).format(clockFmt)
 private fun durationDp(ms: Long): Dp = MinuteWidth * (ms / 60_000f)
 
 /**
- * Exact PC TvGuideScreen mirror:
- * Real set-top-box horizontal EPG programme grid with:
- * - Left channel column (logo + name + Favorite ♡ toggle)
- * - Horizontal 30-min timeline slots across 12 hours + vertical red "Maintenant" line
- * - Category / Favorites / Recents filter chips + "Maintenant" jump button
- * - Live playback with CH- / CH+ zapping right inside ExoPlayer!
+ * IPTV Pro TV Guide (EPG grid):
+ * - Catch-up / Replay on Xtream channels with `tv_archive > 0`
+ * - Real-time EPG Program & Channel Search
+ * - Radio filter tab
+ * - Pinned & Hidden Categories + Custom Channel Groups
+ * - Program Reminders
+ * - Multiview launch button + Live Player with Last Channel & Transparent EPG Overlay!
  */
 @Composable
 fun TvGuideScreen(
     onBack: () -> Unit,
     onOpenAddons: () -> Unit,
+    onOpenMultiLive: () -> Unit = {},
     onPlaySession: (PlaySession) -> Unit,
     onToast: (String) -> Unit,
 ) {
@@ -98,10 +116,17 @@ fun TvGuideScreen(
     var channels by remember(provider) { mutableStateOf<List<IptvChannel>?>(null) }
     var epgMap by remember(provider) { mutableStateOf<Map<String, List<TvProgramme>>>(emptyMap()) }
     var selectedCategory by remember(provider) { mutableStateOf<String?>(null) }
+    var selectedCustomGroup by remember(provider) { mutableStateOf<String?>(null) }
     var onlyFavorites by remember(provider) { mutableStateOf(false) }
     var onlyRecents by remember(provider) { mutableStateOf(false) }
+    var onlyRadio by remember(provider) { mutableStateOf(false) }
+    var searchOpen by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var showManageCategories by remember { mutableStateOf(false) }
     var selectedSlot by remember { mutableStateOf<Pair<IptvChannel, TvProgramme>?>(null) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var lastChannelIdx by remember(provider) { mutableIntStateOf(-1) }
+    var currentPlayingIdx by remember(provider) { mutableIntStateOf(-1) }
 
     val timeline = rememberScrollState()
     val density = LocalDensity.current
@@ -120,20 +145,45 @@ fun TvGuideScreen(
         epgMap = runCatching { current.loadGuide() }.getOrDefault(emptyMap())
     }
 
-    val windowStart = remember { nowMs - (nowMs % HALF_HOUR_MS) - HALF_HOUR_MS }
+    val windowStart = remember { nowMs - (nowMs % HALF_HOUR_MS) - PAST_HOURS * 3600_000L }
     val windowEnd = remember { windowStart + WINDOW_HOURS * 3600_000L }
 
     fun scrollToNow() {
         scope.launch {
-            val px = with(density) { durationDp(System.currentTimeMillis() - windowStart - 15 * 60_000L).toPx() }.toInt().coerceAtLeast(0)
+            val px = with(density) { durationDp(System.currentTimeMillis() - windowStart - 20 * 60_000L).toPx() }.toInt().coerceAtLeast(0)
             timeline.animateScrollTo(px)
+        }
+    }
+
+    LaunchedEffect(channels) {
+        if (!channels.isNullOrEmpty()) scrollToNow()
+    }
+
+    fun buildLiveEpgSlots(acc: IptvProvider, list: List<IptvChannel>): List<LiveEpgSlot> {
+        val now = System.currentTimeMillis()
+        return list.mapIndexed { idx, ch ->
+            val progs = acc.programmesFor(ch, epgMap)
+            val cur = progs.firstOrNull { it.activeAt(now) }
+            val next = progs.firstOrNull { it.startMs >= (cur?.stopMs ?: now) }
+            LiveEpgSlot(
+                channelIndex = idx,
+                channelName = ch.name,
+                group = ch.group,
+                logo = ch.logo,
+                currentTitle = cur?.title,
+                currentTime = cur?.let { "${hhmm(it.startMs)}–${hhmm(it.stopMs)}" },
+                nextTitle = next?.let { "${hhmm(it.startMs)} ${it.title}" },
+                progress = cur?.progressAt(now) ?: 0f,
+            )
         }
     }
 
     fun launchChannel(acc: IptvProvider, list: List<IptvChannel>, idx: Int) {
         val ch = list.getOrNull(idx) ?: return
-        // TvAppScope (pas le scope d'écran, annulé dès que le lecteur ouvre) : ce callback est invoqué
-        // depuis le lecteur pour le zapping CH+/CH−, après la disposal de TvGuideScreen.
+        val prevPlayed = if (currentPlayingIdx >= 0 && currentPlayingIdx != idx) currentPlayingIdx else lastChannelIdx
+        if (currentPlayingIdx >= 0 && currentPlayingIdx != idx) lastChannelIdx = currentPlayingIdx
+        currentPlayingIdx = idx
+
         TvAppScope.launch {
             onToast("Lancement de ${ch.name}…")
             val (links, subs) = TvLinkResolver.resolve(acc, ch.streamUrl, isLive = true)
@@ -148,6 +198,7 @@ fun TvGuideScreen(
             val prevIdx = if (list.size > 1) (idx - 1 + list.size) % list.size else -1
             val nextIdx = if (list.size > 1) (idx + 1) % list.size else -1
             val playerChannels = list.map { PlayerChannel(it.name, it.group) }
+            val epgSlots = buildLiveEpgSlots(acc, list)
             onPlaySession(
                 PlaySession(
                     title = ch.name,
@@ -166,22 +217,71 @@ fun TvGuideScreen(
                     onPickChannel = if (list.size > 1) { targetIdx -> launchChannel(acc, list, targetIdx) } else null,
                     onPrevChannel = if (prevIdx >= 0) ({ launchChannel(acc, list, prevIdx) }) else null,
                     onNextChannel = if (nextIdx >= 0) ({ launchChannel(acc, list, nextIdx) }) else null,
+                    onLastChannel = if (prevPlayed in list.indices && prevPlayed != idx) ({ launchChannel(acc, list, prevPlayed) }) else null,
+                    liveEpgSlots = epgSlots,
+                    onRefreshLiveEpg = { buildLiveEpgSlots(acc, list) },
                 ),
             )
         }
     }
 
+    fun launchCatchup(acc: IptvProvider, ch: IptvChannel, prog: TvProgramme) {
+        val catchupUrl = acc.buildCatchupUrl(ch, prog.startMs, prog.stopMs)
+        if (catchupUrl == null) {
+            onToast("Replay indisponible sur cette chaîne")
+            return
+        }
+        val hdrs = if (acc.account.userAgent.isNotBlank()) mapOf("User-Agent" to acc.account.userAgent) else emptyMap()
+        val link = PlayableLink(
+            name = "${acc.name} · Replay (${hhmm(prog.startMs)}–${hhmm(prog.stopMs)})",
+            url = catchupUrl,
+            quality = 1080,
+            headers = hdrs,
+            isLive = false,
+        )
+        onPlaySession(
+            PlaySession(
+                title = "${ch.name} · Replay",
+                subtitle = "${prog.title} (${hhmm(prog.startMs)}–${hhmm(prog.stopMs)})",
+                apiName = acc.name,
+                itemUrl = "iptv://${acc.account.id}/${ch.id}",
+                posterUrl = ch.logo,
+                type = TvType.Movie,
+                episodeData = catchupUrl,
+                links = listOf(link),
+                isLive = false,
+            ),
+        )
+    }
+
     Column(Modifier.fillMaxSize()) {
         ScreenHeader("Guide TV", onBack = onBack) {
             if (provider != null) {
-                TvButton("Maintenant", onClick = ::scrollToNow, primary = false, padding = PaddingValues(horizontal = 16.dp, vertical = 8.dp))
+                TvFocusBox(
+                    onClick = { searchOpen = !searchOpen; if (!searchOpen) searchQuery = "" },
+                    shape = CircleShape,
+                    containerColor = if (searchOpen) CsColors.Primary else CsColors.SurfaceHigh,
+                    focusedColor = CsColors.Primary,
+                    modifier = Modifier.size(38.dp),
+                ) {
+                    Icon(Icons.Default.Search, "Rechercher EPG", tint = Color.White, modifier = Modifier.size(18.dp))
+                }
+                TvButton("Multi-Live", onClick = onOpenMultiLive, padding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) { fg ->
+                    Icon(Icons.Default.GridView, null, tint = fg, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(5.dp))
+                }
+                TvButton("Groupes", onClick = { showManageCategories = true }, padding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) { fg ->
+                    Icon(Icons.Default.Tune, null, tint = fg, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(5.dp))
+                }
+                TvButton("Maintenant", onClick = ::scrollToNow, primary = false, padding = PaddingValues(horizontal = 14.dp, vertical = 8.dp))
             }
         }
 
         if (iptvProviders.isEmpty()) {
             MessageBox(
                 "Aucun compte IPTV configuré",
-                "Ajoutez votre abonnement Xtream Codes ou playlist M3U dans l'onglet Addons pour afficher le Guide TV.",
+                "Ajoutez votre abonnement Xtream Codes, playlist M3U ou portail Stalker dans l'onglet Addons pour afficher le Guide TV.",
             ) {
                 TvButton("Ouvrir Addons", onClick = onOpenAddons, primary = true)
             }
@@ -195,20 +295,54 @@ fun TvGuideScreen(
             return
         }
 
-        val categories = remember(allChannels) { allChannels.map { it.group }.distinct() }
+        val settings = TvStore.settings
+        val pinnedCats = settings.pinnedIptvCategories
+        val hiddenCats = settings.hiddenIptvCategories
+        val customGroups = settings.customChannelGroups
+
+        val allCategories = remember(allChannels) { allChannels.map { it.group }.distinct() }
+        val visibleCategories = remember(allCategories, pinnedCats, hiddenCats) {
+            allCategories
+                .filterNot { it in hiddenCats }
+                .sortedWith(compareByDescending<String> { it in pinnedCats }.thenBy { it.lowercase() })
+        }
+
         val recentUrls = remember(TvStore.library.history) {
             TvStore.library.history.filter { it.item.type == TvType.Live }.map { it.item.url }.toSet()
         }
-        val visibleChannels = remember(allChannels, selectedCategory, onlyFavorites, onlyRecents, TvStore.library.channelFavorites) {
+        val queryLower = searchQuery.trim().lowercase()
+        val visibleChannels = remember(
+            allChannels, selectedCategory, selectedCustomGroup, onlyFavorites, onlyRecents, onlyRadio,
+            TvStore.library.channelFavorites, hiddenCats, customGroups, queryLower, epgMap,
+        ) {
             allChannels.filter { ch ->
+                if (ch.group in hiddenCats && selectedCategory != ch.group) return@filter false
                 val url = "iptv://${currentProvider.account.id}/${ch.id}"
-                when {
+                val groupOk = when {
                     onlyFavorites -> TvStore.isChannelFavorite(currentProvider.name, url)
                     onlyRecents -> url in recentUrls
+                    onlyRadio -> ch.isRadio
+                    selectedCustomGroup != null -> ch.id in customGroups[selectedCustomGroup].orEmpty()
                     selectedCategory != null -> ch.group == selectedCategory
-                    else -> true
+                    else -> !ch.isRadio
+                }
+                if (!groupOk) return@filter false
+                if (queryLower.isEmpty()) return@filter true
+                if (ch.name.lowercase().contains(queryLower) || ch.group.lowercase().contains(queryLower)) return@filter true
+                currentProvider.programmesFor(ch, epgMap).any { p ->
+                    p.title.lowercase().contains(queryLower) || (p.description?.lowercase()?.contains(queryLower) == true)
                 }
             }.take(160)
+        }
+
+        if (searchOpen) {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("Rechercher une chaîne ou un programme EPG…") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 4.dp),
+            )
         }
 
         // Account selector (if 2+ IPTV accounts)
@@ -223,29 +357,40 @@ fun TvGuideScreen(
             }
         }
 
-        // Filter chips bar (exact PC TvGuideScreen chips: Toutes les chaînes, Favoris, Dernières chaînes, Categories)
+        // Filter chips bar: All, Favorites, Recents, Radio, Custom Groups, Pinned & Regular Categories
         LazyRow(
             contentPadding = PaddingValues(horizontal = 32.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             item {
-                TvFilterPill("Toutes les chaînes", selected = !onlyFavorites && !onlyRecents && selectedCategory == null, onClick = {
-                    onlyFavorites = false; onlyRecents = false; selectedCategory = null
+                TvFilterPill("Toutes les chaînes", selected = !onlyFavorites && !onlyRecents && !onlyRadio && selectedCategory == null && selectedCustomGroup == null, onClick = {
+                    onlyFavorites = false; onlyRecents = false; onlyRadio = false; selectedCategory = null; selectedCustomGroup = null
                 })
             }
             item {
                 TvFilterPill("Favoris", selected = onlyFavorites, onClick = {
-                    onlyFavorites = true; onlyRecents = false; selectedCategory = null
+                    onlyFavorites = true; onlyRecents = false; onlyRadio = false; selectedCategory = null; selectedCustomGroup = null
                 })
             }
             item {
                 TvFilterPill("Dernières chaînes", selected = onlyRecents, onClick = {
-                    onlyRecents = true; onlyFavorites = false; selectedCategory = null
+                    onlyRecents = true; onlyFavorites = false; onlyRadio = false; selectedCategory = null; selectedCustomGroup = null
                 })
             }
-            items(categories, key = { it }) { cat ->
-                TvFilterPill(cat, selected = !onlyFavorites && !onlyRecents && selectedCategory == cat, onClick = {
-                    selectedCategory = cat; onlyFavorites = false; onlyRecents = false
+            item {
+                TvFilterPill("Radio", selected = onlyRadio, onClick = {
+                    onlyRadio = true; onlyFavorites = false; onlyRecents = false; selectedCategory = null; selectedCustomGroup = null
+                })
+            }
+            items(customGroups.keys.toList(), key = { "cg:$it" }) { grp ->
+                TvFilterPill("★ $grp", selected = selectedCustomGroup == grp, onClick = {
+                    selectedCustomGroup = grp; selectedCategory = null; onlyFavorites = false; onlyRecents = false; onlyRadio = false
+                })
+            }
+            items(visibleCategories, key = { "cat:$it" }) { cat ->
+                val prefix = if (cat in pinnedCats) "📌 " else ""
+                TvFilterPill("$prefix$cat", selected = selectedCategory == cat, onClick = {
+                    selectedCategory = cat; selectedCustomGroup = null; onlyFavorites = false; onlyRecents = false; onlyRadio = false
                 })
             }
         }
@@ -269,7 +414,6 @@ fun TvGuideScreen(
                         t += HALF_HOUR_MS
                     }
                 }
-                // Red dot on the "Now" marker
                 Box(
                     Modifier
                         .offset(x = nowOffset - 4.dp, y = 10.dp)
@@ -294,7 +438,6 @@ fun TvGuideScreen(
                 }
 
                 Row(Modifier.fillMaxWidth().height(RowHeight), verticalAlignment = Alignment.CenterVertically) {
-                    // Left channel tile (click plays live immediately!)
                     TvFocusBox(
                         onClick = { launchChannel(currentProvider, visibleChannels, idx) },
                         modifier = Modifier.width(ChannelColWidth).fillMaxHeight(),
@@ -316,17 +459,21 @@ fun TvGuideScreen(
                                     modifier = Modifier.size(34.dp).clip(RoundedCornerShape(6.dp)),
                                 )
                             } else {
-                                Icon(Icons.Default.LiveTv, null, tint = CsColors.TextMuted, modifier = Modifier.size(22.dp))
+                                Icon(if (ch.isRadio) Icons.Default.Radio else Icons.Default.LiveTv, null, tint = CsColors.TextMuted, modifier = Modifier.size(22.dp))
                             }
-                            Text(
-                                ch.name,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color.White,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    ch.name,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (ch.supportsCatchup) {
+                                    Text("↺ Replay", color = CsColors.Primary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
                             TvFocusBox(
                                 onClick = {
                                     TvStore.toggleChannelFavorite(SavedItem(currentProvider.name, ch.name, chUrl, ch.logo, TvType.Live))
@@ -349,7 +496,6 @@ fun TvGuideScreen(
 
                     Spacer(Modifier.width(8.dp))
 
-                    // Programme timeline row
                     Box(Modifier.weight(1f).fillMaxHeight().horizontalScroll(timeline)) {
                         Box(Modifier.width(totalWidth).fillMaxHeight()) {
                             if (progs.isEmpty()) {
@@ -375,6 +521,8 @@ fun TvGuideScreen(
                                     val left = durationDp(s - windowStart)
                                     val width = durationDp(e - s).coerceAtLeast(48.dp)
                                     val live = p.activeAt(nowMs)
+                                    val isPastReplay = p.stopMs <= nowMs && ch.supportsCatchup
+                                    val reminded = TvStore.hasProgramReminder(ch.id, p.startMs)
                                     TvFocusBox(
                                         onClick = { selectedSlot = ch to p },
                                         modifier = Modifier
@@ -382,20 +530,43 @@ fun TvGuideScreen(
                                             .width(width - 4.dp)
                                             .fillMaxHeight(),
                                         shape = RoundedCornerShape(6.dp),
-                                        containerColor = if (live) CsColors.SurfaceHigh else CsColors.Surface,
-                                        unfocusedBorderColor = if (live) CsColors.Primary.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.08f),
+                                        containerColor = when {
+                                            live -> CsColors.SurfaceHigh
+                                            isPastReplay -> CsColors.Surface.copy(alpha = 0.85f)
+                                            else -> CsColors.Surface
+                                        },
+                                        unfocusedBorderColor = when {
+                                            live -> CsColors.Primary.copy(alpha = 0.65f)
+                                            reminded -> CsColors.Gold.copy(alpha = 0.7f)
+                                            else -> Color.White.copy(alpha = 0.08f)
+                                        },
                                         focusScale = 1.02f,
                                         contentAlignment = Alignment.CenterStart,
                                     ) {
                                         Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
-                                            Text(
-                                                p.title,
-                                                color = Color.White,
-                                                fontSize = 13.sp,
-                                                fontWeight = if (live) FontWeight.SemiBold else FontWeight.Medium,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                                Text(
+                                                    p.title,
+                                                    color = Color.White,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = if (live) FontWeight.SemiBold else FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false),
+                                                )
+                                                if (isPastReplay) {
+                                                    androidx.compose.material3.Text(
+                                                        "REPLAY",
+                                                        color = Color.White,
+                                                        fontSize = 9.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        modifier = Modifier.clip(RoundedCornerShape(3.dp)).background(CsColors.Primary).padding(horizontal = 4.dp, vertical = 1.dp),
+                                                    )
+                                                }
+                                                if (reminded) {
+                                                    Icon(Icons.Default.Notifications, null, tint = CsColors.Gold, modifier = Modifier.size(12.dp))
+                                                }
+                                            }
                                             Text(
                                                 "${hhmm(p.startMs)} – ${hhmm(p.stopMs)}",
                                                 color = CsColors.TextMuted,
@@ -406,7 +577,6 @@ fun TvGuideScreen(
                                     }
                                 }
                             }
-                            // Vertical red "Now" indicator line across every row
                             Box(
                                 Modifier
                                     .offset(x = nowOffset)
@@ -419,13 +589,87 @@ fun TvGuideScreen(
                 }
             }
         }
+
+        // Category Pin/Hide & Custom Channel Groups management dialog
+        if (showManageCategories) {
+            var newGroupName by remember { mutableStateOf("") }
+            var editingGroup by remember { mutableStateOf<String?>(null) }
+            AlertDialog(
+                onDismissRequest = { showManageCategories = false },
+                title = { Text("Catégories & Groupes personnalisés") },
+                text = {
+                    LazyColumn(Modifier.width(520.dp).height(380.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        item {
+                            Text("Créer un groupe de chaînes personnalisé", color = CsColors.Primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedTextField(newGroupName, { newGroupName = it }, placeholder = { Text("Ex : Sport Soirée") }, singleLine = true, modifier = Modifier.weight(1f))
+                                TvButton("Créer", primary = true, onClick = {
+                                    if (newGroupName.isNotBlank()) {
+                                        TvStore.saveCustomChannelGroup(newGroupName.trim(), emptyList())
+                                        editingGroup = newGroupName.trim()
+                                        newGroupName = ""
+                                    }
+                                }, padding = PaddingValues(horizontal = 12.dp, vertical = 10.dp))
+                            }
+                        }
+                        if (customGroups.isNotEmpty()) {
+                            items(customGroups.keys.toList(), key = { "mg:$it" }) { grp ->
+                                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(CsColors.SurfaceHigh).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("★ $grp (${customGroups[grp]?.size ?: 0})", color = Color.White, modifier = Modifier.weight(1f))
+                                    TvButton("Chaînes", onClick = { editingGroup = grp }, padding = PaddingValues(horizontal = 10.dp, vertical = 5.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    TvFocusBox(onClick = { TvStore.deleteCustomChannelGroup(grp) }, modifier = Modifier.size(34.dp)) {
+                                        Icon(Icons.Default.Delete, "Supprimer", tint = CsColors.Error, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+                        if (editingGroup != null) {
+                            val grp = editingGroup!!
+                            item {
+                                Text("Sélectionner des chaînes pour « $grp » :", color = CsColors.Primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            items(allChannels.take(60), key = { "ec:${it.id}" }) { ch ->
+                                val member = ch.id in TvStore.settings.customChannelGroups[grp].orEmpty()
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Checkbox(checked = member, onCheckedChange = { TvStore.toggleChannelInCustomGroup(grp, ch.id) })
+                                    Text(ch.name, color = Color.White, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        } else {
+                            item {
+                                Text("Épingler ou masquer des catégories IPTV", color = CsColors.Primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
+                            }
+                            items(allCategories.take(60), key = { "mc:$it" }) { cat ->
+                                val pinned = cat in TvStore.settings.pinnedIptvCategories
+                                val hidden = cat in TvStore.settings.hiddenIptvCategories
+                                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(CsColors.SurfaceHigh).padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(cat, color = if (hidden) CsColors.TextMuted else Color.White, fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    TvFocusBox(onClick = { TvStore.togglePinnedIptvCategory(cat) }, containerColor = if (pinned) CsColors.Primary else CsColors.Surface, modifier = Modifier.size(34.dp)) {
+                                        Icon(Icons.Default.PushPin, "Épingler", tint = Color.White, modifier = Modifier.size(16.dp))
+                                    }
+                                    TvFocusBox(onClick = { TvStore.toggleHiddenIptvCategory(cat) }, containerColor = if (hidden) CsColors.Error else CsColors.Surface, modifier = Modifier.size(34.dp)) {
+                                        Icon(Icons.Default.VisibilityOff, "Masquer", tint = Color.White, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { showManageCategories = false }) { Text("Fermer") } },
+            )
+        }
     }
 
-    // Programme detail dialog -> Watch Live
+    // Programme detail dialog -> Watch Live, Catch-up Replay, or Set Reminder!
     selectedSlot?.let { (ch, prog) ->
         val currentProvider = provider ?: return@let
         val allVisible = channels.orEmpty()
         val chIdx = allVisible.indexOfFirst { it.id == ch.id }.coerceAtLeast(0)
+        val isPast = prog.stopMs <= System.currentTimeMillis()
+        val isFuture = prog.startMs > System.currentTimeMillis()
+        val canReplay = isPast && ch.supportsCatchup
+        val hasRem = TvStore.hasProgramReminder(ch.id, prog.startMs)
         AlertDialog(
             onDismissRequest = { selectedSlot = null },
             title = { Text("${ch.name} · ${prog.title}") },
@@ -437,12 +681,44 @@ fun TvGuideScreen(
                 }
             },
             confirmButton = {
-                TvButton("Regarder en direct", primary = true, onClick = {
-                    selectedSlot = null
-                    launchChannel(currentProvider, allVisible, chIdx)
-                }) { fg ->
-                    Icon(Icons.Default.PlayArrow, null, tint = fg, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (canReplay) {
+                        TvButton("Regarder en Replay", primary = true, onClick = {
+                            selectedSlot = null
+                            launchCatchup(currentProvider, ch, prog)
+                        }) { fg ->
+                            Icon(Icons.Default.History, null, tint = fg, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                        }
+                    }
+                    if (isFuture) {
+                        TvButton(if (hasRem) "Retirer le rappel" else "Me rappeler", onClick = {
+                            val added = TvStore.toggleProgramReminder(
+                                TvProgramReminder(
+                                    apiName = currentProvider.name,
+                                    channelId = ch.id,
+                                    channelName = ch.name,
+                                    channelLogo = ch.logo,
+                                    streamUrl = ch.streamUrl,
+                                    programTitle = prog.title,
+                                    startMs = prog.startMs,
+                                    stopMs = prog.stopMs,
+                                ),
+                            )
+                            onToast(if (added) "Rappel programmé : ${prog.title}" else "Rappel retiré")
+                            selectedSlot = null
+                        }) { fg ->
+                            Icon(if (hasRem) Icons.Default.Notifications else Icons.Default.NotificationsNone, null, tint = fg, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(4.dp))
+                        }
+                    }
+                    TvButton("Regarder en direct", primary = !canReplay, onClick = {
+                        selectedSlot = null
+                        launchChannel(currentProvider, allVisible, chIdx)
+                    }) { fg ->
+                        Icon(Icons.Default.PlayArrow, null, tint = fg, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                    }
                 }
             },
             dismissButton = { TextButton(onClick = { selectedSlot = null }) { Text("Fermer") } },

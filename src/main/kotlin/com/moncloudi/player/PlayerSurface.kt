@@ -117,8 +117,11 @@ object PlayerSurface {
         lastActivityAt = nowMs
         ui { controlsVisible = true }
     }
-    /** True while an EmbeddedPlayer side panel (Subtitles, Audio, Sources, Episodes, Settings) is open. */
+    /** True while an EmbeddedPlayer side panel (Subtitles, Audio, Sources, Episodes, Settings, EPG) is open. */
     var panelOpen by mutableStateOf(false)
+
+    /** True when the Live EPG Overlay (`G` shortcut or Guide button) is requested open in EmbeddedPlayer. */
+    var epgOverlayOpen by mutableStateOf(false)
 
     /** True while a uosc popup menu inside mpv is open (Escape/Backspace must go to mpv, not close the video). */
     val menuOpen: Boolean get() = PlayerController.uoscMenuOpen
@@ -292,6 +295,7 @@ object PlayerSurface {
         pip = false
         fullscreen = false
         panelOpen = false
+        epgOverlayOpen = false
         active = false
         waiting = null
         resetMouseTracking()

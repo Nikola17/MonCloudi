@@ -43,9 +43,11 @@ object BuiltinProviders {
                         runCatching { provider.prepare() }.onFailure { Logger.error("Plex ${account.name}", it) }
                         register(provider)
                     }
-                    com.moncloudi.core.MediaServerKind.JELLYFIN -> {
+                    com.moncloudi.core.MediaServerKind.JELLYFIN,
+                    com.moncloudi.core.MediaServerKind.EMBY -> {
                         val provider = JellyfinProvider(account)
-                        runCatching { provider.prepare() }.onFailure { Logger.error("Jellyfin ${account.name}", it) }
+                        val label = if (account.kind == com.moncloudi.core.MediaServerKind.EMBY) "Emby" else "Jellyfin"
+                        runCatching { provider.prepare() }.onFailure { Logger.error("$label ${account.name}", it) }
                         register(provider)
                     }
                 }

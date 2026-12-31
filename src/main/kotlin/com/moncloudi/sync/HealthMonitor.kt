@@ -30,9 +30,12 @@ object HealthMonitor {
                     if (account.clientId.isNotBlank()) put("X-Plex-Client-Identifier", account.clientId)
                     put("Accept", "application/json")
                 }
-                MediaServerKind.JELLYFIN -> "$base/System/Info/Public" to buildMap {
+                MediaServerKind.JELLYFIN, MediaServerKind.EMBY -> "$base/System/Info/Public" to buildMap {
                     if (account.accessToken.isNotBlank()) {
-                        put("Authorization", "MediaBrowser Client=\"MonCloudi\", Device=\"PC\", DeviceId=\"${account.clientId}\", Version=\"4.6.0\", Token=\"${account.accessToken}\"")
+                        val auth = "MediaBrowser Client=\"MonCloudi\", Device=\"PC\", DeviceId=\"${account.clientId}\", Version=\"5.0.0\", Token=\"${account.accessToken}\""
+                        put("Authorization", auth)
+                        put("X-Emby-Authorization", auth)
+                        put("X-Emby-Token", account.accessToken)
                     }
                 }
             }

@@ -82,4 +82,69 @@ object PlayQueue {
         if (index < 0) return null
         return PlayRequest(api, response, queue, index, autoPlay = true, fromQueue = true)
     }
+
+    // ----- Binge Group Preference -----
+
+    /**
+     * Captures the active source/addon/release signature when watching a series episode so
+     * auto-playing the next episode picks a matching source (same addon, release team, language,
+     * and quality tier) instead of jumping randomly between providers/releases.
+     */
+    data class BingeSignature(
+        val addonPrefix: String,
+        val releaseGroup: String? = null,
+        val qualityTag: String? = null,
+        val langTags: Set<String> = emptySet(),
+    )
+
+    private val activeBingeGroups = java.util.concurrent.ConcurrentHashMap<String, BingeSignature>()
+    private val bracketTeam = Regex("""\[([A-Za-z0-9._-]{2,20})]""")
+    private val dashTeam = Regex("""-([A-Za-z0-9]{2,16})(?:\.[a-z0-9]{2,4})?(?:\s|$|\|)""")
+    private val qualityRegex = Regex("""(?i)\b(2160p|4k|uhd|1440p|1080p|720p|480p)\b""")
+    private val langRegex = Regex("""(?i)\b(vff|vfq|vf|vostfr|multi|truefrench|french|fr|en|eng|vo|dub|sub)\b""")
+    private val nonTeamWords = setOf("1080p", "720p", "2160p", "4k", "x264", "x265", "h264", "h265", "hevc", "web", "webrip", "webdl", "bluray", "bdrip", "hdr", "hdr10", "dv", "aac", "ac3", "eac3", "dts", "ddp", "multi", "vff", "vf", "vostfr", "french", "eng")
+
+    /** Extracts a binge-group signature from a link's display name and source provider. Pure (unit tested). */
+    fun extractBingeSignature(sourceName: String, linkSource: String = ""): BingeSignature {
+        val prefix = sourceName.split('·', '|', '/', '—')
+            .firstOrNull()?.trim()?.lowercase()
+            ?.ifBlank { linkSource.trim().lowercase() }
+            ?: linkSource.trim().lowercase()
+        val quality = qualityRegex.find(sourceName)?.groupValues?.get(1)?.lowercase()?.let {
+            if (it == "4k" || it == "uhd") "2160p" else it
+        }
+        val langs = langRegex.findAll(sourceName).map { it.groupValues[1].lowercase() }.toSet()
+        val group = bracketTeam.findAll(sourceName).map { it.groupValues[1] }
+            .plus(dashTeam.findAll(sourceName).map { it.groupValues[1] })
+            .map { it.trim().lowercase() }
+            .firstOrNull { it.length >= 2 && it !in nonTeamWords }
+        return BingeSignature(
+            addonPrefix = prefix,
+            releaseGroup = group,
+            qualityTag = quality,
+            langTags = langs,
+        )
+    }
+
+    /** Scores how well [candidate] matches the active [binge] group (0..85 bonus). Pure (unit tested). */
+    fun bingeMatchScore(candidate: com.lagradost.cloudstream3.utils.ExtractorLink, binge: BingeSignature?): Int {
+        if (binge == null) return 0
+        val cand = extractBingeSignature(candidate.name, candidate.source)
+        var bonus = 0
+        if (binge.addonPrefix.isNotBlank() && cand.addonPrefix == binge.addonPrefix) bonus += 25
+        if (binge.releaseGroup != null && cand.releaseGroup == binge.releaseGroup) bonus += 40
+        if (binge.qualityTag != null && cand.qualityTag == binge.qualityTag) bonus += 10
+        if (binge.langTags.isNotEmpty() && cand.langTags.any { it in binge.langTags }) bonus += 10
+        return bonus
+    }
+
+    fun rememberBinge(seriesKey: String, sourceName: String, linkSource: String = "") {
+        activeBingeGroups[seriesKey] = extractBingeSignature(sourceName, linkSource)
+    }
+
+    fun activeBingeFor(seriesKey: String): BingeSignature? = activeBingeGroups[seriesKey]
+
+    fun clearBinge(seriesKey: String) {
+        activeBingeGroups.remove(seriesKey)
+    }
 }
