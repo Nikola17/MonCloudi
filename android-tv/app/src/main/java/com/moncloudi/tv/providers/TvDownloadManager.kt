@@ -10,9 +10,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -74,6 +77,9 @@ object TvDownloadManager {
     val activeDownloads = mutableStateMapOf<String, ActiveDownloadState>()
     private val jobs = ConcurrentHashMap<String, Job>()
     private val pausedFlags = ConcurrentHashMap<String, AtomicBoolean>()
+    private val cancelledFlags = ConcurrentHashMap<String, AtomicBoolean>()
+    private val activeCalls = ConcurrentHashMap<String, Call>()
+    private val partFiles = ConcurrentHashMap<String, File>()
 
     private fun sanitizeFilename(raw: String): String =
         raw.replace(Regex("[^A-Za-z0-9._-]+"), "_").trim('_').take(60).ifBlank { "media" }
@@ -115,7 +121,7 @@ object TvDownloadManager {
     }
 
     fun startVodDownload(
-        context: Context,
+        context: Context? = TvStore.appContext,
         title: String,
         subtitle: String?,
         posterUrl: String?,
@@ -133,8 +139,12 @@ object TvDownloadManager {
         }
         val safeName = sanitizeFilename(listOfNotNull(title, subtitle).joinToString("_"))
         val outFile = File(downloadsDir(context), "${safeName}_$id.$ext")
+        val partFile = File(downloadsDir(context), "${safeName}_$id.$ext.part")
         val paused = AtomicBoolean(false)
+        val cancelled = AtomicBoolean(false)
         pausedFlags[id] = paused
+        cancelledFlags[id] = cancelled
+        partFiles[id] = partFile
 
         activeDownloads[id] = ActiveDownloadState(
             id = id,
@@ -152,11 +162,22 @@ object TvDownloadManager {
         val job = scope.launch {
             try {
                 if (isHls) {
-                    downloadHls(id, url, headers, outFile, paused)
+                    downloadHls(id, url, headers, partFile, paused, cancelled)
                 } else {
-                    downloadDirect(id, url, headers, outFile, paused)
+                    downloadDirect(id, url, headers, partFile, paused, cancelled)
+                }
+                currentCoroutineContext().ensureActive()
+                if (cancelled.get()) throw CancellationException("Téléchargement annulé")
+                if (outFile.exists()) outFile.delete()
+                if (!partFile.renameTo(outFile)) {
+                    partFile.copyTo(outFile, overwrite = true)
+                    partFile.delete()
                 }
                 val finalSize = outFile.length()
+                if (cancelled.get() || finalSize <= 0L) {
+                    runCatching { outFile.delete() }
+                    throw CancellationException("Téléchargement annulé")
+                }
                 TvStore.upsertOfflineDownload(
                     OfflineDownloadEntry(
                         id = id,
@@ -173,14 +194,24 @@ object TvDownloadManager {
                 )
                 activeDownloads.remove(id)
             } catch (_: CancellationException) {
+                runCatching { partFile.delete() }
                 runCatching { outFile.delete() }
                 activeDownloads.remove(id)
             } catch (t: Throwable) {
-                TvLogger.error("Download $title", t)
-                activeDownloads[id] = activeDownloads[id]?.copy(status = "Échec : ${t.message}") ?: return@launch
+                runCatching { partFile.delete() }
+                if (cancelled.get()) {
+                    runCatching { outFile.delete() }
+                    activeDownloads.remove(id)
+                } else {
+                    TvLogger.error("Download $title", t)
+                    activeDownloads[id] = activeDownloads[id]?.copy(status = "Échec : ${t.message}") ?: return@launch
+                }
             } finally {
+                activeCalls.remove(id)
                 jobs.remove(id)
                 pausedFlags.remove(id)
+                cancelledFlags.remove(id)
+                partFiles.remove(id)
             }
         }
         jobs[id] = job
@@ -193,42 +224,63 @@ object TvDownloadManager {
         headers: Map<String, String>,
         outFile: File,
         paused: AtomicBoolean,
+        cancelled: AtomicBoolean,
     ) {
+        if (cancelled.get()) throw CancellationException("Cancelled")
         val reqBuilder = Request.Builder().url(url)
         headers.forEach { (k, v) -> reqBuilder.header(k, v) }
-        client.newCall(reqBuilder.build()).execute().use { resp ->
-            if (!resp.isSuccessful) error("HTTP ${resp.code}")
-            val body = resp.body ?: error("Corps vide")
-            val total = body.contentLength().coerceAtLeast(0L)
-            var downloaded = 0L
-            var lastUiAt = 0L
-            body.byteStream().use { input ->
-                FileOutputStream(outFile).use { output ->
-                    val buf = ByteArray(64 * 1024)
-                    while (true) {
-                        while (paused.get()) {
-                            activeDownloads[id] = activeDownloads[id]?.copy(paused = true, status = "En pause") ?: break
-                            delay(250)
-                        }
-                        val n = input.read(buf)
-                        if (n <= 0) break
-                        output.write(buf, 0, n)
-                        downloaded += n
-                        val now = System.currentTimeMillis()
-                        if (now - lastUiAt >= 300) {
-                            lastUiAt = now
-                            val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
-                            activeDownloads[id] = activeDownloads[id]?.copy(
-                                progress = frac,
-                                bytesDownloaded = downloaded,
-                                totalBytes = total,
-                                paused = false,
-                                status = if (total > 0) "${(frac * 100).toInt()} %" else "${downloaded / (1024 * 1024)} Mo",
-                            ) ?: break
+        val call = client.newCall(reqBuilder.build())
+        activeCalls[id] = call
+        try {
+            call.execute().use { resp ->
+                if (cancelled.get()) throw CancellationException("Cancelled")
+                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                val body = resp.body ?: error("Corps vide")
+                val total = body.contentLength().coerceAtLeast(0L)
+                var downloaded = 0L
+                var lastUiAt = 0L
+                body.byteStream().use { input ->
+                    FileOutputStream(outFile).use { output ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            if (cancelled.get()) throw CancellationException("Cancelled")
+                            while (paused.get()) {
+                                currentCoroutineContext().ensureActive()
+                                if (cancelled.get()) throw CancellationException("Cancelled")
+                                activeDownloads[id]?.let { cur ->
+                                    activeDownloads[id] = cur.copy(paused = true, status = "En pause")
+                                }
+                                delay(200)
+                            }
+                            val n = input.read(buf)
+                            if (cancelled.get()) throw CancellationException("Cancelled")
+                            if (n < 0) break
+                            if (n == 0) continue
+                            output.write(buf, 0, n)
+                            downloaded += n
+                            val now = System.currentTimeMillis()
+                            if (now - lastUiAt >= 250) {
+                                lastUiAt = now
+                                val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                                activeDownloads[id]?.let { cur ->
+                                    activeDownloads[id] = cur.copy(
+                                        progress = frac,
+                                        bytesDownloaded = downloaded,
+                                        totalBytes = total,
+                                        paused = false,
+                                        status = if (total > 0) "${(frac * 100).toInt()} %" else "${downloaded / (1024 * 1024)} Mo",
+                                    )
+                                }
+                            }
                         }
                     }
                 }
+                if (cancelled.get()) throw CancellationException("Cancelled")
+                if (total > 0L && downloaded < total) error("Téléchargement interrompu ($downloaded / $total octets)")
             }
+        } finally {
+            activeCalls.remove(id, call)
         }
     }
 
@@ -238,13 +290,22 @@ object TvDownloadManager {
         headers: Map<String, String>,
         outFile: File,
         paused: AtomicBoolean,
+        cancelled: AtomicBoolean,
     ) {
         fun fetchText(u: String): String {
+            if (cancelled.get()) throw CancellationException("Cancelled")
             val rb = Request.Builder().url(u)
             headers.forEach { (k, v) -> rb.header(k, v) }
-            client.newCall(rb.build()).execute().use { r ->
-                if (!r.isSuccessful) error("HTTP ${r.code}")
-                return r.body?.string().orEmpty()
+            val call = client.newCall(rb.build())
+            activeCalls[id] = call
+            try {
+                call.execute().use { r ->
+                    if (cancelled.get()) throw CancellationException("Cancelled")
+                    if (!r.isSuccessful) error("HTTP ${r.code}")
+                    return r.body?.string().orEmpty()
+                }
+            } finally {
+                activeCalls.remove(id, call)
             }
         }
         var currentUrl = playlistUrl
@@ -257,32 +318,50 @@ object TvDownloadManager {
 
         var totalBytes = 0L
         FileOutputStream(outFile).use { output ->
-            segments.forEachIndexed { idx, segUrl ->
+            for (idx in segments.indices) {
+                currentCoroutineContext().ensureActive()
+                if (cancelled.get()) throw CancellationException("Cancelled")
                 while (paused.get()) {
-                    activeDownloads[id] = activeDownloads[id]?.copy(paused = true, status = "En pause") ?: break
-                    delay(250)
+                    currentCoroutineContext().ensureActive()
+                    if (cancelled.get()) throw CancellationException("Cancelled")
+                    activeDownloads[id]?.let { cur ->
+                        activeDownloads[id] = cur.copy(paused = true, status = "En pause")
+                    }
+                    delay(200)
                 }
+                val segUrl = segments[idx]
                 val rb = Request.Builder().url(segUrl)
                 headers.forEach { (k, v) -> rb.header(k, v) }
-                client.newCall(rb.build()).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val bytes = resp.body?.bytes()
-                        if (bytes != null && bytes.isNotEmpty()) {
-                            output.write(bytes)
-                            totalBytes += bytes.size
+                val call = client.newCall(rb.build())
+                activeCalls[id] = call
+                try {
+                    call.execute().use { resp ->
+                        if (cancelled.get()) throw CancellationException("Cancelled")
+                        if (resp.isSuccessful) {
+                            val bytes = resp.body?.bytes()
+                            if (cancelled.get()) throw CancellationException("Cancelled")
+                            if (bytes != null && bytes.isNotEmpty()) {
+                                output.write(bytes)
+                                totalBytes += bytes.size
+                            }
                         }
                     }
+                } finally {
+                    activeCalls.remove(id, call)
                 }
                 val frac = ((idx + 1).toFloat() / segments.size.toFloat()).coerceIn(0f, 1f)
-                activeDownloads[id] = activeDownloads[id]?.copy(
-                    progress = frac,
-                    bytesDownloaded = totalBytes,
-                    totalBytes = 0L,
-                    paused = false,
-                    status = "HLS ${idx + 1}/${segments.size} (${(frac * 100).toInt()} %)",
-                ) ?: return@forEachIndexed
+                activeDownloads[id]?.let { cur ->
+                    activeDownloads[id] = cur.copy(
+                        progress = frac,
+                        bytesDownloaded = totalBytes,
+                        totalBytes = 0L,
+                        paused = false,
+                        status = "HLS ${idx + 1}/${segments.size} (${(frac * 100).toInt()} %)",
+                    )
+                }
             }
         }
+        if (cancelled.get()) throw CancellationException("Cancelled")
     }
 
     fun togglePause(id: String) {
@@ -293,9 +372,12 @@ object TvDownloadManager {
     }
 
     fun cancel(id: String) {
-        jobs.remove(id)?.cancel()
+        cancelledFlags[id]?.set(true)
+        activeCalls.remove(id)?.cancel()
+        jobs.remove(id)?.cancel(CancellationException("Téléchargement annulé"))
         pausedFlags.remove(id)
         activeDownloads.remove(id)
+        partFiles.remove(id)?.let { runCatching { it.delete() } }
     }
 
     fun deleteEntry(entry: OfflineDownloadEntry) {

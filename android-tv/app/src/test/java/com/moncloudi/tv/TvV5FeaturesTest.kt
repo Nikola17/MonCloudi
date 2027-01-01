@@ -22,10 +22,13 @@ import com.moncloudi.tv.providers.IptvProvider
 import com.moncloudi.tv.providers.TvBingeMatcher
 import com.moncloudi.tv.providers.TvDownloadManager
 import com.moncloudi.tv.providers.TvJellyfinProvider
+import com.moncloudi.tv.providers.TvLanSetupServer
 import com.moncloudi.tv.providers.TvLanSyncCrypto
 import com.moncloudi.tv.providers.TvReleaseCalendar
 import com.moncloudi.tv.providers.TvSmartPicker
 import com.moncloudi.tv.providers.TvSportsTrak
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -335,6 +338,150 @@ class TvV5FeaturesTest {
             TvStore.removeOfflineDownload("dl1")
             assertTrue(TvStore.settings.offlineDownloads.isEmpty())
         } finally {
+            tmpRoot.deleteRecursively()
+            tmpCache.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun lanSetupServerRejectsUnauthenticatedConfigInjectionAndWrongSyncCodes() {
+        val tmpRoot = Files.createTempDirectory("moncloudi-lansec-root").toFile()
+        val tmpCache = Files.createTempDirectory("moncloudi-lansec-cache").toFile()
+        val client = okhttp3.OkHttpClient()
+        val jsonType = "application/json; charset=utf-8".toMediaType()
+        try {
+            TvStore.initWithDirs(tmpRoot, tmpCache)
+            TvLanSetupServer.stop()
+            TvLanSetupServer.resetRateLimitForTest()
+            TvLanSetupServer.start(0)
+            val base = "http://127.0.0.1:${TvLanSetupServer.port}"
+
+            // 1. Unauthenticated /api/setup/iptv MUST be rejected with 401
+            val unauthReq = okhttp3.Request.Builder()
+                .url("$base/api/setup/iptv")
+                .post("""{"name":"Attacker","url":"http://evil.example/a.m3u","type":"M3U"}""".toRequestBody(jsonType))
+                .build()
+            client.newCall(unauthReq).execute().use { r ->
+                assertEquals(401, r.code)
+            }
+            assertTrue(TvStore.settings.iptvAccounts.isEmpty())
+
+            // 2. /api/sync/import with a forged code (000000 != real syncCode) MUST be rejected with 401
+            val forgedCode = if (TvLanSetupServer.syncCode == "000000") "999999" else "000000"
+            val forgedPayload = TvLanSyncCrypto.encrypt("""{"iptvAccounts":[{"id":"x","name":"Evil","url":"http://evil"}]}""", forgedCode)
+            val forgedReq = okhttp3.Request.Builder()
+                .url("$base/api/sync/import")
+                .post(tvMapper.writeValueAsString(mapOf("code" to forgedCode, "payload" to forgedPayload)).toRequestBody(jsonType))
+                .build()
+            client.newCall(forgedReq).execute().use { r ->
+                assertEquals(401, r.code)
+            }
+            assertTrue(TvStore.settings.iptvAccounts.isEmpty())
+
+            // 3. Authenticated /api/setup/iptv WITH valid sessionToken succeeds
+            val authReq = okhttp3.Request.Builder()
+                .url("$base/api/setup/iptv")
+                .header("X-MonCloudi-Token", TvLanSetupServer.sessionToken)
+                .post("""{"name":"Salon","url":"http://192.168.1.5/tv.m3u","type":"M3U"}""".toRequestBody(jsonType))
+                .build()
+            client.newCall(authReq).execute().use { r ->
+                assertEquals(200, r.code)
+            }
+            assertEquals(1, TvStore.settings.iptvAccounts.size)
+        } finally {
+            TvLanSetupServer.stop()
+            tmpRoot.deleteRecursively()
+            tmpCache.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun cancellingDirectAndHlsDownloadsAbortsCleanlyAndNeverMarksCompleted() {
+        val tmpRoot = Files.createTempDirectory("moncloudi-dlcancel-root").toFile()
+        val tmpCache = Files.createTempDirectory("moncloudi-dlcancel-cache").toFile()
+        val srv = java.net.ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))
+        val exec = java.util.concurrent.Executors.newCachedThreadPool()
+        val chunk = ByteArray(64 * 1024) { 0x42 }
+        val m3u8Bytes = (1..12)
+            .joinToString("\n", prefix = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n") { "#EXTINF:4.0,\nseg$it.ts" }
+            .toByteArray()
+        exec.submit {
+            while (!srv.isClosed) {
+                val sock = runCatching { srv.accept() }.getOrNull() ?: break
+                exec.submit {
+                    runCatching {
+                        sock.use { s ->
+                            val reader = s.getInputStream().bufferedReader()
+                            val reqLine = reader.readLine() ?: return@use
+                            while (true) {
+                                val line = reader.readLine()
+                                if (line.isNullOrEmpty()) break
+                            }
+                            val path = reqLine.split(" ").getOrNull(1) ?: "/"
+                            val out = s.getOutputStream()
+                            when {
+                                path.startsWith("/big.mp4") -> {
+                                    val total = chunk.size * 40
+                                    out.write("HTTP/1.1 200 OK\r\nContent-Length: $total\r\nConnection: close\r\n\r\n".toByteArray())
+                                    repeat(40) {
+                                        out.write(chunk)
+                                        out.flush()
+                                        Thread.sleep(60)
+                                    }
+                                }
+                                path.startsWith("/list.m3u8") -> {
+                                    out.write("HTTP/1.1 200 OK\r\nContent-Length: ${m3u8Bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                                    out.write(m3u8Bytes)
+                                    out.flush()
+                                }
+                                path.startsWith("/seg") -> {
+                                    Thread.sleep(100)
+                                    out.write("HTTP/1.1 200 OK\r\nContent-Length: ${chunk.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                                    out.write(chunk)
+                                    out.flush()
+                                }
+                                else -> {
+                                    out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                                    out.flush()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        try {
+            TvStore.initWithDirs(tmpRoot, tmpCache)
+            val port = srv.localPort
+
+            // 1. Direct download cancel
+            val directId = TvDownloadManager.startVodDownload(
+                context = null,
+                title = "BigMovie",
+                subtitle = null,
+                posterUrl = null,
+                url = "http://127.0.0.1:$port/big.mp4",
+            )
+            Thread.sleep(180)
+            TvDownloadManager.cancel(directId)
+            Thread.sleep(400)
+            assertTrue(TvStore.settings.offlineDownloads.none { it.id == directId })
+
+            // 2. HLS download cancel
+            val hlsId = TvDownloadManager.startVodDownload(
+                context = null,
+                title = "HlsShow",
+                subtitle = "S1E1",
+                posterUrl = null,
+                url = "http://127.0.0.1:$port/list.m3u8",
+            )
+            Thread.sleep(220)
+            TvDownloadManager.cancel(hlsId)
+            Thread.sleep(600)
+            assertTrue(TvStore.settings.offlineDownloads.none { it.id == hlsId })
+        } finally {
+            runCatching { srv.close() }
+            exec.shutdownNow()
             tmpRoot.deleteRecursively()
             tmpCache.deleteRecursively()
         }

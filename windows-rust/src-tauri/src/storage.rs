@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::RwLock;
 
-pub const APP_VERSION: &str = "5.0.0";
+pub const APP_VERSION: &str = "5.0.1";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -110,6 +110,10 @@ pub struct TrackerAccount {
     #[serde(default = "default_true")]
     pub enabled: bool,
     pub last_sync_at: i64,
+    #[serde(default)]
+    pub client_id: String,
+    #[serde(default)]
+    pub client_secret: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -281,6 +285,9 @@ pub fn default_settings_value() -> Value {
         "programReminders": [],
         "traktAccount": null,
         "simklAccount": null,
+        "traktClientId": "",
+        "traktClientSecret": "",
+        "simklClientId": "",
         "preferredQuality": null,
         "sourcePreferences": {
             "preferLocalServers": true,

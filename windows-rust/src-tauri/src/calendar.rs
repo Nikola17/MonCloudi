@@ -256,8 +256,8 @@ pub fn parse_release_ms(raw: &str) -> Option<(i64, String)> {
         let utc = dt.with_timezone(&Utc);
         return Some((utc.timestamp_millis(), utc.format("%Y-%m-%d").to_string()));
     }
-    let date_part = &trimmed[..trimmed.len().min(10)];
-    if let Ok(d) = NaiveDate::parse_from_str(date_part, "%Y-%m-%d") {
+    let date_part: String = trimmed.chars().take(10).collect();
+    if let Ok(d) = NaiveDate::parse_from_str(&date_part, "%Y-%m-%d") {
         let dt = d.and_hms_opt(0, 0, 0)?;
         let utc = DateTime::<Utc>::from_naive_utc_and_offset(dt, Utc);
         return Some((utc.timestamp_millis(), d.format("%Y-%m-%d").to_string()));
@@ -426,5 +426,13 @@ mod tests {
         assert!(eps[1].is_season_premiere); // S3E1 is season premiere!
         assert_eq!(eps[1].date_key, "2026-06-14");
         assert!(!eps[2].is_season_premiere); // S3E2
+    }
+
+    #[test]
+    fn parse_release_ms_handles_malformed_non_ascii_without_panicking() {
+        assert_eq!(parse_release_ms("éééééééééééé"), None);
+        assert_eq!(parse_release_ms("2026-é5-10"), None);
+        assert_eq!(parse_release_ms("🎬2026-06-10"), None);
+        assert_eq!(parse_release_ms("2026-06-10 ééé").unwrap().1, "2026-06-10");
     }
 }

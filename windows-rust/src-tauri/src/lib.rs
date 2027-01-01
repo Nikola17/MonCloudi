@@ -1,4 +1,4 @@
-#![recursion_limit = "256"]
+#![recursion_limit = "512"]
 
 pub mod calendar;
 pub mod companion;
@@ -610,8 +610,29 @@ async fn calendar_get_upcoming(
 }
 
 #[tauri::command]
-async fn trakt_device_code(state: State<'_, AppState>, client_id: Option<String>) -> Result<Value, String> {
-    state.trackers.trakt_create_device_code(client_id.as_deref()).await
+async fn trakt_device_code(
+    state: State<'_, AppState>,
+    client_id: Option<String>,
+    client_secret: Option<String>,
+) -> Result<Value, String> {
+    let settings = state.storage.get_settings().await;
+    let effective_id = client_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| settings["traktClientId"].as_str().map(str::trim).filter(|s| !s.is_empty()))
+        .map(str::to_string);
+    let mut patch = serde_json::Map::new();
+    if let Some(ref cid) = effective_id {
+        patch.insert("traktClientId".into(), json!(cid));
+    }
+    if let Some(sec) = client_secret.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        patch.insert("traktClientSecret".into(), json!(sec));
+    }
+    if !patch.is_empty() {
+        let _ = state.storage.save_settings(Value::Object(patch), true).await;
+    }
+    state.trackers.trakt_create_device_code(effective_id.as_deref()).await
 }
 
 #[tauri::command]
@@ -621,9 +642,22 @@ async fn trakt_device_poll(
     client_id: Option<String>,
     client_secret: Option<String>,
 ) -> Result<Value, String> {
+    let settings = state.storage.get_settings().await;
+    let effective_id = client_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| settings["traktClientId"].as_str().map(str::trim).filter(|s| !s.is_empty()))
+        .map(str::to_string);
+    let effective_secret = client_secret
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| settings["traktClientSecret"].as_str().map(str::trim).filter(|s| !s.is_empty()))
+        .map(str::to_string);
     match state
         .trackers
-        .trakt_poll_device_code(&device_code, client_id.as_deref(), client_secret.as_deref())
+        .trakt_poll_device_code(&device_code, effective_id.as_deref(), effective_secret.as_deref())
         .await?
     {
         Some(acc) => {
@@ -637,7 +671,17 @@ async fn trakt_device_poll(
 
 #[tauri::command]
 async fn simkl_device_code(state: State<'_, AppState>, client_id: Option<String>) -> Result<Value, String> {
-    state.trackers.simkl_create_device_code(client_id.as_deref()).await
+    let settings = state.storage.get_settings().await;
+    let effective_id = client_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| settings["simklClientId"].as_str().map(str::trim).filter(|s| !s.is_empty()))
+        .map(str::to_string);
+    if let Some(ref cid) = effective_id {
+        let _ = state.storage.save_settings(json!({ "simklClientId": cid }), true).await;
+    }
+    state.trackers.simkl_create_device_code(effective_id.as_deref()).await
 }
 
 #[tauri::command]
@@ -646,9 +690,16 @@ async fn simkl_device_poll(
     user_code: String,
     client_id: Option<String>,
 ) -> Result<Value, String> {
+    let settings = state.storage.get_settings().await;
+    let effective_id = client_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| settings["simklClientId"].as_str().map(str::trim).filter(|s| !s.is_empty()))
+        .map(str::to_string);
     match state
         .trackers
-        .simkl_poll_device_code(&user_code, client_id.as_deref())
+        .simkl_poll_device_code(&user_code, effective_id.as_deref())
         .await?
     {
         Some(acc) => {
@@ -679,6 +730,8 @@ async fn tracker_scrobble(
         .scrobble(
             trakt.as_ref(),
             simkl.as_ref(),
+            settings["traktClientId"].as_str(),
+            settings["simklClientId"].as_str(),
             &action,
             &media_type,
             &imdb_id,
@@ -701,10 +754,16 @@ async fn tracker_sync(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| settings["currentProfile"].as_str().unwrap_or("default").to_string());
     let library = state.storage.load_library(&pid);
-    let key = if provider.eq_ignore_ascii_case("simkl") { "simklAccount" } else { "traktAccount" };
+    let is_simkl = provider.eq_ignore_ascii_case("simkl");
+    let key = if is_simkl { "simklAccount" } else { "traktAccount" };
+    let fallback_cid = if is_simkl {
+        settings["simklClientId"].as_str()
+    } else {
+        settings["traktClientId"].as_str()
+    };
     let mut acc: TrackerAccount = serde_json::from_value(settings[key].clone())
         .map_err(|_| format!("Compte {provider} non connecté"))?;
-    let res = state.trackers.sync_account(&acc, &library).await?;
+    let res = state.trackers.sync_account(&acc, &library, fallback_cid).await?;
     acc.last_sync_at = res["lastSyncAt"].as_i64().unwrap_or(0);
     let mut patch = serde_json::Map::new();
     patch.insert(key.to_string(), serde_json::to_value(&acc).unwrap_or(Value::Null));
@@ -811,6 +870,30 @@ async fn check_github_update(state: State<'_, AppState>) -> Result<Value, String
     check_app_update(state, None).await
 }
 
+fn compare_prerelease(a: &str, b: &str) -> std::cmp::Ordering {
+    let a_parts: Vec<&str> = a.split('.').collect();
+    let b_parts: Vec<&str> = b.split('.').collect();
+    for i in 0..a_parts.len().max(b_parts.len()) {
+        match (a_parts.get(i), b_parts.get(i)) {
+            (Some(x), Some(y)) => {
+                let ord = match (x.parse::<u64>(), y.parse::<u64>()) {
+                    (Ok(xn), Ok(yn)) => xn.cmp(&yn),
+                    (Ok(_), Err(_)) => std::cmp::Ordering::Less,
+                    (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
+                    (Err(_), Err(_)) => x.cmp(y),
+                };
+                if ord != std::cmp::Ordering::Equal {
+                    return ord;
+                }
+            }
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (None, None) => break,
+        }
+    }
+    std::cmp::Ordering::Equal
+}
+
 pub fn is_newer_version(remote: &str, current: &str) -> bool {
     let split_ver = |s: &str| -> (Vec<u32>, Option<String>) {
         let clean = s.trim().trim_start_matches(['v', 'V']);
@@ -833,7 +916,7 @@ pub fn is_newer_version(remote: &str, current: &str) -> bool {
     match (a_pre, b_pre) {
         (None, Some(_)) => true,  // Stable 5.0.0 > 5.0.0-beta.1
         (Some(_), None) => false, // 5.0.0-beta.1 < 5.0.0
-        (Some(ap), Some(bp)) => ap > bp,
+        (Some(ap), Some(bp)) => compare_prerelease(&ap, &bp) == std::cmp::Ordering::Greater,
         (None, None) => false,
     }
 }
@@ -855,7 +938,7 @@ pub fn run() {
     }));
 
     let http = Client::builder()
-        .user_agent("MonCloudi-Rust/5.0.0")
+        .user_agent("MonCloudi-Rust/5.0.1")
         .pool_max_idle_per_host(12)
         .timeout(Duration::from_secs(25))
         .build()
@@ -999,6 +1082,8 @@ mod tests {
         assert!(is_newer_version("5.0.0", "4.6.7"));
         assert!(is_newer_version("5.0.0-beta.1", "4.6.7"));
         assert!(is_newer_version("5.0.0-beta.2", "5.0.0-beta.1"));
+        assert!(is_newer_version("5.0.0-beta.10", "5.0.0-beta.2"));
+        assert!(!is_newer_version("5.0.0-beta.2", "5.0.0-beta.10"));
         assert!(is_newer_version("5.0.0", "5.0.0-beta.2"));
         assert!(!is_newer_version("5.0.0-beta.1", "5.0.0"));
         assert!(!is_newer_version("4.6.7", "4.6.7"));

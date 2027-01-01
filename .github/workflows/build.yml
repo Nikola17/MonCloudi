@@ -374,8 +374,8 @@ jobs:
 
   release:
     needs: [ windows, linux, macos, android-tv ]
-    # The ARM Windows and Intel Mac builds are optional: the files below are checked instead.
-    if: always() && !cancelled() && github.ref == 'refs/heads/main' && inputs.test_signing != true
+    # Require Windows, Linux, and Android TV to succeed before publishing a stable release (Intel Mac remains best-effort).
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && inputs.test_signing != true && needs.windows.result == 'success' && needs.linux.result == 'success' && needs.android-tv.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -443,8 +443,8 @@ jobs:
       - name: Required files
         run: |
           v="${{ steps.version.outputs.version }}"
-          for f in setup.exe portable.zip; do
-            [ -f "dist/MonCloudi-$v-$f" ] || { echo "Fichier manquant : MonCloudi-$v-$f"; exit 1; }
+          for f in "MonCloudi-$v-setup.exe" "MonCloudi-$v-portable.zip" "MonCloudi-$v-amd64.deb" "MonCloudi-$v-x86_64.rpm" "MonCloudi-$v-linux-x64.tar.xz" "MonCloudi-$v-android-tv.apk" "MonCloudi-android-tv.apk"; do
+            [ -f "dist/$f" ] || { echo "Fichier obligatoire manquant : $f"; exit 1; }
           done
           ls -l dist
 

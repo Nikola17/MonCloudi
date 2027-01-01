@@ -521,7 +521,7 @@ fun TvGuideScreen(
                                     val left = durationDp(s - windowStart)
                                     val width = durationDp(e - s).coerceAtLeast(48.dp)
                                     val live = p.activeAt(nowMs)
-                                    val isPastReplay = p.stopMs <= nowMs && ch.supportsCatchup
+                                    val isPastReplay = p.stopMs <= nowMs && currentProvider.account.type == com.moncloudi.tv.core.IptvType.XTREAM && ch.supportsCatchup
                                     val reminded = TvStore.hasProgramReminder(ch.id, p.startMs)
                                     TvFocusBox(
                                         onClick = { selectedSlot = ch to p },
@@ -668,7 +668,7 @@ fun TvGuideScreen(
         val chIdx = allVisible.indexOfFirst { it.id == ch.id }.coerceAtLeast(0)
         val isPast = prog.stopMs <= System.currentTimeMillis()
         val isFuture = prog.startMs > System.currentTimeMillis()
-        val canReplay = isPast && ch.supportsCatchup
+        val canReplay = isPast && currentProvider.account.type == com.moncloudi.tv.core.IptvType.XTREAM && ch.supportsCatchup
         val hasRem = TvStore.hasProgramReminder(ch.id, prog.startMs)
         AlertDialog(
             onDismissRequest = { selectedSlot = null },

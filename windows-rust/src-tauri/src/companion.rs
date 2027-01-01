@@ -1,8 +1,15 @@
+use aes_gcm::aead::rand_core::RngCore;
+use aes_gcm::aead::{Aead, KeyInit, OsRng};
+use aes_gcm::{Aes256Gcm, Nonce};
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
+use pbkdf2::pbkdf2_hmac;
 use reqwest::Client;
 use serde_json::{json, Value};
+use sha2::Sha256;
 use std::collections::HashMap;
 use std::net::{IpAddr, UdpSocket};
-use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -13,13 +20,16 @@ use crate::storage::Storage;
 use crate::stremio::StremioEngine;
 
 const SYNC_CODE_TTL_SECS: u64 = 600;
+pub const PBKDF2_ITERATIONS: u32 = 65_536;
+const MAX_FAILED_CODE_ATTEMPTS: u32 = 5;
+const FAILED_CODE_WINDOW_MS: u64 = 60_000;
 
 #[derive(Debug, Clone)]
 pub struct EncryptedSyncEnvelope {
-    pub code: String,
-    pub salt_hex: String,
-    pub ciphertext_hex: String,
-    pub mac_hex: String,
+    pub iterations: u32,
+    pub salt_b64: String,
+    pub iv_b64: String,
+    pub ciphertext_b64: String,
     pub expires_at: Instant,
 }
 
@@ -28,6 +38,8 @@ pub struct CompanionServer {
     codes: RwLock<HashMap<String, EncryptedSyncEnvelope>>,
     running: AtomicBool,
     bound_port: AtomicU16,
+    failed_code_attempts: AtomicU32,
+    last_failed_attempt_ms: AtomicU64,
 }
 
 impl CompanionServer {
@@ -37,6 +49,8 @@ impl CompanionServer {
             codes: RwLock::new(HashMap::new()),
             running: AtomicBool::new(false),
             bound_port: AtomicU16::new(0),
+            failed_code_attempts: AtomicU32::new(0),
+            last_failed_attempt_ms: AtomicU64::new(0),
         })
     }
 
@@ -54,7 +68,7 @@ impl CompanionServer {
         let mut settings = self.storage.get_settings().await;
         let mut token = settings["companionToken"].as_str().unwrap_or("").trim().to_string();
         if token.is_empty() {
-            token = generate_random_hex(12);
+            token = generate_random_hex(16);
             settings = self
                 .storage
                 .save_settings(json!({ "companionToken": token, "companionEnabled": true }), true)
@@ -121,7 +135,7 @@ impl CompanionServer {
         let bundle = build_sync_payload(&settings);
         let payload_bytes = serde_json::to_vec(&bundle).map_err(|e| e.to_string())?;
         let code = generate_six_digit_code();
-        let envelope = encrypt_sync_payload(&code, &payload_bytes, Duration::from_secs(SYNC_CODE_TTL_SECS));
+        let envelope = encrypt_sync_payload(&code, &payload_bytes, Duration::from_secs(SYNC_CODE_TTL_SECS))?;
 
         {
             let mut map = self.codes.write().await;
@@ -129,6 +143,7 @@ impl CompanionServer {
             map.retain(|_, v| v.expires_at > now);
             map.insert(code.clone(), envelope);
         }
+        self.failed_code_attempts.store(0, Ordering::SeqCst);
 
         let sync_url = format!("http://{lan_ip}:{port}/api/sync/code/{code}");
         let qr_svg = StremioEngine::render_qr_svg(&format!("moncloudi-sync://{lan_ip}:{port}/{code}"))
@@ -144,27 +159,46 @@ impl CompanionServer {
         }))
     }
 
-    pub async fn consume_sync_code_local(&self, code: &str) -> Result<Value, String> {
+    /// Consumes a one-time 6-digit LAN sync code and returns ONLY the AES-256-GCM encrypted
+    /// envelope (never plaintext!). Enforces brute-force rate limiting (5 failures / 60s).
+    pub async fn consume_sync_code_local(&self, code: &str) -> Result<Value, (u16, String)> {
+        let now_ms = current_epoch_ms();
+        let last_fail = self.last_failed_attempt_ms.load(Ordering::SeqCst);
+        if now_ms.saturating_sub(last_fail) > FAILED_CODE_WINDOW_MS {
+            self.failed_code_attempts.store(0, Ordering::SeqCst);
+        }
+        if self.failed_code_attempts.load(Ordering::SeqCst) >= MAX_FAILED_CODE_ATTEMPTS {
+            return Err((429, "Trop de tentatives. Réessayez dans 1 minute.".to_string()));
+        }
+
         let clean = code.trim();
-        let entry = {
+        let valid_format = clean.len() == 6 && clean.chars().all(|c| c.is_ascii_digit());
+        let entry = if valid_format {
             let mut map = self.codes.write().await;
             let now = Instant::now();
             map.retain(|_, v| v.expires_at > now);
             map.remove(clean)
-        }
-        .ok_or_else(|| "Code de synchronisation invalide ou expiré".to_string())?;
+        } else {
+            None
+        };
 
-        let plain = decrypt_sync_payload(clean, &entry)?;
-        let payload: Value = serde_json::from_slice(&plain).map_err(|e| format!("Déchiffrement invalide : {e}"))?;
+        let Some(entry) = entry else {
+            self.last_failed_attempt_ms.store(now_ms, Ordering::SeqCst);
+            let count = self.failed_code_attempts.fetch_add(1, Ordering::SeqCst) + 1;
+            if count >= MAX_FAILED_CODE_ATTEMPTS {
+                self.codes.write().await.clear();
+            }
+            return Err((404, "Code de synchronisation invalide ou expiré".to_string()));
+        };
+
+        self.failed_code_attempts.store(0, Ordering::SeqCst);
         Ok(json!({
-            "ok": true,
-            "code": clean,
-            "encrypted": {
-                "salt": entry.salt_hex,
-                "ciphertext": entry.ciphertext_hex,
-                "mac": entry.mac_hex
-            },
-            "payload": payload
+            "alg": "AES-256-GCM",
+            "kdf": "PBKDF2-SHA256",
+            "iterations": entry.iterations,
+            "salt": entry.salt_b64,
+            "iv": entry.iv_b64,
+            "ciphertext": entry.ciphertext_b64
         }))
     }
 
@@ -173,7 +207,11 @@ impl CompanionServer {
         if clean_code.len() != 6 || !clean_code.chars().all(|c| c.is_ascii_digit()) {
             return Err("Le code de synchronisation doit contenir 6 chiffres".into());
         }
-        let clean_host = host.trim().trim_start_matches("http://").trim_start_matches("https://").trim_end_matches('/');
+        let clean_host = host
+            .trim()
+            .trim_start_matches("http://")
+            .trim_start_matches("https://")
+            .trim_end_matches('/');
         if clean_host.is_empty() {
             return Err("Indiquez l'adresse IP:port de l'appareil MonCloudi sur votre réseau local".into());
         }
@@ -189,24 +227,29 @@ impl CompanionServer {
         }
         let body: Value = resp.json().await.map_err(|e| e.to_string())?;
 
-        // Verify encrypted envelope if provided, otherwise fall back to payload
-        let payload = if let Some(enc) = body.get("encrypted").filter(|e| e.is_object()) {
-            let env = EncryptedSyncEnvelope {
-                code: clean_code.to_string(),
-                salt_hex: enc["salt"].as_str().unwrap_or("").to_string(),
-                ciphertext_hex: enc["ciphertext"].as_str().unwrap_or("").to_string(),
-                mac_hex: enc["mac"].as_str().unwrap_or("").to_string(),
-                expires_at: Instant::now() + Duration::from_secs(60),
-            };
-            let plain = decrypt_sync_payload(clean_code, &env)?;
-            serde_json::from_slice::<Value>(&plain).map_err(|e| e.to_string())?
+        // Strictly require an AES-256-GCM encrypted envelope (never accept plaintext payloads)
+        let enc_obj = if body.get("ciphertext").is_some() && body.get("iv").is_some() && body.get("salt").is_some() {
+            &body
+        } else if let Some(nested) = body.get("encrypted").filter(|e| e.is_object()) {
+            nested
         } else {
-            body.get("payload")
-                .cloned()
-                .ok_or("Réponse de synchronisation LAN invalide")?
+            return Err("Réponse LAN non chiffrée refusée par sécurité".into());
         };
 
-        let saved = self.storage.save_settings(payload, true).await?;
+        let env = EncryptedSyncEnvelope {
+            iterations: enc_obj["iterations"]
+                .as_u64()
+                .map(|n| n.clamp(1, 500_000) as u32)
+                .unwrap_or(PBKDF2_ITERATIONS),
+            salt_b64: enc_obj["salt"].as_str().unwrap_or("").to_string(),
+            iv_b64: enc_obj["iv"].as_str().unwrap_or("").to_string(),
+            ciphertext_b64: enc_obj["ciphertext"].as_str().unwrap_or("").to_string(),
+            expires_at: Instant::now() + Duration::from_secs(60),
+        };
+        let plain = decrypt_sync_payload(clean_code, &env)?;
+        let decoded: Value = serde_json::from_slice::<Value>(&plain).map_err(|e| e.to_string())?;
+        let patch = normalize_imported_sync_payload(&decoded);
+        let saved = self.storage.save_settings(patch, true).await?;
         Ok(json!({ "ok": true, "settings": saved }))
     }
 
@@ -279,12 +322,15 @@ impl CompanionServer {
         let query_token = parse_query_param(query_str, "token").unwrap_or_default();
         let provided_token = if !token_hdr.is_empty() { token_hdr } else { query_token };
 
-        // 1. Public LAN one-time 6-digit sync code consumption: GET /api/sync/code/:code
+        // 1. One-time 6-digit encrypted LAN sync code consumption: GET /api/sync/code/:code
+        // Returns ONLY AES-256-GCM ciphertext (rate-limited, never plaintext).
         if method.eq_ignore_ascii_case("GET") && path.starts_with("/api/sync/code/") {
             let code = path.trim_start_matches("/api/sync/code/").trim_matches('/');
             return match self.consume_sync_code_local(code).await {
                 Ok(val) => write_http(&mut stream, 200, "application/json", &val.to_string()).await,
-                Err(msg) => write_http(&mut stream, 404, "application/json", &json!({ "error": msg }).to_string()).await,
+                Err((status, msg)) => {
+                    write_http(&mut stream, status, "application/json", &json!({ "error": msg }).to_string()).await
+                }
             };
         }
 
@@ -365,6 +411,45 @@ fn build_sync_payload(settings: &Value) -> Value {
     })
 }
 
+fn normalize_imported_sync_payload(raw: &Value) -> Value {
+    let source = raw
+        .get("accounts")
+        .filter(|v| v.is_object())
+        .or_else(|| raw.get("settings").filter(|v| v.is_object()))
+        .unwrap_or(raw);
+    let allowed = [
+        "profiles",
+        "currentProfile",
+        "theme",
+        "primaryColor",
+        "language",
+        "startupScreen",
+        "updateChannel",
+        "networkBufferPreset",
+        "preferBingeGroup",
+        "stillWatchingEpisodes",
+        "favoriteTeams",
+        "sportsAntiSpoiler",
+        "stremioAccount",
+        "stremioAddons",
+        "iptvAccounts",
+        "mediaServerAccounts",
+        "sourcePreferences",
+        "tmdbApiKey",
+    ];
+    let mut out = serde_json::Map::new();
+    if let Some(obj) = source.as_object() {
+        for key in allowed {
+            if let Some(v) = obj.get(key) {
+                if !v.is_null() {
+                    out.insert(key.to_string(), v.clone());
+                }
+            }
+        }
+    }
+    Value::Object(out)
+}
+
 fn filter_web_setup_patch(raw: &Value) -> Value {
     let allowed = [
         "stremioAddons",
@@ -427,17 +512,26 @@ fn find_subsequence(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
+fn current_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 async fn write_http(stream: &mut TcpStream, status: u16, content_type: &str, body: &str) -> std::io::Result<()> {
     let reason = match status {
         200 => "OK",
         204 => "No Content",
         400 => "Bad Request",
         401 => "Unauthorized",
+        403 => "Forbidden",
+        429 => "Too Many Requests",
         500 => "Internal Server Error",
         _ => "Not Found",
     };
     let resp = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}; charset=utf-8\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: X-MonCloudi-Token, Content-Type\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     stream.write_all(resp.as_bytes()).await?;
@@ -445,233 +539,81 @@ async fn write_http(stream: &mut TcpStream, status: u16, content_type: &str, bod
 }
 
 // =========================================================================
-// Authenticated LAN Sync Code Encryption (SHA-256 + CTR Stream + HMAC-SHA256)
-// Zero extra crate dependencies, constant-time MAC verify
+// Authenticated LAN Sync Code Encryption (AES-256-GCM + PBKDF2-HMAC-SHA256)
+// Wire-compatible with Desktop Kotlin CompanionServer, Android TV & TizenOS
 // =========================================================================
 
 fn generate_six_digit_code() -> String {
-    let mut entropy = [0u8; 32];
-    fill_entropy(&mut entropy);
-    let digest = sha256(&entropy);
-    let n = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]) % 1_000_000;
+    let mut bytes = [0u8; 4];
+    OsRng.fill_bytes(&mut bytes);
+    let n = u32::from_be_bytes(bytes) % 1_000_000;
     format!("{n:06}")
 }
 
 fn generate_random_hex(byte_len: usize) -> String {
-    let mut entropy = [0u8; 32];
-    fill_entropy(&mut entropy);
-    let digest = sha256(&entropy);
-    to_hex(&digest[..byte_len.min(32)])
-}
-
-fn fill_entropy(out: &mut [u8; 32]) {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let pid = std::process::id();
-    let ptr = out.as_ptr() as usize;
-    let mut seed = Vec::with_capacity(48);
-    seed.extend_from_slice(&nanos.to_le_bytes());
-    seed.extend_from_slice(&pid.to_le_bytes());
-    seed.extend_from_slice(&ptr.to_le_bytes());
-    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let c = COUNTER.fetch_add(1, Ordering::Relaxed);
-    seed.extend_from_slice(&c.to_le_bytes());
-    *out = sha256(&seed);
-}
-
-pub fn encrypt_sync_payload(code: &str, plaintext: &[u8], ttl: Duration) -> EncryptedSyncEnvelope {
-    let mut ent = [0u8; 32];
-    fill_entropy(&mut ent);
-    let salt = &ent[..16];
-    let (enc_key, mac_key) = derive_keys(code, salt);
-    let ciphertext = ctr_xor(&enc_key, salt, plaintext);
-    let mut mac_input = Vec::with_capacity(salt.len() + ciphertext.len());
-    mac_input.extend_from_slice(salt);
-    mac_input.extend_from_slice(&ciphertext);
-    let mac = hmac_sha256(&mac_key, &mac_input);
-    EncryptedSyncEnvelope {
-        code: code.to_string(),
-        salt_hex: to_hex(salt),
-        ciphertext_hex: to_hex(&ciphertext),
-        mac_hex: to_hex(&mac),
-        expires_at: Instant::now() + ttl,
+    let mut buf = vec![0u8; byte_len.min(64)];
+    OsRng.fill_bytes(&mut buf);
+    let mut out = String::with_capacity(buf.len() * 2);
+    for b in buf {
+        out.push_str(&format!("{b:02x}"));
     }
+    out
+}
+
+fn derive_aes256_key(code: &str, salt: &[u8], iterations: u32) -> Result<[u8; 32], String> {
+    let clean = code.trim();
+    if clean.len() != 6 || !clean.chars().all(|c| c.is_ascii_digit()) {
+        return Err("Le code de synchronisation doit contenir exactement 6 chiffres".into());
+    }
+    let mut key = [0u8; 32];
+    pbkdf2_hmac::<Sha256>(clean.as_bytes(), salt, iterations.max(1), &mut key);
+    Ok(key)
+}
+
+pub fn encrypt_sync_payload(code: &str, plaintext: &[u8], ttl: Duration) -> Result<EncryptedSyncEnvelope, String> {
+    let mut salt = [0u8; 16];
+    let mut iv = [0u8; 12];
+    OsRng.fill_bytes(&mut salt);
+    OsRng.fill_bytes(&mut iv);
+    let key = derive_aes256_key(code, &salt, PBKDF2_ITERATIONS)?;
+    let cipher = Aes256Gcm::new(&key.into());
+    let ciphertext = cipher
+        .encrypt(Nonce::from_slice(&iv), plaintext)
+        .map_err(|_| "Échec du chiffrement AES-256-GCM".to_string())?;
+    Ok(EncryptedSyncEnvelope {
+        iterations: PBKDF2_ITERATIONS,
+        salt_b64: BASE64.encode(salt),
+        iv_b64: BASE64.encode(iv),
+        ciphertext_b64: BASE64.encode(ciphertext),
+        expires_at: Instant::now() + ttl,
+    })
 }
 
 pub fn decrypt_sync_payload(code: &str, env: &EncryptedSyncEnvelope) -> Result<Vec<u8>, String> {
     if Instant::now() > env.expires_at {
         return Err("Code de synchronisation expiré".into());
     }
-    let salt = from_hex(&env.salt_hex).ok_or("Sel hex invalide")?;
-    let ciphertext = from_hex(&env.ciphertext_hex).ok_or("Chiffre hex invalide")?;
-    let expected_mac = from_hex(&env.mac_hex).ok_or("MAC hex invalide")?;
-    let (enc_key, mac_key) = derive_keys(code, &salt);
-
-    let mut mac_input = Vec::with_capacity(salt.len() + ciphertext.len());
-    mac_input.extend_from_slice(&salt);
-    mac_input.extend_from_slice(&ciphertext);
-    let computed_mac = hmac_sha256(&mac_key, &mac_input);
-
-    if !ct_eq(&computed_mac, &expected_mac) {
-        return Err("Code incorrect ou données altérées (échec vérification HMAC)".into());
+    let salt = BASE64.decode(env.salt_b64.trim()).map_err(|_| "Sel base64 invalide")?;
+    let iv = BASE64.decode(env.iv_b64.trim()).map_err(|_| "IV base64 invalide")?;
+    if iv.len() != 12 {
+        return Err("IV AES-GCM invalide (12 octets requis)".into());
     }
-    Ok(ctr_xor(&enc_key, &salt, &ciphertext))
+    let ciphertext = BASE64
+        .decode(env.ciphertext_b64.trim())
+        .map_err(|_| "Charge chiffrée base64 invalide")?;
+    let key = derive_aes256_key(code, &salt, env.iterations)?;
+    let cipher = Aes256Gcm::new(&key.into());
+    cipher
+        .decrypt(Nonce::from_slice(&iv), ciphertext.as_ref())
+        .map_err(|_| "Code incorrect ou données altérées (échec vérification AES-GCM)".into())
 }
 
-fn derive_keys(code: &str, salt: &[u8]) -> ([u8; 32], [u8; 32]) {
-    let mut state = hmac_sha256(code.as_bytes(), salt);
-    for round in 0u32..256 {
-        let mut buf = Vec::with_capacity(36);
-        buf.extend_from_slice(&state);
-        buf.extend_from_slice(&round.to_be_bytes());
-        state = hmac_sha256(code.as_bytes(), &buf);
-    }
-    let enc_key = hmac_sha256(&state, b"moncloudi-sync-enc-v5");
-    let mac_key = hmac_sha256(&state, b"moncloudi-sync-mac-v5");
-    (enc_key, mac_key)
-}
-
-fn ctr_xor(key: &[u8; 32], salt: &[u8], data: &[u8]) -> Vec<u8> {
-    let mut out = vec![0u8; data.len()];
-    let mut counter: u64 = 0;
-    let mut offset = 0;
-    while offset < data.len() {
-        let mut blk_in = Vec::with_capacity(salt.len() + 8);
-        blk_in.extend_from_slice(salt);
-        blk_in.extend_from_slice(&counter.to_be_bytes());
-        let ks = hmac_sha256(key, &blk_in);
-        let take = (data.len() - offset).min(32);
-        for i in 0..take {
-            out[offset + i] = data[offset + i] ^ ks[i];
-        }
-        offset += take;
-        counter += 1;
-    }
-    out
-}
-
-fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
-
-fn to_hex(bytes: &[u8]) -> String {
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        s.push_str(&format!("{b:02x}"));
-    }
-    s
-}
-
-fn from_hex(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 {
-        return None;
-    }
-    let mut out = Vec::with_capacity(s.len() / 2);
-    let bytes = s.as_bytes();
-    for i in (0..bytes.len()).step_by(2) {
-        let hi = (bytes[i] as char).to_digit(16)? as u8;
-        let lo = (bytes[i + 1] as char).to_digit(16)? as u8;
-        out.push((hi << 4) | lo);
-    }
-    Some(out)
-}
-
-fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
-    let mut k_block = [0u8; 64];
-    if key.len() > 64 {
-        let h = sha256(key);
-        k_block[..32].copy_from_slice(&h);
-    } else {
-        k_block[..key.len()].copy_from_slice(key);
-    }
-    let mut ipad = [0x36u8; 64];
-    let mut opad = [0x5cu8; 64];
-    for i in 0..64 {
-        ipad[i] ^= k_block[i];
-        opad[i] ^= k_block[i];
-    }
-    let mut inner = Vec::with_capacity(64 + data.len());
-    inner.extend_from_slice(&ipad);
-    inner.extend_from_slice(data);
-    let inner_hash = sha256(&inner);
-    let mut outer = Vec::with_capacity(96);
-    outer.extend_from_slice(&opad);
-    outer.extend_from_slice(&inner_hash);
-    sha256(&outer)
-}
-
-fn sha256(data: &[u8]) -> [u8; 32] {
-    const K: [u32; 64] = [
-        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-    ];
-    let mut h: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
-    ];
-    let bit_len = (data.len() as u64) * 8;
-    let mut msg = data.to_vec();
-    msg.push(0x80);
-    while (msg.len() % 64) != 56 {
-        msg.push(0);
-    }
-    msg.extend_from_slice(&bit_len.to_be_bytes());
-
-    for chunk in msg.chunks_exact(64) {
-        let mut w = [0u32; 64];
-        for i in 0..16 {
-            w[i] = u32::from_be_bytes([chunk[i * 4], chunk[i * 4 + 1], chunk[i * 4 + 2], chunk[i * 4 + 3]]);
-        }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
-        }
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
-        for i in 0..64 {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ ((!e) & g);
-            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let t2 = s0.wrapping_add(maj);
-            hh = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(t1);
-            d = c;
-            c = b;
-            b = a;
-            a = t1.wrapping_add(t2);
-        }
-        h[0] = h[0].wrapping_add(a);
-        h[1] = h[1].wrapping_add(b);
-        h[2] = h[2].wrapping_add(c);
-        h[3] = h[3].wrapping_add(d);
-        h[4] = h[4].wrapping_add(e);
-        h[5] = h[5].wrapping_add(f);
-        h[6] = h[6].wrapping_add(g);
-        h[7] = h[7].wrapping_add(hh);
-    }
-    let mut out = [0u8; 32];
-    for (i, word) in h.iter().enumerate() {
-        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
-    }
-    out
+fn escape_html_attr(raw: &str) -> String {
+    raw.replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('\'', "&#39;")
 }
 
 // =========================================================================
@@ -680,9 +622,9 @@ fn sha256(data: &[u8]) -> [u8; 32] {
 
 pub fn render_web_setup_html(expected_token: &str, provided_token: &str) -> String {
     let prefilled = if !provided_token.is_empty() && provided_token == expected_token {
-        provided_token
+        escape_html_attr(provided_token)
     } else {
-        ""
+        String::new()
     };
     format!(
         r##"<!DOCTYPE html>
@@ -751,6 +693,7 @@ pub fn render_web_setup_html(expected_token: &str, provided_token: &str) -> Stri
   <div id="toast"></div>
 <script>
 let state = {{ iptvAccounts: [], stremioAddons: [], favoriteTeams: [], tmdbApiKey: "" }};
+function escH(s) {{ return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}}[c])); }}
 function toast(m) {{ const t = document.getElementById('toast'); t.textContent = m; t.style.display = 'block'; setTimeout(() => t.style.display = 'none', 2800); }}
 function tok() {{ return document.getElementById('tok').value.trim(); }}
 async function loadState() {{
@@ -766,9 +709,9 @@ async function loadState() {{
 }}
 function render() {{
   const il = document.getElementById('iptv-list');
-  il.innerHTML = (state.iptvAccounts || []).map((a, i) => `<div class="item"><div><div class="item-t">${{a.name}} (${{a.kind || 'XTREAM'}})</div><div class="item-s">${{a.url}}</div></div><button class="del" onclick="delIptv(${{i}})">Suppr.</button></div>`).join('') || '<p class="sub">Aucun compte IPTV</p>';
+  il.innerHTML = (state.iptvAccounts || []).map((a, i) => `<div class="item"><div><div class="item-t">${{escH(a.name)}} (${{escH(a.kind || 'XTREAM')}})</div><div class="item-s">${{escH(a.url)}}</div></div><button class="del" onclick="delIptv(${{i}})">Suppr.</button></div>`).join('') || '<p class="sub">Aucun compte IPTV</p>';
   const sl = document.getElementById('stremio-list');
-  sl.innerHTML = (state.stremioAddons || []).map((a, i) => `<div class="item"><div><div class="item-t">${{a.name || a.manifestUrl}}</div><div class="item-s">${{a.manifestUrl}}</div></div><button class="del" onclick="delStremio(${{i}})">Suppr.</button></div>`).join('') || '<p class="sub">Aucun addon Stremio</p>';
+  sl.innerHTML = (state.stremioAddons || []).map((a, i) => `<div class="item"><div><div class="item-t">${{escH(a.name || a.manifestUrl)}}</div><div class="item-s">${{escH(a.manifestUrl)}}</div></div><button class="del" onclick="delStremio(${{i}})">Suppr.</button></div>`).join('') || '<p class="sub">Aucun addon Stremio</p>';
   document.getElementById('fav-teams').value = (state.favoriteTeams || []).join(', ');
   document.getElementById('tmdb-key').value = state.tmdbApiKey || '';
 }}
@@ -832,22 +775,74 @@ mod tests {
 
     #[test]
     fn sync_code_encryption_roundtrip_and_tamper_detection() {
-        let payload = br#"{"iptvAccounts":[{"name":"Salon"}],"favoriteTeams":["PSG"]}"#;
+        let payload = br#"{"iptvAccounts":[{"name":"Salon","password":"secret"}],"favoriteTeams":["PSG"]}"#;
         let code = "482915";
-        let env = encrypt_sync_payload(code, payload, Duration::from_secs(60));
-        assert_ne!(env.ciphertext_hex, to_hex(payload));
+        let env = encrypt_sync_payload(code, payload, Duration::from_secs(60)).unwrap();
+        assert_eq!(env.iterations, PBKDF2_ITERATIONS);
+        assert!(!env.ciphertext_b64.contains("Salon"));
+        assert!(!env.ciphertext_b64.contains("secret"));
 
         // Correct code decrypts cleanly
         let dec = decrypt_sync_payload(code, &env).unwrap();
         assert_eq!(dec, payload);
 
-        // Wrong 6-digit code rejected
+        // Wrong 6-digit code rejected by AES-256-GCM tag verification
         assert!(decrypt_sync_payload("000000", &env).is_err());
 
-        // Tampered ciphertext rejected via HMAC-SHA256
+        // Tampered ciphertext rejected via GCM authentication tag
+        let mut raw_ct = BASE64.decode(&env.ciphertext_b64).unwrap();
+        raw_ct[0] ^= 0xFF;
         let mut tampered = env.clone();
-        tampered.ciphertext_hex.replace_range(0..2, if &env.ciphertext_hex[0..2] == "ff" { "00" } else { "ff" });
+        tampered.ciphertext_b64 = BASE64.encode(raw_ct);
         assert!(decrypt_sync_payload(code, &tampered).is_err());
+    }
+
+    #[tokio::test]
+    async fn consume_sync_code_never_returns_plaintext_and_rate_limits() {
+        let tmp = std::env::temp_dir().join(format!("moncloudi_sync_test_{}", current_epoch_ms()));
+        std::env::set_var("MONCLOUDI_HOME", &tmp);
+        let storage = Storage::load();
+        let _ = storage
+            .save_settings(
+                json!({
+                    "tmdbApiKey": "SUPER_SECRET_TMDB_KEY_999",
+                    "favoriteTeams": ["PSG"]
+                }),
+                true,
+            )
+            .await;
+        let srv = CompanionServer::new(storage);
+        let created = srv.create_sync_code_inner("127.0.0.1".into(), 8787).await.unwrap();
+        let code = created["code"].as_str().unwrap().to_string();
+
+        // Consuming valid code returns ONLY encrypted AES-GCM envelope, never plaintext!
+        let res = srv.consume_sync_code_local(&code).await.unwrap();
+        let serialized = res.to_string();
+        assert!(res.get("payload").is_none(), "Plaintext payload MUST NOT be returned");
+        assert!(!serialized.contains("SUPER_SECRET_TMDB_KEY_999"));
+        assert_eq!(res["alg"], "AES-256-GCM");
+        assert_eq!(res["iterations"], PBKDF2_ITERATIONS);
+
+        // Decrypting with the 6-digit code recovers the settings
+        let env = EncryptedSyncEnvelope {
+            iterations: res["iterations"].as_u64().unwrap() as u32,
+            salt_b64: res["salt"].as_str().unwrap().into(),
+            iv_b64: res["iv"].as_str().unwrap().into(),
+            ciphertext_b64: res["ciphertext"].as_str().unwrap().into(),
+            expires_at: Instant::now() + Duration::from_secs(60),
+        };
+        let decrypted: Value = serde_json::from_slice(&decrypt_sync_payload(&code, &env).unwrap()).unwrap();
+        assert_eq!(decrypted["tmdbApiKey"], "SUPER_SECRET_TMDB_KEY_999");
+
+        // Code is single-use: second attempt fails
+        assert_eq!(srv.consume_sync_code_local(&code).await.unwrap_err().0, 404);
+
+        // 5 wrong attempts trigger HTTP 429 rate-limit lockout
+        for _ in 0..4 {
+            assert_eq!(srv.consume_sync_code_local("000000").await.unwrap_err().0, 404);
+        }
+        assert_eq!(srv.consume_sync_code_local("000000").await.unwrap_err().0, 429);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -858,5 +853,6 @@ mod tests {
         let html = render_web_setup_html("tok123", "tok123");
         assert!(html.contains("MonCloudi · Configuration Web"));
         assert!(html.contains("STALKER"));
+        assert!(html.contains("escH("));
     }
 }

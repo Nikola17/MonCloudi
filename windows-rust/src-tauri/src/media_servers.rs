@@ -119,7 +119,7 @@ impl MediaServerEngine {
         let is_emby = kind.eq_ignore_ascii_case("EMBY");
         let label = if is_emby { "Emby" } else { "Jellyfin" };
         let base = server_url.trim().trim_end_matches('/');
-        let auth_hdr = "MediaBrowser Client=\"MonCloudi\", Device=\"Windows\", DeviceId=\"moncloudi-rust\", Version=\"5.0.0\"";
+        let auth_hdr = "MediaBrowser Client=\"MonCloudi\", Device=\"Windows\", DeviceId=\"moncloudi-rust\", Version=\"5.0.1\"";
 
         // Emby supports /emby/Users/AuthenticateByName and /Users/AuthenticateByName
         let endpoints: Vec<String> = if is_emby && !base.to_lowercase().ends_with("/emby") {
@@ -148,11 +148,7 @@ impl MediaServerEngine {
                             let uid = resp["User"]["Id"].as_str().unwrap_or("");
                             let uname = resp["User"]["Name"].as_str().unwrap_or(username);
                             let prefix = if is_emby { "emby" } else { "jf" };
-                            let resolved_base = if ep.contains("/emby/Users/") {
-                                format!("{base}/emby")
-                            } else {
-                                base.to_string()
-                            };
+                            let resolved_base = resolve_emby_or_jellyfin_base(base, &ep);
                             return Ok(json!({
                                 "id": format!("{prefix}_{}", uid.chars().take(8).collect::<String>()),
                                 "name": format!("{label} · {uname}"),
@@ -385,6 +381,15 @@ fn plex_to_item(account: &MediaServerAccount, m: &Value) -> Option<Value> {
     }))
 }
 
+pub fn resolve_emby_or_jellyfin_base(base: &str, auth_endpoint: &str) -> String {
+    let clean = base.trim().trim_end_matches('/');
+    if auth_endpoint.contains("/emby/Users/") && !clean.to_ascii_lowercase().ends_with("/emby") {
+        format!("{clean}/emby")
+    } else {
+        clean.to_string()
+    }
+}
+
 pub fn build_emby_or_jellyfin_stream_url(account: &MediaServerAccount, item_id: &str) -> String {
     let base = account.server_url.trim().trim_end_matches('/');
     let tok = urlencoding::encode(account.access_token.trim());
@@ -449,6 +454,15 @@ mod tests {
         assert_eq!(
             build_emby_or_jellyfin_stream_url(&acc, "42"),
             "http://192.168.1.50:8096/emby/Videos/42/stream?static=true&api_key=tok123"
+        );
+        // Never double-suffix /emby when user already provided /emby
+        assert_eq!(
+            resolve_emby_or_jellyfin_base("http://192.168.1.50:8096/emby", "http://192.168.1.50:8096/emby/Users/AuthenticateByName"),
+            "http://192.168.1.50:8096/emby"
+        );
+        assert_eq!(
+            resolve_emby_or_jellyfin_base("http://192.168.1.50:8096", "http://192.168.1.50:8096/emby/Users/AuthenticateByName"),
+            "http://192.168.1.50:8096/emby"
         );
     }
 }

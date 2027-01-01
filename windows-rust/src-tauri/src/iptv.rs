@@ -516,7 +516,7 @@ pub fn parse_m3u(text: &str, account: &IptvAccount) -> Value {
                     _ => {}
                 }
             }
-            let title = line.rsplit(',').next().unwrap_or("").trim().to_string();
+            let title = extract_extinf_title(line);
             let radio = explicit_radio || is_radio_channel(&title, &group, Some(line));
             pending_meta = Some((title, group, tvg_id, tvg_logo, radio));
             continue;
@@ -551,17 +551,29 @@ pub fn parse_m3u(text: &str, account: &IptvAccount) -> Value {
     })
 }
 
+pub fn extract_extinf_title(line: &str) -> String {
+    let mut in_quotes = false;
+    for (idx, ch) in line.char_indices() {
+        match ch {
+            '"' => in_quotes = !in_quotes,
+            ',' if !in_quotes => return line[idx + 1..].trim().to_string(),
+            _ => {}
+        }
+    }
+    String::new()
+}
+
 pub fn parse_xmltv_time_ms(raw: &str) -> Option<i64> {
     let trimmed = raw.trim();
-    if trimmed.len() < 14 {
+    if !trimmed.is_ascii() || trimmed.len() < 14 {
         return None;
     }
-    let dt = NaiveDateTime::parse_from_str(&trimmed[..14], "%Y%m%d%H%M%S").ok()?;
-    let rest = trimmed[14..].trim();
+    let dt = NaiveDateTime::parse_from_str(trimmed.get(..14)?, "%Y%m%d%H%M%S").ok()?;
+    let rest = trimmed.get(14..)?.trim();
     if rest.len() >= 5 && (rest.starts_with('+') || rest.starts_with('-')) {
         let sign = if rest.starts_with('-') { -1 } else { 1 };
-        let hh: i32 = rest[1..3].parse().ok()?;
-        let mm: i32 = rest[3..5].parse().ok()?;
+        let hh: i32 = rest.get(1..3)?.parse().ok()?;
+        let mm: i32 = rest.get(3..5)?.parse().ok()?;
         let offset = FixedOffset::east_opt(sign * (hh * 3600 + mm * 60))?;
         let local_dt: DateTime<FixedOffset> = offset.from_local_datetime(&dt).single()?;
         return Some(local_dt.timestamp_millis());
@@ -631,17 +643,35 @@ fn decode_xml_entities(s: &str) -> String {
 
 const STALKER_USER_AGENT: &str = "Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG200 stbapp ver: 2 rev: 250 Safari/533.3";
 
+fn find_ascii_ci(haystack: &str, needle_lower: &str) -> Option<usize> {
+    let h = haystack.as_bytes();
+    let n = needle_lower.as_bytes();
+    if n.is_empty() || h.len() < n.len() {
+        return None;
+    }
+    for i in 0..=h.len() - n.len() {
+        if h[i..i + n.len()].eq_ignore_ascii_case(n) {
+            if haystack.is_char_boundary(i) && haystack.is_char_boundary(i + n.len()) {
+                return Some(i);
+            }
+        }
+    }
+    None
+}
+
 pub fn normalize_stalker_portal_url(raw: &str) -> String {
     let trimmed = raw.trim().trim_end_matches('/');
-    let low = trimmed.to_lowercase();
-    if low.ends_with(".php") {
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 4 && bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".php") {
         return trimmed.to_string();
     }
-    if low.ends_with("/c") {
-        return format!("{}/portal.php", trimmed.trim_end_matches("/c").trim_end_matches("/C"));
+    if let Some(idx) = find_ascii_ci(trimmed, "/stalker_portal") {
+        let base = &trimmed[..idx + "/stalker_portal".len()];
+        return format!("{base}/server/load.php");
     }
-    if low.contains("/stalker_portal") {
-        return format!("{trimmed}/server/load.php");
+    if bytes.len() >= 2 && bytes[bytes.len() - 2..].eq_ignore_ascii_case(b"/c") {
+        let without_c = &trimmed[..trimmed.len() - 2];
+        return format!("{without_c}/portal.php");
     }
     format!("{trimmed}/portal.php")
 }
@@ -821,20 +851,25 @@ mod tests {
             enabled: true,
             extra: HashMap::new(),
         };
-        let m3u = "#EXTM3U url-tvg=\"https://ex/epg.xml\"\n#EXTINF:-1 tvg-id=\"arte.fr\" group-title=\"France\",Arte HD\nhttps://ex/arte.m3u8\n#EXTINF:-1 radio=\"true\" group-title=\"Musique\",France Inter\nhttps://ex/inter.mp3\n#EXTINF:-1 group-title=\"Allemand\",DE 1\nhttps://ex/de.m3u8\n";
+        let m3u = "#EXTM3U url-tvg=\"https://ex/epg.xml\"\n#EXTINF:-1 tvg-id=\"arte.fr\" group-title=\"France, HD\",Arte HD, Direct\nhttps://ex/arte.m3u8\n#EXTINF:-1 radio=\"true\" group-title=\"Musique\",France Inter\nhttps://ex/inter.mp3\n#EXTINF:-1 group-title=\"Allemand\",DE 1\nhttps://ex/de.m3u8\n";
         let res = parse_m3u(m3u, &acc);
         assert_eq!(res["epgUrl"], "https://ex/epg.xml");
         let chs = res["channels"].as_array().unwrap();
         assert_eq!(chs.len(), 2);
+        assert_eq!(chs[0]["name"], "Arte HD, Direct");
         assert_eq!(chs[0]["isRadio"], false);
         assert_eq!(chs[1]["isRadio"], true);
         assert_eq!(parse_xmltv_time_ms("20261206183000 +0100"), parse_xmltv_time_ms("20261206173000"));
+        assert_eq!(parse_xmltv_time_ms("éééééééééééééé +0100"), None);
+        assert_eq!(parse_xmltv_time_ms("20261206183000 +éé00"), None);
     }
 
     #[test]
     fn stalker_portal_parsing_and_link_extraction() {
         assert_eq!(normalize_stalker_portal_url("http://box.tv/c/"), "http://box.tv/portal.php");
         assert_eq!(normalize_stalker_portal_url("http://box.tv/stalker_portal"), "http://box.tv/stalker_portal/server/load.php");
+        assert_eq!(normalize_stalker_portal_url("http://box.tv/stalker_portal/c/"), "http://box.tv/stalker_portal/server/load.php");
+        assert_eq!(normalize_stalker_portal_url("http://box.tv/stalker_portal/c"), "http://box.tv/stalker_portal/server/load.php");
         assert_eq!(normalize_mac("001a79aabbcc"), "00:1A:79:AA:BB:CC");
         assert_eq!(
             extract_stalker_stream_url("ffmpeg http://stream.box.tv/live/123.ts").as_deref(),

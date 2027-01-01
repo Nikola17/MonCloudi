@@ -28,6 +28,7 @@ import java.security.SecureRandom
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.Cipher
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
@@ -190,14 +191,22 @@ object TvLanSyncCrypto {
 object TvLanSetupServer {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val executor = Executors.newCachedThreadPool { Thread(it, "tv-lan-setup").apply { isDaemon = true } }
+    private val rng = SecureRandom()
 
     @Volatile private var serverSocket: ServerSocket? = null
     @Volatile var port: Int = 0
         private set
     @Volatile var syncCode: String = TvLanSyncCrypto.generateSixDigitCode()
         private set
+    @Volatile var sessionToken: String = generateToken()
+        private set
     @Volatile var lastEvent: String = ""
         private set
+
+    private val failedAttempts = AtomicInteger(0)
+    @Volatile private var lockedUntilMs: Long = 0L
+
+    private fun generateToken(): String = ByteArray(16).also(rng::nextBytes).joinToString("") { "%02x".format(it) }
 
     val isRunning: Boolean get() = serverSocket?.isClosed == false
 
@@ -209,23 +218,54 @@ object TvLanSetupServer {
             .firstOrNull { it.isSiteLocalAddress }?.hostAddress
     }.getOrNull()
 
-    fun webUrl(): String? = if (!isRunning || port <= 0) null else "http://${lanIpAddress() ?: "127.0.0.1"}:$port/"
+    fun webUrl(): String? = if (!isRunning || port <= 0) null else "http://${lanIpAddress() ?: "127.0.0.1"}:$port/?token=$sessionToken"
 
     fun regenerateCode(): String {
         syncCode = TvLanSyncCrypto.generateSixDigitCode()
+        failedAttempts.set(0)
+        lockedUntilMs = 0L
         return syncCode
+    }
+
+    internal fun resetRateLimitForTest() {
+        failedAttempts.set(0)
+        lockedUntilMs = 0L
+    }
+
+    private fun isLocalAddress(addr: java.net.InetAddress?): Boolean =
+        addr != null && (addr.isLoopbackAddress || addr.isSiteLocalAddress || addr.isLinkLocalAddress)
+
+    private fun checkAndVerifySyncCode(candidate: String): Pair<Int, String>? {
+        val now = System.currentTimeMillis()
+        if (now < lockedUntilMs) {
+            return 429 to """{"error":"Trop de tentatives. Réessayez dans une minute."}"""
+        }
+        val clean = candidate.trim()
+        if (clean.length != 6 || clean != syncCode) {
+            val count = failedAttempts.incrementAndGet()
+            if (count >= 5) {
+                lockedUntilMs = now + 60_000L
+                syncCode = TvLanSyncCrypto.generateSixDigitCode()
+                failedAttempts.set(0)
+                return 429 to """{"error":"Trop de tentatives — code régénéré sur la TV."}"""
+            }
+            return 401 to """{"error":"Code à 6 chiffres incorrect"}"""
+        }
+        failedAttempts.set(0)
+        return null
     }
 
     @Synchronized
     fun start(preferredPort: Int = 8788): String? {
         if (isRunning) return webUrl()
         if (syncCode.length != 6) syncCode = TvLanSyncCrypto.generateSixDigitCode()
+        if (sessionToken.length < 16) sessionToken = generateToken()
         for (p in (preferredPort until preferredPort + 10) + 0) {
             val sock = runCatching { ServerSocket(p) }.getOrNull() ?: continue
             serverSocket = sock
             port = sock.localPort
             executor.submit { acceptLoop(sock) }
-            TvLogger.info("Serveur Setup TV LAN démarré sur ${webUrl()}")
+            TvLogger.info("Serveur Setup TV LAN démarré sur http://${lanIpAddress() ?: "127.0.0.1"}:$port/")
             return webUrl()
         }
         return null
@@ -297,9 +337,7 @@ object TvLanSetupServer {
                 append("HTTP/1.1 $status $statusText\r\n")
                 append("Content-Type: $contentType; charset=utf-8\r\n")
                 append("Content-Length: ${bytes.size}\r\n")
-                append("Access-Control-Allow-Origin: *\r\n")
-                append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n")
-                append("Access-Control-Allow-Headers: Content-Type, X-MonCloudi-Token\r\n")
+                append("Cache-Control: no-store\r\n")
                 append("Connection: close\r\n\r\n")
             }
             out.write(head.toByteArray(Charsets.UTF_8))
@@ -307,14 +345,32 @@ object TvLanSetupServer {
             out.flush()
         }
 
+        if (!isLocalAddress(socket.inetAddress)) {
+            respond(403, "Forbidden", "application/json", """{"error":"Réseau local uniquement"}""")
+            return
+        }
+
         if (method == "OPTIONS") {
             respond(204, "No Content", "text/plain", "")
             return
         }
 
+        val providedToken = headers["x-moncloudi-token"].orEmpty().ifBlank { query["token"].orEmpty() }
+        val tokenAuthorized = sessionToken.isNotBlank() && providedToken == sessionToken
+
         when {
-            path == "/" && method == "GET" -> respond(200, "OK", "text/html", setupHtmlPage())
+            (path == "/" || path == "/setup") && method == "GET" -> {
+                if (!tokenAuthorized) {
+                    respond(401, "Unauthorized", "text/html", "<!doctype html><html><body style='background:#0b0d14;color:#fff;font-family:sans-serif;padding:32px'><h2>Accès protégé</h2><p>Scannez le QR code affiché sur votre TV pour ouvrir la page de configuration sécurisée.</p></body></html>")
+                    return
+                }
+                respond(200, "OK", "text/html", setupHtmlPage(sessionToken))
+            }
             path == "/api/status" && method == "GET" -> {
+                if (!tokenAuthorized) {
+                    respond(401, "Unauthorized", "application/json", """{"error":"Jeton d'appairage requis"}""")
+                    return
+                }
                 val s = TvStore.settings
                 val statusJson = tvMapper.writeValueAsString(
                     mapOf(
@@ -329,8 +385,8 @@ object TvLanSetupServer {
             }
             path.startsWith("/api/sync/code/") && method == "GET" -> {
                 val code = path.removePrefix("/api/sync/code/").trim('/')
-                if (code != syncCode) {
-                    respond(401, "Unauthorized", "application/json", """{"error":"Code à 6 chiffres incorrect"}""")
+                checkAndVerifySyncCode(code)?.let { (st, err) ->
+                    respond(st, if (st == 429) "Too Many Requests" else "Unauthorized", "application/json", err)
                     return
                 }
                 val envelope = TvLanSyncCrypto.encryptEnvelope(TvLanSyncCrypto.buildConfigJson(), code)
@@ -338,8 +394,8 @@ object TvLanSetupServer {
             }
             path == "/api/sync/export" && method == "GET" -> {
                 val code = query["code"].orEmpty().trim()
-                if (code != syncCode) {
-                    respond(401, "Unauthorized", "application/json", """{"error":"Code à 6 chiffres incorrect"}""")
+                checkAndVerifySyncCode(code)?.let { (st, err) ->
+                    respond(st, if (st == 429) "Too Many Requests" else "Unauthorized", "application/json", err)
                     return
                 }
                 val encrypted = TvLanSyncCrypto.encrypt(TvLanSyncCrypto.buildConfigJson(), code)
@@ -349,8 +405,12 @@ object TvLanSetupServer {
                 val node = runCatching { tvMapper.readTree(bodyStr) }.getOrNull()
                 val code = node?.path("code")?.asText()?.trim().orEmpty()
                 val payload = node?.path("payload")?.asText()?.trim().orEmpty()
-                if (code.length != 6 || payload.isBlank()) {
-                    respond(400, "Bad Request", "application/json", """{"error":"Code ou charge utile manquant"}""")
+                checkAndVerifySyncCode(code)?.let { (st, err) ->
+                    respond(st, if (st == 429) "Too Many Requests" else "Unauthorized", "application/json", err)
+                    return
+                }
+                if (payload.isBlank()) {
+                    respond(400, "Bad Request", "application/json", """{"error":"Charge utile manquante"}""")
                     return
                 }
                 runCatching {
@@ -364,6 +424,10 @@ object TvLanSetupServer {
                 }
             }
             path == "/api/setup/iptv" && method == "POST" -> {
+                if (!tokenAuthorized) {
+                    respond(401, "Unauthorized", "application/json", """{"error":"Jeton d'appairage requis"}""")
+                    return
+                }
                 val n = runCatching { tvMapper.readTree(bodyStr) }.getOrNull()
                 val url = n?.path("url")?.asText()?.trim().orEmpty()
                 if (url.isBlank()) {
@@ -385,9 +449,13 @@ object TvLanSetupServer {
                 TvStore.updateSettings { st -> st.copy(iptvAccounts = st.iptvAccounts + acc) }
                 lastEvent = "IPTV ajouté depuis le téléphone : ${acc.name}"
                 scope.launch { BuiltinProviders.reload() }
-                respond(200, "OK", "application/json", """{"ok":true,"message":"IPTV « ${acc.name} » ajouté !"}""")
+                respond(200, "OK", "application/json", tvMapper.writeValueAsString(mapOf("ok" to true, "message" to "IPTV « ${acc.name} » ajouté !")))
             }
             path == "/api/setup/stremio" && method == "POST" -> {
+                if (!tokenAuthorized) {
+                    respond(401, "Unauthorized", "application/json", """{"error":"Jeton d'appairage requis"}""")
+                    return
+                }
                 val n = runCatching { tvMapper.readTree(bodyStr) }.getOrNull()
                 val rawUrl = n?.path("url")?.asText()?.trim().orEmpty()
                 if (rawUrl.isBlank()) {
@@ -401,9 +469,13 @@ object TvLanSetupServer {
                 }
                 lastEvent = "Addon Stremio ajouté : $name"
                 scope.launch { BuiltinProviders.reload() }
-                respond(200, "OK", "application/json", """{"ok":true,"message":"Addon Stremio ajouté !"}""")
+                respond(200, "OK", "application/json", tvMapper.writeValueAsString(mapOf("ok" to true, "message" to "Addon Stremio ajouté !")))
             }
             path == "/api/setup/media-server" && method == "POST" -> {
+                if (!tokenAuthorized) {
+                    respond(401, "Unauthorized", "application/json", """{"error":"Jeton d'appairage requis"}""")
+                    return
+                }
                 val n = runCatching { tvMapper.readTree(bodyStr) }.getOrNull()
                 val serverUrl = n?.path("serverUrl")?.asText()?.trim()?.trimEnd('/').orEmpty()
                 val token = n?.path("token")?.asText()?.trim().orEmpty()
@@ -427,13 +499,13 @@ object TvLanSetupServer {
                 TvStore.updateSettings { st -> st.copy(mediaServerAccounts = st.mediaServerAccounts + acc) }
                 lastEvent = "Serveur ${kind.name} ajouté : ${acc.name}"
                 scope.launch { BuiltinProviders.reload() }
-                respond(200, "OK", "application/json", """{"ok":true,"message":"Serveur ${acc.name} ajouté !"}""")
+                respond(200, "OK", "application/json", tvMapper.writeValueAsString(mapOf("ok" to true, "message" to "Serveur ${acc.name} ajouté !")))
             }
             else -> respond(404, "Not Found", "text/plain", "Not Found")
         }
     }
 
-    private fun setupHtmlPage(): String = """<!doctype html>
+    private fun setupHtmlPage(token: String): String = """<!doctype html>
 <html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>MonCloudi TV — Configuration Rapide</title>
 <style>
@@ -480,11 +552,12 @@ button{width:100%;background:#3d50fa;color:#fff;border:0;border-radius:8px;paddi
 <div id="m4" class="msg"></div></div>
 
 <script>
+const TOKEN='${token}';
 const v=id=>document.getElementById(id).value.trim();
 async function send(url,data,msgId){
   const el=document.getElementById(msgId); el.textContent='Envoi…';
   try{
-    const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+    const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json','X-MonCloudi-Token':TOKEN},body:JSON.stringify(data)});
     const j=await r.json(); el.textContent=j.message||j.error||'OK';
   }catch(e){ el.textContent='Erreur : '+e; }
 }

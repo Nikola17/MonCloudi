@@ -120,7 +120,10 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
+import androidx.core.content.FileProvider
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import java.io.File
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -589,10 +592,19 @@ fun TvPlayerScreen(
     fun openInExternalPlayer() {
         runCatching {
             player.pause()
+            val rawUri = Uri.parse(currentLink.url)
+            val resolvedUri = if (rawUri.scheme == "file" && !rawUri.path.isNullOrBlank()) {
+                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", File(rawUri.path!!))
+            } else {
+                rawUri
+            }
             val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(Uri.parse(currentLink.url), "video/*")
+                setDataAndType(resolvedUri, "video/*")
                 putExtra("title", session.title)
-                if (currentLink.headers.isNotEmpty()) {
+                if (rawUri.scheme == "file") {
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                if (currentLink.headers.isNotEmpty() && rawUri.scheme != "file") {
                     val hdrArray = currentLink.headers.entries.flatMap { listOf(it.key, it.value) }.toTypedArray()
                     putExtra("headers", hdrArray)
                 }
@@ -781,9 +793,8 @@ fun TvPlayerScreen(
                 put("Referer", currentLink.referer)
             }
         }
-        val factory = DefaultMediaSourceFactory(
-            OkHttpDataSource.Factory(okHttp).setDefaultRequestProperties(headers),
-        )
+        val httpFactory = OkHttpDataSource.Factory(okHttp).setDefaultRequestProperties(headers)
+        val factory = DefaultMediaSourceFactory(DefaultDataSource.Factory(context, httpFactory))
         val mergedSubs = (session.subtitles + extraSubtitles).distinctBy { it.url }
         val subConfigs = mergedSubs.map { sub ->
             val mime = when {

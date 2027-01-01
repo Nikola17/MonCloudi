@@ -320,7 +320,7 @@ fun TvGuideScreen() {
                 GuideRow(
                     channel, entries, windowStart, windowEnd, now, timeline,
                     favorite = api?.let { Store.isChannelFavorite(it.name, channel.url) } == true,
-                    hasReplay = channel.archiveDays > 0,
+                    hasReplay = api?.account?.type == com.moncloudi.core.IptvType.XTREAM && channel.archiveDays > 0,
                     reminderStarts = channelReminders,
                     searchHighlight = searchQuery.trim().lowercase(),
                     onToggleFavorite = {

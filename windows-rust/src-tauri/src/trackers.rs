@@ -10,11 +10,6 @@ use crate::stremio::StremioEngine;
 const TRAKT_API: &str = "https://api.trakt.tv";
 const SIMKL_API: &str = "https://api.simkl.com";
 
-// Default app identifiers (can be overridden by env vars or user settings)
-const DEFAULT_TRAKT_CLIENT_ID: &str = "1b76f3f3c42a3d0a0c4b2d8a6c4e5f1a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d4e";
-const DEFAULT_TRAKT_CLIENT_SECRET: &str = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2";
-const DEFAULT_SIMKL_CLIENT_ID: &str = "2c87e4d5a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a";
-
 pub struct TrackerEngine {
     http: Client,
 }
@@ -24,38 +19,56 @@ impl TrackerEngine {
         Arc::new(Self { http })
     }
 
-    fn trakt_client_id(override_id: Option<&str>) -> String {
+    pub fn resolve_trakt_client_id(override_id: Option<&str>, saved_id: Option<&str>) -> Result<String, String> {
         if let Some(id) = override_id.map(|s| s.trim()).filter(|s| !s.is_empty()) {
-            return id.to_string();
+            return Ok(id.to_string());
         }
-        std::env::var("TRAKT_CLIENT_ID")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| DEFAULT_TRAKT_CLIENT_ID.to_string())
+        if let Some(id) = saved_id.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            return Ok(id.to_string());
+        }
+        if let Ok(id) = std::env::var("TRAKT_CLIENT_ID") {
+            let clean = id.trim();
+            if !clean.is_empty() {
+                return Ok(clean.to_string());
+            }
+        }
+        Err("Client ID Trakt manquant : créez une application gratuite sur https://trakt.tv/oauth/applications et saisissez votre Client ID (et Client Secret) dans la fenêtre d'association.".into())
     }
 
-    fn trakt_client_secret(override_secret: Option<&str>) -> String {
+    pub fn resolve_trakt_client_secret(override_secret: Option<&str>, saved_secret: Option<&str>) -> Result<String, String> {
         if let Some(sec) = override_secret.map(|s| s.trim()).filter(|s| !s.is_empty()) {
-            return sec.to_string();
+            return Ok(sec.to_string());
         }
-        std::env::var("TRAKT_CLIENT_SECRET")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| DEFAULT_TRAKT_CLIENT_SECRET.to_string())
+        if let Some(sec) = saved_secret.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            return Ok(sec.to_string());
+        }
+        if let Ok(sec) = std::env::var("TRAKT_CLIENT_SECRET") {
+            let clean = sec.trim();
+            if !clean.is_empty() {
+                return Ok(clean.to_string());
+            }
+        }
+        Err("Client Secret Trakt manquant : renseignez le Client Secret de votre application Trakt (https://trakt.tv/oauth/applications).".into())
     }
 
-    fn simkl_client_id(override_id: Option<&str>) -> String {
+    pub fn resolve_simkl_client_id(override_id: Option<&str>, saved_id: Option<&str>) -> Result<String, String> {
         if let Some(id) = override_id.map(|s| s.trim()).filter(|s| !s.is_empty()) {
-            return id.to_string();
+            return Ok(id.to_string());
         }
-        std::env::var("SIMKL_CLIENT_ID")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| DEFAULT_SIMKL_CLIENT_ID.to_string())
+        if let Some(id) = saved_id.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            return Ok(id.to_string());
+        }
+        if let Ok(id) = std::env::var("SIMKL_CLIENT_ID") {
+            let clean = id.trim();
+            if !clean.is_empty() {
+                return Ok(clean.to_string());
+            }
+        }
+        Err("Client ID Simkl manquant : créez une application gratuite sur https://simkl.com/settings/developer et saisissez votre Client ID dans la fenêtre d'association.".into())
     }
 
     pub async fn trakt_create_device_code(&self, custom_client_id: Option<&str>) -> Result<Value, String> {
-        let client_id = Self::trakt_client_id(custom_client_id);
+        let client_id = Self::resolve_trakt_client_id(custom_client_id, None)?;
         let resp = self
             .http
             .post(format!("{TRAKT_API}/oauth/device/code"))
@@ -101,8 +114,8 @@ impl TrackerEngine {
         custom_client_id: Option<&str>,
         custom_client_secret: Option<&str>,
     ) -> Result<Option<TrackerAccount>, String> {
-        let client_id = Self::trakt_client_id(custom_client_id);
-        let client_secret = Self::trakt_client_secret(custom_client_secret);
+        let client_id = Self::resolve_trakt_client_id(custom_client_id, None)?;
+        let client_secret = Self::resolve_trakt_client_secret(custom_client_secret, None)?;
         let resp = self
             .http
             .post(format!("{TRAKT_API}/oauth/device/token"))
@@ -135,6 +148,8 @@ impl TrackerEngine {
                     username,
                     enabled: true,
                     last_sync_at: now_epoch_ms(),
+                    client_id,
+                    client_secret,
                 }))
             }
             400 | 429 => Ok(None), // Pending authorization or slow down
@@ -167,7 +182,7 @@ impl TrackerEngine {
     }
 
     pub async fn simkl_create_device_code(&self, custom_client_id: Option<&str>) -> Result<Value, String> {
-        let client_id = Self::simkl_client_id(custom_client_id);
+        let client_id = Self::resolve_simkl_client_id(custom_client_id, None)?;
         let url = format!("{SIMKL_API}/oauth/pin?client_id={}", urlencoding::encode(&client_id));
         let resp = self
             .http
@@ -208,7 +223,7 @@ impl TrackerEngine {
         user_code: &str,
         custom_client_id: Option<&str>,
     ) -> Result<Option<TrackerAccount>, String> {
-        let client_id = Self::simkl_client_id(custom_client_id);
+        let client_id = Self::resolve_simkl_client_id(custom_client_id, None)?;
         let url = format!(
             "{SIMKL_API}/oauth/pin/{}?client_id={}",
             urlencoding::encode(user_code),
@@ -242,6 +257,8 @@ impl TrackerEngine {
             username,
             enabled: true,
             last_sync_at: now_epoch_ms(),
+            client_id,
+            client_secret: String::new(),
         }))
     }
 
@@ -268,6 +285,8 @@ impl TrackerEngine {
         &self,
         trakt: Option<&TrackerAccount>,
         simkl: Option<&TrackerAccount>,
+        trakt_client_id_fallback: Option<&str>,
+        simkl_client_id_fallback: Option<&str>,
         action: &str,
         media_type: &str,
         imdb_id: &str,
@@ -286,62 +305,74 @@ impl TrackerEngine {
 
         if let Some(acc) = trakt.filter(|a| a.enabled && !a.access_token.is_empty()) {
             let payload = build_trakt_scrobble_payload(media_type, imdb_id, title, season, episode, progress);
-            let client_id = Self::trakt_client_id(None);
-            let ok = self
-                .http
-                .post(format!("{TRAKT_API}/scrobble/{clean_action}"))
-                .header("Authorization", format!("Bearer {}", acc.access_token))
-                .header("trakt-api-version", "2")
-                .header("trakt-api-key", &client_id)
-                .json(&payload)
-                .timeout(Duration::from_secs(10))
-                .send()
-                .await
-                .map(|r| r.status().is_success())
-                .unwrap_or(false);
-            results["trakt"] = json!(ok);
+            if let Ok(client_id) = Self::resolve_trakt_client_id(Some(&acc.client_id), trakt_client_id_fallback) {
+                let ok = self
+                    .http
+                    .post(format!("{TRAKT_API}/scrobble/{clean_action}"))
+                    .header("Authorization", format!("Bearer {}", acc.access_token))
+                    .header("trakt-api-version", "2")
+                    .header("trakt-api-key", &client_id)
+                    .json(&payload)
+                    .timeout(Duration::from_secs(10))
+                    .send()
+                    .await
+                    .map(|r| r.status().is_success())
+                    .unwrap_or(false);
+                results["trakt"] = json!(ok);
+            }
         }
 
         if let Some(acc) = simkl.filter(|a| a.enabled && !a.access_token.is_empty()) {
             let payload = build_simkl_scrobble_payload(media_type, imdb_id, title, season, episode, progress);
-            let client_id = Self::simkl_client_id(None);
-            let endpoint = if clean_action == "stop" && progress >= 85.0 {
-                format!("{SIMKL_API}/sync/history")
-            } else {
-                format!("{SIMKL_API}/scrobble/{clean_action}")
-            };
-            let ok = self
-                .http
-                .post(&endpoint)
-                .header("Authorization", format!("Bearer {}", acc.access_token))
-                .header("simkl-api-key", &client_id)
-                .json(&payload)
-                .timeout(Duration::from_secs(10))
-                .send()
-                .await
-                .map(|r| r.status().is_success())
-                .unwrap_or(false);
-            results["simkl"] = json!(ok);
+            if let Ok(client_id) = Self::resolve_simkl_client_id(Some(&acc.client_id), simkl_client_id_fallback) {
+                let endpoint = if clean_action == "stop" && progress >= 85.0 {
+                    format!("{SIMKL_API}/sync/history")
+                } else {
+                    format!("{SIMKL_API}/scrobble/{clean_action}")
+                };
+                let ok = self
+                    .http
+                    .post(&endpoint)
+                    .header("Authorization", format!("Bearer {}", acc.access_token))
+                    .header("simkl-api-key", &client_id)
+                    .json(&payload)
+                    .timeout(Duration::from_secs(10))
+                    .send()
+                    .await
+                    .map(|r| r.status().is_success())
+                    .unwrap_or(false);
+                results["simkl"] = json!(ok);
+            }
         }
 
         results
     }
 
-    pub async fn sync_account(&self, account: &TrackerAccount, library: &Value) -> Result<Value, String> {
+    pub async fn sync_account(
+        &self,
+        account: &TrackerAccount,
+        library: &Value,
+        fallback_client_id: Option<&str>,
+    ) -> Result<Value, String> {
         if account.access_token.trim().is_empty() {
             return Err("Compte tracker non connecté".into());
         }
         if account.provider.eq_ignore_ascii_case("trakt") {
-            self.sync_trakt(account, library).await
+            self.sync_trakt(account, library, fallback_client_id).await
         } else if account.provider.eq_ignore_ascii_case("simkl") {
-            self.sync_simkl(account, library).await
+            self.sync_simkl(account, library, fallback_client_id).await
         } else {
             Err(format!("Fournisseur tracker inconnu : {}", account.provider))
         }
     }
 
-    async fn sync_trakt(&self, account: &TrackerAccount, library: &Value) -> Result<Value, String> {
-        let client_id = Self::trakt_client_id(None);
+    async fn sync_trakt(
+        &self,
+        account: &TrackerAccount,
+        library: &Value,
+        fallback_client_id: Option<&str>,
+    ) -> Result<Value, String> {
+        let client_id = Self::resolve_trakt_client_id(Some(&account.client_id), fallback_client_id)?;
         let (movies_res, shows_res) = tokio::join!(
             self.http
                 .get(format!("{TRAKT_API}/sync/watched/movies"))
@@ -426,8 +457,13 @@ impl TrackerEngine {
         }))
     }
 
-    async fn sync_simkl(&self, account: &TrackerAccount, library: &Value) -> Result<Value, String> {
-        let client_id = Self::simkl_client_id(None);
+    async fn sync_simkl(
+        &self,
+        account: &TrackerAccount,
+        library: &Value,
+        fallback_client_id: Option<&str>,
+    ) -> Result<Value, String> {
+        let client_id = Self::resolve_simkl_client_id(Some(&account.client_id), fallback_client_id)?;
         let resp = self
             .http
             .get(format!("{SIMKL_API}/sync/all-items/"))
@@ -638,5 +674,17 @@ mod tests {
         let (mv, ep) = collect_local_watched_imdb(&lib);
         assert_eq!(mv, vec!["tt1375666".to_string()]);
         assert_eq!(ep, vec!["tt0944947:1:2".to_string()]);
+    }
+
+    #[test]
+    fn requires_explicit_or_env_tracker_credentials_no_fake_defaults() {
+        std::env::remove_var("TRAKT_CLIENT_ID");
+        std::env::remove_var("TRAKT_CLIENT_SECRET");
+        std::env::remove_var("SIMKL_CLIENT_ID");
+        assert!(TrackerEngine::resolve_trakt_client_id(None, None).is_err());
+        assert!(TrackerEngine::resolve_trakt_client_secret(None, None).is_err());
+        assert!(TrackerEngine::resolve_simkl_client_id(None, None).is_err());
+        assert_eq!(TrackerEngine::resolve_trakt_client_id(Some("real_id"), None).unwrap(), "real_id");
+        assert_eq!(TrackerEngine::resolve_simkl_client_id(None, Some("saved_simkl")).unwrap(), "saved_simkl");
     }
 }

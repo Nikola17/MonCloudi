@@ -210,7 +210,8 @@ enum class TvHomeTab(val label: String, val types: Set<TvType>?) {
 
 @Composable
 fun MonCloudiTvRoot(
-    initialDeepLink: Pair<String, String>? = null,
+    deepLink: Pair<String, String>? = null,
+    onDeepLinkConsumed: () -> Unit = {},
 ) {
     MonCloudiTvTheme {
         // Démarrage : le profil courant est « à valider » s'il est protégé par un PIN — dans ce cas le
@@ -234,8 +235,8 @@ fun MonCloudiTvRoot(
         }
         val backStack = remember {
             mutableStateListOf<TvRoute>().apply {
-                if (initialDeepLink != null) {
-                    add(TvRoute.Details(initialDeepLink.first, initialDeepLink.second))
+                if (deepLink != null) {
+                    add(TvRoute.Details(deepLink.first, deepLink.second))
                 } else {
                     when (TvStore.settings.startupScreen) {
                         "guide" -> add(TvRoute.TvGuide)
@@ -244,6 +245,17 @@ fun MonCloudiTvRoot(
                         "downloads" -> add(TvRoute.Downloads)
                     }
                 }
+            }
+        }
+        LaunchedEffect(deepLink) {
+            if (deepLink != null) {
+                activePlayer = null
+                tab = TvTab.Home
+                val target = TvRoute.Details(deepLink.first, deepLink.second)
+                if (backStack.lastOrNull() != target) {
+                    backStack.add(target)
+                }
+                onDeepLinkConsumed()
             }
         }
         var pendingSearchQuery by remember { mutableStateOf<String?>(null) }

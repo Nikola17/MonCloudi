@@ -49,9 +49,15 @@ object OnDemand {
     var progress by mutableStateOf<String?>(null)
         private set
 
-    private fun updateProgress(value: String?) {
-        if (javax.swing.SwingUtilities.isEventDispatchThread()) progress = value
-        else javax.swing.SwingUtilities.invokeLater { progress = value }
+    private fun updateProgress(value: String?, sync: Boolean = false) {
+        if (javax.swing.SwingUtilities.isEventDispatchThread()) {
+            progress = value
+        } else if (sync) {
+            runCatching { javax.swing.SwingUtilities.invokeAndWait { progress = value } }
+                .onFailure { progress = value }
+        } else {
+            javax.swing.SwingUtilities.invokeLater { progress = value }
+        }
     }
 
     private val mutex = Mutex()
@@ -90,7 +96,7 @@ object OnDemand {
             try {
                 download(tool, asset)
             } finally {
-                updateProgress(null)
+                updateProgress(null, sync = true)
             }
         }
     }

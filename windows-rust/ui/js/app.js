@@ -1076,44 +1076,75 @@
       );
     },
 
-    openTrackerPairModal: async function (provider) {
+    openTrackerPairModal: function (provider) {
       var self = this;
-      var label = provider === 'simkl' ? 'Simkl' : 'Trakt.tv';
+      var isSimkl = provider === 'simkl';
+      var label = isSimkl ? 'Simkl' : 'Trakt.tv';
       if (this.trackerPollTimer) { clearInterval(this.trackerPollTimer); this.trackerPollTimer = null; }
-      this.openModal('<h2>Associer ' + label + '</h2><div class="message-box" style="padding:20px 0;"><div class="spinner"></div><p style="margin-top:12px;">Création du code d’appareil…</p></div>');
-      try {
-        var sess = await Api.invoke(provider === 'simkl' ? 'simkl_device_code' : 'trakt_device_code');
-        this.openModal(
-          '<h2>Associer ' + label + '</h2><div style="text-align:center;">' +
-            '<div class="qr-code-box">' + sess.qrSvg + '</div><br/>' +
-            '<div class="link-code-big">' + esc(sess.userCode) + '</div>' +
-            '<p class="muted" style="margin:10px 0 16px 0;">Ouvrez <strong>' + esc(sess.verificationUrl) + '</strong> et saisissez ce code.</p>' +
-            '<button class="btn-tonal btn-sm" data-modal-close="1">Annuler</button>' +
-          '</div>'
-        );
-        var intervalMs = Math.max(3, sess.interval || 5) * 1000;
-        this.trackerPollTimer = setInterval(async function () {
-          try {
-            var acc = provider === 'simkl'
-              ? await Api.invoke('simkl_device_poll', { userCode: sess.userCode })
-              : await Api.invoke('trakt_device_poll', { deviceCode: sess.deviceCode });
-            if (acc && acc.accessToken) {
+      var savedId = isSimkl ? (Store.settings.simklClientId || '') : (Store.settings.traktClientId || '');
+      var savedSecret = isSimkl ? '' : (Store.settings.traktClientSecret || '');
+      var devUrl = isSimkl ? 'https://simkl.com/settings/developer' : 'https://trakt.tv/oauth/applications';
+
+      var startDeviceFlow = async function (cid, csec) {
+        self.openModal('<h2>Associer ' + label + '</h2><div class="message-box" style="padding:20px 0;"><div class="spinner"></div><p style="margin-top:12px;">Création du code d’appareil…</p></div>');
+        try {
+          var sess = isSimkl
+            ? await Api.invoke('simkl_device_code', { clientId: cid })
+            : await Api.invoke('trakt_device_code', { clientId: cid, clientSecret: csec });
+          self.openModal(
+            '<h2>Associer ' + label + '</h2><div style="text-align:center;">' +
+              '<div class="qr-code-box">' + sess.qrSvg + '</div><br/>' +
+              '<div class="link-code-big">' + esc(sess.userCode) + '</div>' +
+              '<p class="muted" style="margin:10px 0 16px 0;">Ouvrez <strong>' + esc(sess.verificationUrl) + '</strong> et saisissez ce code.</p>' +
+              '<button class="btn-tonal btn-sm" data-modal-close="1">Annuler</button>' +
+            '</div>'
+          );
+          var intervalMs = Math.max(3, sess.interval || 5) * 1000;
+          self.trackerPollTimer = setInterval(async function () {
+            try {
+              var acc = isSimkl
+                ? await Api.invoke('simkl_device_poll', { userCode: sess.userCode, clientId: cid })
+                : await Api.invoke('trakt_device_poll', { deviceCode: sess.deviceCode, clientId: cid, clientSecret: csec });
+              if (acc && acc.accessToken) {
+                clearInterval(self.trackerPollTimer); self.trackerPollTimer = null;
+                Store.settings = await Api.invoke('get_settings');
+                self.closeModal();
+                self.toast(label + ' connecté (' + (acc.username || label) + ') !');
+                self.render();
+              }
+            } catch (e) {
               clearInterval(self.trackerPollTimer); self.trackerPollTimer = null;
-              Store.settings = await Api.invoke('get_settings');
+              self.toast(label + ' : ' + e);
               self.closeModal();
-              self.toast(label + ' connecté (' + (acc.username || label) + ') !');
-              self.render();
             }
-          } catch (e) {
-            clearInterval(self.trackerPollTimer); self.trackerPollTimer = null;
-            self.toast(label + ' : ' + e);
-            self.closeModal();
-          }
-        }, intervalMs);
-      } catch (e) {
-        this.toast(label + ' : ' + e);
-        this.closeModal();
-      }
+          }, intervalMs);
+        } catch (e) {
+          self.toast(label + ' : ' + e);
+          self.closeModal();
+        }
+      };
+
+      this.openModal(
+        '<h2>Identifiants API ' + label + '</h2>' +
+        '<p class="muted" style="margin-bottom:12px;font-size:13.5px;">Créez gratuitement une application personnelle sur <strong>' + esc(devUrl) + '</strong> puis collez vos clés ci-dessous (enregistrées localement uniquement).</p>' +
+        '<input id="trk-cid" class="tv-input" style="width:100%;margin-bottom:10px;" value="' + esc(savedId) + '" placeholder="Client ID ' + label + '" />' +
+        (isSimkl ? '' : '<input id="trk-csec" class="tv-input" style="width:100%;margin-bottom:14px;" type="password" value="' + esc(savedSecret) + '" placeholder="Client Secret Trakt" />') +
+        '<div class="row-gap" style="justify-content:flex-end;">' +
+          '<button class="btn-tonal btn-sm" data-modal-close="1">Annuler</button>' +
+          '<button class="btn-primary btn-sm" id="trk-go">Générer le code QR</button>' +
+        '</div>',
+        function (m) {
+          m.querySelector('#trk-go').onclick = async function () {
+            var cid = (m.querySelector('#trk-cid').value || '').trim();
+            var csec = isSimkl ? '' : ((m.querySelector('#trk-csec').value || '').trim());
+            if (!cid) { self.toast('Veuillez renseigner votre Client ID ' + label); return; }
+            if (!isSimkl && !csec) { self.toast('Veuillez renseigner votre Client Secret Trakt'); return; }
+            if (isSimkl) await Store.updateSettings({ simklClientId: cid });
+            else await Store.updateSettings({ traktClientId: cid, traktClientSecret: csec });
+            startDeviceFlow(cid, csec);
+          };
+        }
+      );
     },
 
     openLanCreateCodeModal: async function () {
@@ -1126,7 +1157,7 @@
             '<div class="qr-code-box">' + res.qrSvg + '</div><br/>' +
             '<div class="link-code-big">' + esc(res.code) + '</div>' +
             '<p class="muted" style="margin:10px 0 6px 0;">Adresse LAN : <strong>' + esc(res.host) + '</strong></p>' +
-            '<p class="muted" style="font-size:12.5px;margin-bottom:16px;">Code à usage unique valable 10 minutes (chiffré HMAC-SHA256 sur réseau local uniquement).</p>' +
+            '<p class="muted" style="font-size:12.5px;margin-bottom:16px;">Code à usage unique valable 10 minutes (chiffré AES-256-GCM / PBKDF2 sur réseau local uniquement).</p>' +
             '<button class="btn-tonal btn-sm" data-modal-close="1">Fermer</button>' +
           '</div>'
         );

@@ -297,35 +297,39 @@ fun main(args: Array<String>) {
                     surface.active && surface.panelOpen && isBackspace -> false
                     surface.active && isBackspace -> true.also { surface.stop() }
                     surface.active && event.key == Key.F11 -> true.also { surface.switchFullscreen(!surface.fullscreen, hideControlsImmediately = !surface.fullscreen) }
-                    // Live TV transparent EPG overlay (G) & Last Channel (L) & quick Subtitles toggle (V)
-                    surface.active && !surface.menuOpen && event.key == Key.G && com.moncloudi.player.PlaybackManager.nowPlaying?.request?.isLive == true -> true.also {
-                        surface.epgOverlayOpen = !surface.epgOverlayOpen
+                    // Live TV transparent EPG overlay (G) & Last Channel (L) & quick Subtitles toggle (V).
+                    // Never intercept bare letters when PiP, a side panel, or the EPG search overlay is open (avoids eating typing!).
+                    surface.active && !surface.pip && !surface.panelOpen && !surface.epgOverlayOpen && !surface.menuOpen &&
+                        event.key == Key.G && com.moncloudi.player.PlaybackManager.nowPlaying?.request?.isLive == true -> true.also {
+                        surface.epgOverlayOpen = true
                         surface.showControlsNow()
                     }
-                    surface.active && !surface.panelOpen && !surface.menuOpen && event.key == Key.L &&
+                    surface.active && !surface.pip && !surface.panelOpen && !surface.epgOverlayOpen && !surface.menuOpen &&
+                        event.key == Key.L &&
                         com.moncloudi.player.PlaybackManager.nowPlaying?.request?.isLive == true &&
                         com.moncloudi.player.PlaybackManager.canZapLastChannel -> true.also {
                         com.moncloudi.player.PlaybackManager.zapToLastChannel()
                         surface.showControlsNow()
                     }
-                    surface.active && !surface.panelOpen && !surface.menuOpen && event.key == Key.V &&
+                    surface.active && !surface.pip && !surface.panelOpen && !surface.epgOverlayOpen && !surface.menuOpen &&
+                        event.key == Key.V &&
                         com.moncloudi.player.PlaybackManager.nowPlaying?.request?.isLive != true -> true.also {
                         com.moncloudi.player.PlayerController.toggleSubtitles()
                         surface.showControlsNow()
                     }
-                    // Netflix / myCANAL player shortcuts: work even when a bar button or slider has focus.
-                    surface.active && !surface.panelOpen && !surface.menuOpen && event.key == Key.F -> true.also {
+                    // Netflix / myCANAL player shortcuts: work even when a bar button or slider has focus (never while in PiP or side panel/EPG).
+                    surface.active && !surface.pip && !surface.panelOpen && !surface.epgOverlayOpen && !surface.menuOpen && event.key == Key.F -> true.also {
                         surface.switchFullscreen(!surface.fullscreen, hideControlsImmediately = !surface.fullscreen)
                     }
-                    surface.active && !surface.panelOpen && !surface.menuOpen && event.key == Key.Spacebar -> true.also {
+                    surface.active && !surface.pip && !surface.panelOpen && !surface.epgOverlayOpen && !surface.menuOpen && event.key == Key.Spacebar -> true.also {
                         com.moncloudi.player.PlayerController.togglePause()
                         surface.showControlsNow()
                     }
-                    surface.active && !surface.panelOpen && !surface.menuOpen && event.key == Key.M -> true.also {
+                    surface.active && !surface.pip && !surface.panelOpen && !surface.epgOverlayOpen && !surface.menuOpen && event.key == Key.M -> true.also {
                         com.moncloudi.player.PlayerController.toggleMute()
                         surface.showControlsNow()
                     }
-                    surface.active && !surface.panelOpen && !surface.menuOpen && event.key == Key.DirectionLeft -> true.also {
+                    surface.active && !surface.pip && !surface.panelOpen && !surface.epgOverlayOpen && !surface.menuOpen && event.key == Key.DirectionLeft -> true.also {
                         val delta = when {
                             event.isCtrlPressed -> -300.0
                             event.isShiftPressed -> -60.0
